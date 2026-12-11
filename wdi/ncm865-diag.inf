@@ -1,0 +1,56 @@
+[Version]
+Signature   = "$Windows NT$"
+Class       = Net
+ClassGuid   = {4d36e972-e325-11ce-bfc1-08002be10318}
+Provider    = %Provider%
+DriverVer   = 12/08/2026,0.2.3.0
+CatalogFile = ncm865-diag.cat
+PnpLockdown = 1
+
+[Manufacturer]
+%Provider% = Models,NTamd64.10.0...19045
+
+[Models.NTamd64.10.0...19045]
+%Device% = Probe,PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01
+
+[Probe.NT]
+Characteristics    = 0x84
+BusType            = 5
+*IfType            = 71
+*MediaType         = 16
+*PhysicalMediaType = 9
+CopyFiles          = DriverFiles
+AddReg             = Interfaces
+
+[Interfaces]
+HKR,Ndi\Interfaces,UpperRange,0,"ndis5"
+HKR,Ndi\Interfaces,LowerRange,0,"wlan,ethernet"
+
+[Probe.NT.Services]
+AddService = ncm865diag,0x2,ProbeService
+
+[ProbeService]
+DisplayName   = %Device%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\ncm865-diag.sys
+
+[DestinationDirs]
+DriverFiles = 13
+
+[DriverFiles]
+ncm865-diag.sys
+wlanfw20.mbn
+
+[SourceDisksNames]
+1 = %Media%
+
+[SourceDisksFiles]
+ncm865-diag.sys = 1
+wlanfw20.mbn = 1
+
+[Strings]
+Provider = "NCM865 local development"
+Device   = "NCM865 WDI boot-state diagnostic"
+Media    = "NCM865 diagnostic package"
