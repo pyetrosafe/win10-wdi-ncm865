@@ -1,0 +1,104 @@
+# ==========================================
+# Compilação Geral em C
+# ==========================================
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.exe
+*.out
+*.app
+*.i
+*.s
+*.d
+*.gch
+*.pch
+*.dep
+*.idb
+*.pdb
+*.ilk
+*.exp
+
+# Diretórios de build comuns
+build/
+bin/
+obj/
+out/
+dist/
+Debug/
+Release/
+x64/
+x86/
+ARM/
+ARM64/
+
+# ==========================================
+# Linux Kernel Module (Kbuild)
+# ==========================================
+*.ko
+*.ko.*
+*.mod
+*.mod.c
+*.mod.o
+*.cmd
+*.symvers
+*.order
+*.markers
+*.unsigned
+.tmp_versions/
+modules.order
+Module.symvers
+.cache.mk
+
+# ==========================================
+# Windows Driver Kit (WDK / Visual Studio)
+# ==========================================
+*.sys
+*.cat
+*.cer
+*.pfx
+*.p7b
+*.inf_loc
+*.tmf
+*.etl
+*.log
+*.tlog
+*.lastbuildstate
+*.vcxproj.user
+*.suo
+*.sdf
+*.opensdf
+.vs/
+ipch/
+
+# ==========================================
+# Ferramentas de Build e IDEs
+# ==========================================
+# CMake
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+*.cmake
+!CMakeLists.txt
+
+# VS Code / Clangd / Ctags
+.vscode/
+.cache/
+compile_commands.json
+tags
+TAGS
+cscope.*
+
+# ==========================================
+# Sistema Operacional
+# ==========================================
+.DS_Store
+Thumbs.db
+desktop.ini
+*~
+*.swp
+*.swo
