@@ -1,0 +1,4533 @@
+#include "mhiboot.h"
+#include "mhi.h"
+#include "bootimage.h"
+#include "bootdma.h"
+#include "bhiio.h"
+#include "firmware.h"
+#include "wlfwmem.h"
+#include "wlfwfile.h"
+#include "dpplan.h"
+#include "rxplan.h"
+#include "wmiinit.h"
+#include "httplan.h"
+#include "htccredit.h"
+#include "wmivdev.h"
+#include "wmiscan.h"
+#include "cerxstate.h"
+#include "wmibeacon.h"
+#include "wmipeer.h"
+
+#define NcmBarMapLimit (64 * 1024)
+#define NcmProbeWaitMs 500
+#define NcmTransferTimeoutMs 6000
+#define NcmSblTimeoutMs 6000
+#define NcmExecEnvTimeoutMs 10000
+#define NcmSettleMs 300
+
+typedef struct {
+    PUCHAR map;
+    SIZE_T mapped;
+    ULONG bhiOffset;
+    ULONG bhieOffset;
+} NcmMhiWindow;
+
+static ULONG NcmReadLe32(const UCHAR *bytes);
+
+static const ULONG NcmBar0Offsets[NcmProbeBar0Words] = {
+    0x00, 0x04, 0x08, 0x0c, 0x10, 0x14, 0x18, 0x1c,
+    0x20, 0x24, 0x28, 0x2c, 0x30, 0x34, 0x38, 0x3c,
+    0x40, 0x44, 0x48, 0x4c, 0x50, 0x54, 0x58, 0x5c
+};
+
+static const ULONG NcmBhiOffsets[NcmProbeBhiWords] = {
+    0x00, 0x04, 0x08, 0x0c, 0x10, 0x14, 0x18, 0x20,
+    0x24, 0x28, 0x2c, 0x30, 0x34, 0x38, 0x3c
+};
+
+// BHIe has no window of its own in the Qualcomm driver: it addresses the
+// BHIe registers from the same BAR0+BHIOFF base. The BHIe window itself is
+// at BAR0+BHIEOFF, which is BHI+0x124 on this endpoint, so the canonical
+// BHIe registers land at BHI+0x150 (vector address) and BHI+0x168 (vector
+// completion status). The block that BHIInit clears at +0x184 is the RXVEC
+// block, which confirms the 0x124 shift.
+static const ULONG NcmBhieOffsets[NcmProbeBhieWords] = {
+    0x124,
+    0x150, 0x154, 0x158, 0x15c, 0x160, 0x164, 0x168, 0x16c,
+    0x170, 0x174, 0x178, 0x17c,
+    0x184, 0x188, 0x18c, 0x190, 0x194, 0x198, 0x19c
+};
+
+// The MHI core register block, sampled after the firmware is running. The
+// endpoint keeps the MHI state and the reset request in BAR0+0x38/+0x48 and
+// exposes the capability registers in BAR0+0x00..0x30.
+static const ULONG NcmMhiCoreOffsets[NcmProbeMhiCoreWords] = {
+    0x00, 0x04, 0x08, 0x0c, 0x10, 0x14, 0x18, 0x1c,
+    0x20, 0x24, 0x28, 0x2c, 0x30, 0x34, 0x38, 0x3c
+};
+
+// qcwlan64.sys MHIClearAllRegs (0x216A60) zeroes the interrupt, control and
+// MHIClearAllRegs (0x216AD0), its helper (0x216E80) and the four tail
+// helpers at 0x217D3C/0x217D90/0x217DE4/0x217E38. BHIInit (0x20F3E4) clears
+// the BHIe receive vector block at +0x184 before it queues the download work
+// item, and the Qualcomm driver runs BHIInit before the power-on.
+static const ULONG NcmMhiClearRegisters[] = {
+    0x10, 0x58, 0x5c, 0x60, 0x64, 0x68, 0x6c, 0x70,
+    0x360, 0x368, 0x394, 0x39c
+};
+
+// Scenario table removed: the probe now runs the proven boot sequence and
+// then probes the MHI state ladder on top of the running firmware.
+
+static ULONG NcmWindowRead(const NcmMhiWindow *window, ULONG offset)
+{
+    if (!window->map ||
+        (ULONGLONG)offset + sizeof(ULONG) > (ULONGLONG)window->mapped)
+        return MAXULONG;
+    return READ_REGISTER_ULONG((PULONG)(window->map + offset));
+}
+
+static VOID NcmWindowWrite(NcmMhiWindow *window, ULONG offset, ULONG value)
+{
+    if (!window->map ||
+        (ULONGLONG)offset + sizeof(ULONG) > (ULONGLONG)window->mapped)
+        return;
+    WRITE_REGISTER_ULONG((PULONG)(window->map + offset), value);
+}
+
+static VOID NcmDelayMs(ULONG ms)
+{
+    LARGE_INTEGER timeout;
+    if (!ms)
+        return;
+    timeout.QuadPart = -(LONGLONG)((ULONGLONG)ms * 10000);
+    KeDelayExecutionThread(KernelMode, FALSE, &timeout);
+}
+
+static NTSTATUS NcmMhiWindowOpen(NDIS_HANDLE adapter, NcmMhiWindow *window)
+{
+    PHYSICAL_ADDRESS base;
+    ULONGLONG length;
+    NTSTATUS status;
+
+    RtlZeroMemory(window, sizeof(*window));
+    status = NcmLocateBar0(adapter, &base, &length);
+    if (!NT_SUCCESS(status))
+        return status;
+    if (length < (ULONGLONG)NcmMhiSocResetRegister + sizeof(ULONG))
+        return NDIS_STATUS_RESOURCE_CONFLICT;
+    window->mapped = (SIZE_T)((length < (ULONGLONG)NcmBarMapLimit)
+                                   ? length : (ULONGLONG)NcmBarMapLimit);
+    window->map = MmMapIoSpaceEx(base, window->mapped,
+                                 PAGE_READWRITE | PAGE_NOCACHE);
+    if (!window->map)
+        return NDIS_STATUS_RESOURCES;
+    window->bhiOffset = NcmWindowRead(window, NcmMhiBhiOffsetRegister);
+    window->bhieOffset = NcmWindowRead(window, NcmMhiBhieOffsetRegister);
+    return STATUS_SUCCESS;
+}
+
+static VOID NcmMhiWindowClose(NcmMhiWindow *window)
+{
+    if (window->map) {
+        MmUnmapIoSpace(window->map, window->mapped);
+        window->map = NULL;
+    }
+}
+
+// Read CE registers through the WCN7850 dynamic PCI window. This is a
+// snapshot only: no CE registers or DMA addresses are programmed. Preserve
+// and restore the selector, and fail closed if BAR0 is shorter than needed.
+static NTSTATUS NcmSnapshotCeRegisters(NDIS_HANDLE adapter, NcmQmiWireEvidence *wire)
+{
+    static const ULONG banks[] = {0x01b80000, 0x01b81000, 0x01b82000, 0x01b83000};
+    static const ULONG offsets[] = {0x00, 0x04, 0x08, 0x10, 0x58, 0xb0, 0x400, 0x404};
+    PHYSICAL_ADDRESS base;
+    ULONGLONG length;
+    PUCHAR map;
+    ULONG original, selected, readback, i, j;
+    NTSTATUS status;
+
+    if (!wire)
+        return STATUS_INVALID_PARAMETER;
+    status = NcmLocateBar0(adapter, &base, &length);
+    if (!NT_SUCCESS(status))
+        return status;
+    if (length < 0x100000)
+        return STATUS_BUFFER_TOO_SMALL;
+    map = MmMapIoSpaceEx(base, 0x100000, PAGE_READWRITE | PAGE_NOCACHE);
+    if (!map)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    original = READ_REGISTER_ULONG((PULONG)(map + 0x310c));
+    wire->ceWindowBefore = original;
+    if (original == MAXULONG) {
+        MmUnmapIoSpace(map, 0x100000);
+        return STATUS_DEVICE_NOT_CONNECTED;
+    }
+    selected = (original & ~0x3fu) | 0x40000000u |
+               ((banks[0] >> 19) & 0x3fu);
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), selected);
+    readback = READ_REGISTER_ULONG((PULONG)(map + 0x310c));
+    wire->ceWindowSelected = readback;
+    status = STATUS_SUCCESS;
+    if (readback != selected) {
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+    } else {
+        for (i = 0; i < RTL_NUMBER_OF(banks); ++i)
+            for (j = 0; j < RTL_NUMBER_OF(offsets); ++j)
+                wire->ceRegisters[i][j] = READ_REGISTER_ULONG(
+                    (PULONG)(map + 0x80000 + ((banks[i] + offsets[j]) & 0x7ffff)));
+    }
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), original);
+    wire->ceWindowAfter = READ_REGISTER_ULONG((PULONG)(map + 0x310c));
+    if (wire->ceWindowAfter != original)
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+    MmUnmapIoSpace(map, 0x100000);
+    return status;
+}
+
+// Snapshot WBM/TCL/REO R0 banks. No datapath registers are written.
+static NTSTATUS NcmSnapshotDpRegisters(NDIS_HANDLE adapter, NcmQmiWireEvidence *wire)
+{
+    static const ULONG banks[] = {
+        0x00a34d3c, 0x00a3437c, 0x00a44900, 0x00a34e08,
+        0x00a38304, 0x00a34f70, 0x00a388a4, 0x00a3828c,
+        0x00a38a84, 0x00a384e4
+    };
+    PHYSICAL_ADDRESS base;
+    ULONGLONG length;
+    PUCHAR map;
+    ULONG original, selected, i, j;
+    NTSTATUS status;
+
+    if (!wire)
+        return STATUS_INVALID_PARAMETER;
+    status = NcmLocateBar0(adapter, &base, &length);
+    if (!NT_SUCCESS(status))
+        return status;
+    if (length < 0x100000)
+        return STATUS_BUFFER_TOO_SMALL;
+    map = MmMapIoSpaceEx(base, 0x100000, PAGE_READWRITE | PAGE_NOCACHE);
+    if (!map)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    original = READ_REGISTER_ULONG((PULONG)(map + 0x310c));
+    wire->dpWindowBefore = original;
+    if (original == MAXULONG) {
+        MmUnmapIoSpace(map, 0x100000);
+        return STATUS_DEVICE_NOT_CONNECTED;
+    }
+    selected = (original & ~0x3fu) | 0x40000014u;
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), selected);
+    wire->dpWindowSelected = READ_REGISTER_ULONG((PULONG)(map + 0x310c));
+    status = STATUS_SUCCESS;
+    if (wire->dpWindowSelected != selected) {
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+    } else {
+        for (i = 0; i < RTL_NUMBER_OF(banks); ++i)
+            for (j = 0; j < 4; ++j)
+                wire->dpRegisters[i][j] = READ_REGISTER_ULONG(
+                    (PULONG)(map + 0x80000 + ((banks[i] + 4 * j) & 0x7ffff)));
+    }
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), original);
+    wire->dpWindowAfter = READ_REGISTER_ULONG((PULONG)(map + 0x310c));
+    if (wire->dpWindowAfter != original)
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+    MmUnmapIoSpace(map, 0x100000);
+    return status;
+}
+
+// Empty TCL1, SW-to-WBM or REO-command source SRNG; publishes no descriptor.
+static NTSTATUS NcmProbeDpSourceEmpty(NDIS_HANDLE adapter, NcmMhiContexts *contexts,
+                                      NcmQmiWireEvidence *wire, ULONG which)
+{
+    enum { TclRing = 0x58000, TclPointer = 0x59000,
+           WbmRing = 0x5a000, WbmPointer = 0x5b000,
+           ReoRing = 0x5c000, ReoPointer = 0x5d000 };
+    static const ULONG offsets[] = {0, 4, 8, 0x10, 0x1c, 0x20};
+    PHYSICAL_ADDRESS base;
+    ULONGLONG length, ring, pointer;
+    PUCHAR map, regs, ptrRegs;
+    ULONG original, selected, i, ringOffset, pointerOffset, ringBytes, entryWords, *readback;
+    NTSTATUS status;
+
+    C_ASSERT(TclRing + 16 * 32 <= TclPointer);
+    C_ASSERT(TclPointer + sizeof(ULONG) <= WbmRing);
+    C_ASSERT(WbmRing + 16 * 32 <= WbmPointer);
+    C_ASSERT(WbmPointer + sizeof(ULONG) <= ReoRing);
+    C_ASSERT(ReoRing + 16 * 48 <= ReoPointer);
+    C_ASSERT(ReoPointer + sizeof(ULONG) <= NcmMhiRddmVectorOffset);
+    if (!contexts->arena || !wire || which > 2)
+        return STATUS_INVALID_PARAMETER;
+    ringOffset = which == 2 ? ReoRing : which == 1 ? WbmRing : TclRing;
+    pointerOffset = which == 2 ? ReoPointer : which == 1 ? WbmPointer : TclPointer;
+    readback = which == 2 ? wire->reoCmdReadback : which == 1 ? wire->wbmReadback : wire->tclReadback;
+    entryWords = which == 2 ? 12 : 8;
+    ringBytes = 16 * entryWords * sizeof(ULONG);
+    ring = contexts->device + ringOffset;
+    pointer = contexts->device + pointerOffset;
+    if ((ring & 7) || (pointer & 3) || (ring >> 40) || (pointer >> 40))
+        return STATUS_INVALID_PARAMETER;
+    status = NcmLocateBar0(adapter, &base, &length);
+    if (!NT_SUCCESS(status))
+        return status;
+    if (length < 0x100000)
+        return STATUS_BUFFER_TOO_SMALL;
+    map = MmMapIoSpaceEx(base, 0x100000, PAGE_READWRITE | PAGE_NOCACHE);
+    if (!map)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    original = READ_REGISTER_ULONG((PULONG)(map + 0x310c));
+    if (original == MAXULONG) {
+        MmUnmapIoSpace(map, 0x100000);
+        return STATUS_DEVICE_NOT_CONNECTED;
+    }
+    selected = (original & ~0x3fu) | 0x40000014u;
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), selected);
+    if (READ_REGISTER_ULONG((PULONG)(map + 0x310c)) != selected) {
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+        goto restore;
+    }
+    regs = map + 0x80000 + ((which == 2 ? 0x00a3828c :
+                             which == 1 ? 0x00a3437c : 0x00a44900) & 0x7ffff);
+    ptrRegs = map + 0x80000 + ((which == 2 ? 0x00a3b020 :
+                                which == 1 ? 0x00a37010 : 0x00a46000) & 0x7ffff);
+    if (READ_REGISTER_ULONG((PULONG)(regs + 0x10)) & 0x40) {
+        status = STATUS_DEVICE_BUSY;
+        goto restore;
+    }
+    RtlZeroMemory(contexts->arena + ringOffset, ringBytes);
+    RtlZeroMemory(contexts->arena + pointerOffset, sizeof(ULONG));
+    if (which == 2) {
+        wire->reoCmdRingAddressLow = (ULONG)ring;
+        wire->reoCmdPointerAddressLow = (ULONG)pointer;
+    } else if (which == 1) {
+        wire->wbmRingAddressLow = (ULONG)ring;
+        wire->wbmPointerAddressLow = (ULONG)pointer;
+    } else {
+        wire->tclRingAddressLow = (ULONG)ring;
+        wire->tclPointerAddressLow = (ULONG)pointer;
+    }
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0), (ULONG)ring);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 4),
+                         (ULONG)(ring >> 32) | ((ringBytes / 4) << 8));
+    // REO command includes an eight-byte TLV header and a 40-byte command.
+    WRITE_REGISTER_ULONG((PULONG)(regs + 8), entryWords);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x30), 0);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x34), 0);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x1c), (ULONG)pointer);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x20), (ULONG)(pointer >> 32));
+    WRITE_REGISTER_ULONG((PULONG)ptrRegs, 0);
+    WRITE_REGISTER_ULONG((PULONG)(ptrRegs + 4), 0);
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x10), 0x42);
+    for (i = 0; i < RTL_NUMBER_OF(offsets); ++i)
+        readback[i] = READ_REGISTER_ULONG((PULONG)(regs + offsets[i]));
+    readback[6] = READ_REGISTER_ULONG((PULONG)ptrRegs);
+    readback[7] = READ_REGISTER_ULONG((PULONG)(ptrRegs + 4));
+    status = readback[0] == (ULONG)ring &&
+             readback[1] == ((ULONG)(ring >> 32) | ((ringBytes / 4) << 8)) &&
+             readback[2] == entryWords &&
+             (readback[3] & 0x42) == 0x42 &&
+             readback[4] == (ULONG)pointer &&
+             readback[5] == (ULONG)(pointer >> 32)
+             ? STATUS_SUCCESS : STATUS_DEVICE_DATA_ERROR;
+restore:
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), original);
+    if (READ_REGISTER_ULONG((PULONG)(map + 0x310c)) != original)
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+    MmUnmapIoSpace(map, 0x100000);
+    return status;
+}
+
+// Empty WBM2SW0 or REO-status destination ring.
+static NTSTATUS NcmProbeDpDestinationEmpty(NDIS_HANDLE adapter,
+                                          NcmMhiContexts *contexts,
+                                          NcmQmiWireEvidence *wire, ULONG which)
+{
+    static const ULONG offsets[] = {0, 4, 8, 0x10, 0x14, 0x18};
+    PHYSICAL_ADDRESS base;
+    ULONGLONG length, ring, pointer;
+    PUCHAR map, regs, ptrRegs;
+    ULONG original, selected, i, ringOffset, pointerOffset, ringBytes, ringId, entryWords;
+    ULONG *readback;
+    NTSTATUS status;
+
+    if (!contexts->dpArena || !wire || which > 1)
+        return STATUS_INVALID_PARAMETER;
+    ringOffset = which ? 0x6000 : 0;
+    pointerOffset = which ? 0x6800 : 0x1000;
+    entryWords = which ? 28 : 8;
+    ringBytes = 16 * entryWords * sizeof(ULONG);
+    ringId = which ? 21 : 128;
+    readback = which ? wire->reoStatusReadback : wire->wbmDstReadback;
+    if (ringOffset + ringBytes > pointerOffset ||
+        contexts->dpBytes < pointerOffset + sizeof(ULONG))
+        return STATUS_INVALID_PARAMETER;
+    ring = contexts->dpDevice + ringOffset;
+    pointer = contexts->dpDevice + pointerOffset;
+    if ((ring & 7) || (pointer & 3) || (ring >> 40) || (pointer >> 40))
+        return STATUS_INVALID_PARAMETER;
+    status = NcmLocateBar0(adapter, &base, &length);
+    if (!NT_SUCCESS(status))
+        return status;
+    if (length < 0x100000)
+        return STATUS_BUFFER_TOO_SMALL;
+    map = MmMapIoSpaceEx(base, 0x100000, PAGE_READWRITE | PAGE_NOCACHE);
+    if (!map)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    original = READ_REGISTER_ULONG((PULONG)(map + 0x310c));
+    if (original == MAXULONG) {
+        MmUnmapIoSpace(map, 0x100000);
+        return STATUS_DEVICE_NOT_CONNECTED;
+    }
+    selected = (original & ~0x3fu) | 0x40000014u;
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), selected);
+    if (READ_REGISTER_ULONG((PULONG)(map + 0x310c)) != selected) {
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+        goto restore;
+    }
+    regs = map + 0x80000 + ((which ? 0x00a38a84 : 0x00a34e08) & 0x7ffff);
+    ptrRegs = map + 0x80000 + ((which ? 0x00a3b0a8 : 0x00a370c8) & 0x7ffff);
+    if (READ_REGISTER_ULONG((PULONG)(regs + 0x10)) & 0x40) {
+        status = STATUS_DEVICE_BUSY;
+        goto restore;
+    }
+    RtlZeroMemory(contexts->dpArena + ringOffset, ringBytes);
+    RtlZeroMemory(contexts->dpArena + pointerOffset, sizeof(ULONG));
+    if (which) {
+        wire->reoStatusRingAddressLow = (ULONG)ring;
+        wire->reoStatusPointerAddressLow = (ULONG)pointer;
+    } else {
+        wire->wbmDstRingAddressLow = (ULONG)ring;
+        wire->wbmDstPointerAddressLow = (ULONG)pointer;
+    }
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)regs, (ULONG)ring);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 4),
+                         (ULONG)(ring >> 32) | ((ringBytes / 4) << 8));
+    WRITE_REGISTER_ULONG((PULONG)(regs + 8), (ringId << 8) | entryWords);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x24), 0);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x14), (ULONG)pointer);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x18), (ULONG)(pointer >> 32));
+    WRITE_REGISTER_ULONG((PULONG)ptrRegs, 0);
+    WRITE_REGISTER_ULONG((PULONG)(ptrRegs + 4), 0);
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x10), 0x40);
+    for (i = 0; i < RTL_NUMBER_OF(offsets); ++i)
+        readback[i] = READ_REGISTER_ULONG((PULONG)(regs + offsets[i]));
+    readback[6] = READ_REGISTER_ULONG((PULONG)ptrRegs);
+    readback[7] = READ_REGISTER_ULONG((PULONG)(ptrRegs + 4));
+    status = readback[0] == (ULONG)ring &&
+             readback[1] == ((ULONG)(ring >> 32) | ((ringBytes / 4) << 8)) &&
+             readback[2] == ((ringId << 8) | entryWords) &&
+             (readback[3] & 0x40) &&
+             readback[4] == (ULONG)pointer &&
+             readback[5] == (ULONG)(pointer >> 32)
+             ? STATUS_SUCCESS : STATUS_DEVICE_DATA_ERROR;
+restore:
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), original);
+    if (READ_REGISTER_ULONG((PULONG)(map + 0x310c)) != original)
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+    MmUnmapIoSpace(map, 0x100000);
+    return status;
+}
+
+// Publish a WBM idle-link list backed entirely by the DP arena.
+// No TX or RX buffer is submitted; these are hardware-owned link descriptors.
+static NTSTATUS NcmProbeIdleLinks(NDIS_HANDLE adapter, NcmMhiContexts *contexts,
+                                  NcmQmiWireEvidence *wire)
+{
+    enum { RingOffset = 0x360000, BankStart = 0x3a0000,
+           RingEntries = 32768, DescriptorBytes = 128 };
+    PHYSICAL_ADDRESS base;
+    ULONGLONG length, ring, bank;
+    ULONG bankOffset, original, selected;
+    uint32_t count;
+    PUCHAR map, regs, ptrRegs;
+    NTSTATUS status;
+
+    if (!contexts->dpArena || !wire || contexts->dpBytes < 0x7b0000)
+        return STATUS_INVALID_PARAMETER;
+    ring = contexts->dpDevice + RingOffset;
+    bank = (contexts->dpDevice + BankStart + 127) & ~127ULL;
+    bankOffset = (ULONG)(bank - contexts->dpDevice);
+    if ((ring & 7) ||
+        bankOffset > contexts->dpBytes ||
+        (RingEntries - 1) * DescriptorBytes > contexts->dpBytes - bankOffset)
+        return STATUS_INVALID_PARAMETER;
+    RtlZeroMemory(contexts->dpArena + RingOffset, RingEntries * sizeof(NcmDpLinkAddress));
+    RtlZeroMemory(contexts->dpArena + bankOffset, (RingEntries - 1) * DescriptorBytes);
+    if (NcmDpBuildIdleEntries((NcmDpLinkAddress *)(contexts->dpArena + RingOffset),
+                              RingEntries, bank, contexts->dpBytes - bankOffset,
+                              0, 1, &count))
+        return STATUS_INVALID_PARAMETER;
+    wire->idleRingAddressLow = (ULONG)ring;
+    wire->idleBankAddressLow = (ULONG)bank;
+    wire->idleEntries = count;
+    status = NcmLocateBar0(adapter, &base, &length);
+    if (!NT_SUCCESS(status))
+        return status;
+    if (length < 0x100000)
+        return STATUS_BUFFER_TOO_SMALL;
+    map = MmMapIoSpaceEx(base, 0x100000, PAGE_READWRITE | PAGE_NOCACHE);
+    if (!map)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    original = READ_REGISTER_ULONG((PULONG)(map + 0x310c));
+    if (original == MAXULONG) {
+        MmUnmapIoSpace(map, 0x100000);
+        return STATUS_DEVICE_NOT_CONNECTED;
+    }
+    selected = (original & ~0x3fu) | 0x40000014u;
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), selected);
+    if (READ_REGISTER_ULONG((PULONG)(map + 0x310c)) != selected) {
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+        goto restore;
+    }
+    regs = map + 0x80000 + (0x00a34d3c & 0x7ffff);
+    ptrRegs = map + 0x80000 + (0x00a370b8 & 0x7ffff);
+    if (READ_REGISTER_ULONG((PULONG)(regs + 0x10)) & 0x40) {
+        status = STATUS_DEVICE_BUSY;
+        goto restore;
+    }
+    WRITE_REGISTER_ULONG((PULONG)regs, (ULONG)ring);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 4), (ULONG)(ring >> 32) | ((RingEntries * 2) << 8));
+    WRITE_REGISTER_ULONG((PULONG)(regs + 8), 2);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x30), 0);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x34), 0);
+    // Unlike other source rings, WBM idle has no host remote-tail address.
+    WRITE_REGISTER_ULONG((PULONG)ptrRegs, 0);
+    WRITE_REGISTER_ULONG((PULONG)(ptrRegs + 4), 0);
+    KeMemoryBarrier();
+    // WBM idle additionally disables ring-ID checking (bit 0).
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x10), 0x43);
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)ptrRegs, count * 2);
+    wire->idleReadback[0] = READ_REGISTER_ULONG((PULONG)regs);
+    wire->idleReadback[1] = READ_REGISTER_ULONG((PULONG)(regs + 4));
+    wire->idleReadback[2] = READ_REGISTER_ULONG((PULONG)(regs + 8));
+    wire->idleReadback[3] = READ_REGISTER_ULONG((PULONG)(regs + 0x10));
+    wire->idleReadback[4] = READ_REGISTER_ULONG((PULONG)(regs + 0x1c));
+    wire->idleReadback[5] = READ_REGISTER_ULONG((PULONG)(regs + 0x20));
+    wire->idleReadback[6] = READ_REGISTER_ULONG((PULONG)ptrRegs);
+    wire->idleReadback[7] = READ_REGISTER_ULONG((PULONG)(ptrRegs + 4));
+    status = wire->idleReadback[0] == (ULONG)ring &&
+             wire->idleReadback[1] == ((ULONG)(ring >> 32) | ((RingEntries * 2) << 8)) &&
+             wire->idleReadback[2] == 2 && (wire->idleReadback[3] & 0x43) == 0x43 &&
+             wire->idleReadback[6] == count * 2
+             ? STATUS_SUCCESS : STATUS_DEVICE_DATA_ERROR;
+restore:
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), original);
+    if (READ_REGISTER_ULONG((PULONG)(map + 0x310c)) != original)
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+    MmUnmapIoSpace(map, 0x100000);
+    return status;
+}
+
+// Configure additional production-sized rings, but publish no entries.
+static NTSTATUS NcmProbeCommonRing(NDIS_HANDLE adapter, NcmMhiContexts *contexts,
+                                   NcmQmiWireEvidence *wire, ULONG which)
+{
+    static const NcmDpRingType types[] = {
+        NcmDpTxCompletion, NcmDpTxCompletion, NcmDpReoException,
+        NcmDpReoReinject, NcmDpReoDestination, NcmDpTclData,
+        NcmDpTclData, NcmDpRxRelease, NcmDpReoDestination,
+        NcmDpReoDestination, NcmDpReoDestination, NcmDpReoDestination,
+        NcmDpReoDestination, NcmDpReoDestination, NcmDpReoDestination
+    };
+    static const ULONG indices[] = {1, 2, 0, 0, 0, 1, 2, 0, 1, 2, 3, 4, 5, 6, 7};
+    static const ULONG offsets[] = {
+        0x10000, 0x110000, 0x210000, 0x211000, 0x212000,
+        0x224000, 0x228000, 0x22c000, 0x234000,
+        0, 0x10000, 0x20000, 0x30000, 0x40000, 0x50000
+    };
+    NcmDpRingSpec spec;
+    PHYSICAL_ADDRESS base;
+    ULONGLONG length, ring, pointer;
+    ULONG original, selected, configId, misc, *readback, arenaBytes, pointerOffset;
+    ULONGLONG arenaDevice;
+    PUCHAR map, regs, ptrRegs, arena;
+    NTSTATUS status;
+
+    if (!contexts->dpArena || !wire || which >= RTL_NUMBER_OF(types))
+        return STATUS_INVALID_PARAMETER;
+    if (NcmDpCommonRingSpec(&spec, types[which], indices[which]))
+        return STATUS_INVALID_PARAMETER;
+    arena = which >= 9 ? contexts->dpExtraArena : contexts->dpArena;
+    arenaBytes = which >= 9 ? contexts->dpExtraBytes : contexts->dpBytes;
+    arenaDevice = which >= 9 ? contexts->dpExtraDevice : contexts->dpDevice;
+    pointerOffset = which >= 9 ? 0x60000 + (which - 9) * sizeof(ULONG) :
+                                0x223000 + which * sizeof(ULONG);
+    if (!arena || offsets[which] > arenaBytes ||
+        spec.ringBytes > arenaBytes - offsets[which] ||
+        pointerOffset > arenaBytes || sizeof(ULONG) > arenaBytes - pointerOffset)
+        return STATUS_BUFFER_TOO_SMALL;
+    ring = arenaDevice + offsets[which];
+    pointer = arenaDevice + pointerOffset;
+    if ((ring & 7) || (pointer & 3) || (ring >> 40) || (pointer >> 40))
+        return STATUS_INVALID_PARAMETER;
+    RtlZeroMemory(arena + offsets[which], spec.ringBytes);
+    RtlZeroMemory(arena + pointerOffset, sizeof(ULONG));
+    status = NcmLocateBar0(adapter, &base, &length);
+    if (!NT_SUCCESS(status))
+        return status;
+    if (length < 0x100000)
+        return STATUS_BUFFER_TOO_SMALL;
+    map = MmMapIoSpaceEx(base, 0x100000, PAGE_READWRITE | PAGE_NOCACHE);
+    if (!map)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    original = READ_REGISTER_ULONG((PULONG)(map + 0x310c));
+    if (original == MAXULONG) {
+        MmUnmapIoSpace(map, 0x100000);
+        return STATUS_DEVICE_NOT_CONNECTED;
+    }
+    selected = (original & ~0x3fu) | 0x40000014u;
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), selected);
+    if (READ_REGISTER_ULONG((PULONG)(map + 0x310c)) != selected) {
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+        goto restore;
+    }
+    regs = map + 0x80000 + (spec.location.r0 & 0x7ffff);
+    ptrRegs = map + 0x80000 + (spec.location.r2 & 0x7ffff);
+    if (READ_REGISTER_ULONG((PULONG)(regs + 0x10)) & 0x40) {
+        status = STATUS_DEVICE_BUSY;
+        goto restore;
+    }
+    configId = spec.entryBytes / 4;
+    if (spec.location.isDestination)
+        configId |= spec.location.ringId << 8;
+    WRITE_REGISTER_ULONG((PULONG)regs, (ULONG)ring);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 4),
+                         (ULONG)(ring >> 32) | ((spec.ringBytes / 4) << 8));
+    WRITE_REGISTER_ULONG((PULONG)(regs + 8), configId);
+    if (spec.location.isDestination) {
+        WRITE_REGISTER_ULONG((PULONG)(regs + 0x24), 0);
+        WRITE_REGISTER_ULONG((PULONG)(regs + 0x14), (ULONG)pointer);
+        WRITE_REGISTER_ULONG((PULONG)(regs + 0x18), (ULONG)(pointer >> 32));
+        misc = 0x40;
+    } else {
+        WRITE_REGISTER_ULONG((PULONG)(regs + 0x30), 0);
+        WRITE_REGISTER_ULONG((PULONG)(regs + 0x34), 0);
+        WRITE_REGISTER_ULONG((PULONG)(regs + 0x1c), (ULONG)pointer);
+        WRITE_REGISTER_ULONG((PULONG)(regs + 0x20), (ULONG)(pointer >> 32));
+        misc = 0x42;
+    }
+    WRITE_REGISTER_ULONG((PULONG)ptrRegs, 0);
+    WRITE_REGISTER_ULONG((PULONG)(ptrRegs + 4), 0);
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x10), misc);
+    readback = wire->commonRingReadback[which];
+    readback[0] = READ_REGISTER_ULONG((PULONG)regs);
+    readback[1] = READ_REGISTER_ULONG((PULONG)(regs + 4));
+    readback[2] = READ_REGISTER_ULONG((PULONG)(regs + 8));
+    readback[3] = READ_REGISTER_ULONG((PULONG)(regs + 0x10));
+    readback[4] = READ_REGISTER_ULONG((PULONG)(regs + (spec.location.isDestination ? 0x14 : 0x1c)));
+    readback[5] = READ_REGISTER_ULONG((PULONG)(regs + (spec.location.isDestination ? 0x18 : 0x20)));
+    status = readback[0] == (ULONG)ring &&
+             readback[1] == ((ULONG)(ring >> 32) | ((spec.ringBytes / 4) << 8)) &&
+             readback[2] == configId && (readback[3] & misc) == misc &&
+             readback[4] == (ULONG)pointer && readback[5] == (ULONG)(pointer >> 32)
+             ? STATUS_SUCCESS : STATUS_DEVICE_DATA_ERROR;
+restore:
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), original);
+    if (READ_REGISTER_ULONG((PULONG)(map + 0x310c)) != original)
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+    MmUnmapIoSpace(map, 0x100000);
+    return status;
+}
+
+// Populate only the device PPT with addresses of zeroed SPT pages. Cookie
+// conversion remains disabled; the SPTs contain no host descriptor pointers.
+static NTSTATUS NcmProbeCookiePages(NDIS_HANDLE adapter, NcmMhiContexts *contexts,
+                                     NcmQmiWireEvidence *wire)
+{
+    enum { SptStart = 0x245000, Pages = 280, PageBytes = 4096 };
+    PHYSICAL_ADDRESS base;
+    ULONGLONG length, cmem, cmemBytes, spt;
+    ULONG sptOffset, original, selected, i, expected, actual, mismatches = 0;
+    PUCHAR map, ppt;
+    NTSTATUS status;
+
+    if (!wire || wire->targetDeviceMemoryTlvBytes != 64 || !contexts->dpArena)
+        return STATUS_INVALID_PARAMETER;
+    cmem = (ULONGLONG)NcmReadLe32(wire->targetDeviceMemoryTlv) |
+           ((ULONGLONG)NcmReadLe32(wire->targetDeviceMemoryTlv + 4) << 32);
+    cmemBytes = (ULONGLONG)NcmReadLe32(wire->targetDeviceMemoryTlv + 8) |
+                ((ULONGLONG)NcmReadLe32(wire->targetDeviceMemoryTlv + 12) << 32);
+    if (!cmem || cmem > MAXULONG || (cmem & 3) || cmemBytes < Pages * 4 ||
+        (cmem & 0x7ffff) + Pages * 4 > 0x80000)
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    spt = (contexts->dpDevice + SptStart + PageBytes - 1) & ~(ULONGLONG)(PageBytes - 1);
+    sptOffset = (ULONG)(spt - contexts->dpDevice);
+    if (sptOffset > contexts->dpBytes || Pages * PageBytes > contexts->dpBytes - sptOffset ||
+        spt + Pages * PageBytes - 1 > MAXULONG)
+        return STATUS_BUFFER_TOO_SMALL;
+    RtlZeroMemory(contexts->dpArena + sptOffset, Pages * PageBytes);
+    status = NcmLocateBar0(adapter, &base, &length);
+    if (!NT_SUCCESS(status))
+        return status;
+    if (length < 0x100000)
+        return STATUS_BUFFER_TOO_SMALL;
+    map = MmMapIoSpaceEx(base, 0x100000, PAGE_READWRITE | PAGE_NOCACHE);
+    if (!map)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    original = READ_REGISTER_ULONG((PULONG)(map + 0x310c));
+    if (original == MAXULONG) {
+        MmUnmapIoSpace(map, 0x100000);
+        return STATUS_DEVICE_NOT_CONNECTED;
+    }
+    // Never replace PPT entries while hardware cookie conversion is active.
+    selected = (original & ~0x3fu) | 0x40000014u;
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), selected);
+    if (READ_REGISTER_ULONG((PULONG)(map + 0x310c)) != selected) {
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+        goto restore;
+    }
+    wire->cmemReoConfigBefore = READ_REGISTER_ULONG(
+        (PULONG)(map + 0x80000 + (0x00a38054 & 0x7ffff)));
+    wire->cmemWbmConfigBefore = READ_REGISTER_ULONG(
+        (PULONG)(map + 0x80000 + (0x00a34094 & 0x7ffff)));
+    wire->cmemReoBaseBefore = READ_REGISTER_ULONG(
+        (PULONG)(map + 0x80000 + (0x00a38050 & 0x7ffff)));
+    wire->cmemWbmBaseBefore = READ_REGISTER_ULONG(
+        (PULONG)(map + 0x80000 + (0x00a34040 & 0x7ffff)));
+    if (wire->cmemReoConfigBefore == MAXULONG ||
+        wire->cmemWbmConfigBefore == MAXULONG ||
+        wire->cmemReoBaseBefore != 0 ||
+        (wire->cmemWbmConfigBefore & (1u << 8))) {
+        status = STATUS_DEVICE_BUSY;
+        selected = (original & ~0x3fu) | 0x40000000u | ((ULONG)(cmem >> 19) & 0x3f);
+        WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), selected);
+        if (READ_REGISTER_ULONG((PULONG)(map + 0x310c)) == selected) {
+            ppt = map + 0x80000 + ((ULONG)cmem & 0x7ffff);
+            for (i = 0; i < RTL_NUMBER_OF(wire->cmemSample); ++i)
+                wire->cmemSample[i] = READ_REGISTER_ULONG((PULONG)(ppt + i * 4));
+        } else {
+            status = STATUS_DEVICE_CONFIGURATION_ERROR;
+        }
+        goto restore;
+    }
+    // This diagnostic has published no RX buffers or REO commands. When
+    // REO's CMEM base is zero and WBM conversion is off, disable the REO
+    // default global bit before populating the reported CMEM table. Leave it
+    // disabled through the subsequent SoC reset; never activate conversion
+    // while the SPTs contain no descriptor pointers.
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x80000 + (0x00a38054 & 0x7ffff)),
+                         wire->cmemReoConfigBefore & ~((1u << 20) | (1u << 19)));
+    wire->cmemReoConfigDisabled = READ_REGISTER_ULONG(
+        (PULONG)(map + 0x80000 + (0x00a38054 & 0x7ffff)));
+    if (wire->cmemReoConfigDisabled & ((1u << 20) | (1u << 19))) {
+        status = STATUS_DEVICE_BUSY;
+        goto restore;
+    }
+    selected = (original & ~0x3fu) | 0x40000000u | ((ULONG)(cmem >> 19) & 0x3f);
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), selected);
+    if (READ_REGISTER_ULONG((PULONG)(map + 0x310c)) != selected) {
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+        goto restore;
+    }
+    ppt = map + 0x80000 + ((ULONG)cmem & 0x7ffff);
+    wire->cmemSptAddressLow = (ULONG)spt;
+    wire->cmemFirstBefore = READ_REGISTER_ULONG((PULONG)ppt);
+    wire->cmemLastBefore = READ_REGISTER_ULONG((PULONG)(ppt + (Pages - 1) * 4));
+    KeMemoryBarrier();
+    for (i = 0; i < Pages; ++i)
+        WRITE_REGISTER_ULONG((PULONG)(ppt + i * 4), (ULONG)((spt + i * PageBytes) >> 12));
+    for (i = 0; i < Pages; ++i) {
+        expected = (ULONG)((spt + i * PageBytes) >> 12);
+        actual = READ_REGISTER_ULONG((PULONG)(ppt + i * 4));
+        if (actual != expected)
+            ++mismatches;
+    }
+    wire->cmemPagesWritten = Pages;
+    wire->cmemFirstAfter = READ_REGISTER_ULONG((PULONG)ppt);
+    wire->cmemLastAfter = READ_REGISTER_ULONG((PULONG)(ppt + (Pages - 1) * 4));
+    wire->cmemMismatchCount = mismatches;
+    status = mismatches ? STATUS_DEVICE_DATA_ERROR : STATUS_SUCCESS;
+restore:
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), original);
+    if (READ_REGISTER_ULONG((PULONG)(map + 0x310c)) != original)
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+    MmUnmapIoSpace(map, 0x100000);
+    return status;
+}
+
+// Enable the reference WCN7850 conversion configuration while all TX/RX
+// data rings remain empty. No SPT descriptor pointer is published here.
+static NTSTATUS NcmProbeCookieConfig(NDIS_HANDLE adapter, NcmQmiWireEvidence *wire)
+{
+    enum { CommonConfig = 0x51310, ReoConfig = 0x1d1310, WbmEnable = 0x13a };
+    PHYSICAL_ADDRESS base;
+    ULONGLONG length;
+    ULONG cmem, original, selected, wbm2, wbmEnable, i;
+    PUCHAR map, reo, wbm;
+    NTSTATUS status;
+    static const ULONG offsets[] = {0, 4, 0x10, 0x14, 0x60, 0x64};
+
+    if (!wire || wire->cmemProbeStatus != STATUS_SUCCESS ||
+        wire->cmemPagesWritten != 280 || wire->cmemMismatchCount)
+        return STATUS_INVALID_PARAMETER;
+    cmem = NcmReadLe32(wire->targetDeviceMemoryTlv);
+    status = NcmLocateBar0(adapter, &base, &length);
+    if (!NT_SUCCESS(status))
+        return status;
+    if (length < 0x100000)
+        return STATUS_BUFFER_TOO_SMALL;
+    map = MmMapIoSpaceEx(base, 0x100000, PAGE_READWRITE | PAGE_NOCACHE);
+    if (!map)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    original = READ_REGISTER_ULONG((PULONG)(map + 0x310c));
+    if (original == MAXULONG) {
+        MmUnmapIoSpace(map, 0x100000);
+        return STATUS_DEVICE_NOT_CONNECTED;
+    }
+    selected = (original & ~0x3fu) | 0x40000014u;
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), selected);
+    if (READ_REGISTER_ULONG((PULONG)(map + 0x310c)) != selected) {
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+        goto restore;
+    }
+    reo = map + 0x80000 + (0x00a38050 & 0x7ffff);
+    wbm = map + 0x80000 + (0x00a34040 & 0x7ffff);
+    if ((READ_REGISTER_ULONG((PULONG)(reo + 4)) & ((1u << 20) | (1u << 19))) ||
+        (READ_REGISTER_ULONG((PULONG)(wbm + 0x54)) & (1u << 8))) {
+        status = STATUS_DEVICE_BUSY;
+        goto restore;
+    }
+    wbm2 = READ_REGISTER_ULONG((PULONG)(wbm + 0x50));
+    wbmEnable = READ_REGISTER_ULONG((PULONG)(wbm + 0x54));
+    if (wbm2 == MAXULONG || wbmEnable == MAXULONG) {
+        status = STATUS_DEVICE_NOT_CONNECTED;
+        goto restore;
+    }
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)reo, cmem);
+    WRITE_REGISTER_ULONG((PULONG)(reo + 4), ReoConfig);
+    WRITE_REGISTER_ULONG((PULONG)wbm, cmem);
+    WRITE_REGISTER_ULONG((PULONG)(wbm + 4), CommonConfig);
+    WRITE_REGISTER_ULONG((PULONG)(wbm + 0x50), wbm2 | 0x0b);
+    WRITE_REGISTER_ULONG((PULONG)(wbm + 0x54), wbmEnable | WbmEnable);
+    wire->cookieConfigReadback[0] = READ_REGISTER_ULONG((PULONG)reo);
+    wire->cookieConfigReadback[1] = READ_REGISTER_ULONG((PULONG)(reo + 4));
+    for (i = 2; i < RTL_NUMBER_OF(offsets); ++i)
+        wire->cookieConfigReadback[i] = READ_REGISTER_ULONG(
+            (PULONG)(wbm + offsets[i] - 0x10));
+    status = wire->cookieConfigReadback[0] == cmem &&
+             wire->cookieConfigReadback[1] == ReoConfig &&
+             wire->cookieConfigReadback[2] == cmem &&
+             wire->cookieConfigReadback[3] == CommonConfig &&
+             (wire->cookieConfigReadback[4] & 0x0b) == 0x0b &&
+             (wire->cookieConfigReadback[5] & WbmEnable) == WbmEnable
+             ? STATUS_SUCCESS : STATUS_DEVICE_DATA_ERROR;
+restore:
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), original);
+    if (READ_REGISTER_ULONG((PULONG)(map + 0x310c)) != original)
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+    MmUnmapIoSpace(map, 0x100000);
+    return status;
+}
+
+// Construct an LMAC RX refill ring and its SPT records but do not give the
+// ring address or its producer pointer to firmware yet.
+static NTSTATUS NcmPrepareRxRing(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire)
+{
+    enum { RingOffset = 0x61000, RecordsOffset = 0x63000, BuffersOffset = 0x70000,
+           RingEntries = 512, Count = 256, BufferBytes = 2048, RxPptIndex = 256 };
+    ULONGLONG buffers, sptAddress, sptOffset, bufferOffset;
+    NcmDpLinkAddress *ring;
+    NcmRxRecord *records;
+    uint64_t *spt;
+    ULONG i;
+
+    if (!contexts->dpArena || !contexts->dpExtraArena || !wire ||
+        wire->cookieConfigStatus != STATUS_SUCCESS || wire->cmemPagesWritten != 280)
+        return STATUS_INVALID_PARAMETER;
+    sptAddress = wire->cmemSptAddressLow;
+    if (sptAddress < contexts->dpDevice)
+        return STATUS_INVALID_PARAMETER;
+    sptOffset = sptAddress - contexts->dpDevice + RxPptIndex * 4096ULL;
+    if (sptOffset > contexts->dpBytes || 4096 > contexts->dpBytes - sptOffset)
+        return STATUS_BUFFER_TOO_SMALL;
+    buffers = (contexts->dpExtraDevice + BuffersOffset + 127) & ~127ULL;
+    bufferOffset = buffers - contexts->dpExtraDevice;
+    if (bufferOffset > contexts->dpExtraBytes ||
+        Count * BufferBytes > contexts->dpExtraBytes - bufferOffset ||
+        RecordsOffset + Count * sizeof(NcmRxRecord) > BuffersOffset)
+        return STATUS_BUFFER_TOO_SMALL;
+    ring = (NcmDpLinkAddress *)(contexts->dpExtraArena + RingOffset);
+    records = (NcmRxRecord *)(contexts->dpExtraArena + RecordsOffset);
+    spt = (uint64_t *)(contexts->dpArena + (SIZE_T)sptOffset);
+    RtlZeroMemory(contexts->dpExtraArena + (SIZE_T)bufferOffset, Count * BufferBytes);
+    if (NcmRxPrepare(ring, RingEntries, records, spt, Count,
+                     buffers, BufferBytes, RxPptIndex, 6))
+        return STATUS_INVALID_PARAMETER;
+    for (i = 0; i < Count; ++i) {
+        if (spt[i] != (uint64_t)(uintptr_t)&records[i])
+            return STATUS_DEVICE_DATA_ERROR;
+    }
+    wire->rxRingDeviceLow = (ULONG)(contexts->dpExtraDevice + RingOffset);
+    wire->rxBuffersDeviceLow = (ULONG)buffers;
+    wire->rxPreparedCount = Count;
+    wire->rxFirstDescriptor[0] = ring[0].addressLow;
+    wire->rxFirstDescriptor[1] = ring[0].addressInfo;
+    wire->rxLastDescriptor[0] = ring[Count - 1].addressLow;
+    wire->rxLastDescriptor[1] = ring[Count - 1].addressInfo;
+    KeMemoryBarrier();
+    return STATUS_SUCCESS;
+}
+
+// Probe only CE0's host-to-target source ring. Its 16 descriptors remain
+// empty, so this test sends no packets. Ring and remote pointer live inside
+// the already-owned common buffer, which is retained unless SoC reset succeeds.
+static NTSTATUS NcmProbeCeSourceEmpty(NDIS_HANDLE adapter, NcmMhiContexts *contexts,
+                                      NcmQmiWireEvidence *wire, ULONG ce)
+{
+    enum { Ce0RingOffset = 0x40000, Ce0PointerOffset = 0x41000,
+           Ce3RingOffset = 0x56000, Ce3PointerOffset = 0x57000 };
+    static const ULONG offsets[] = {0, 4, 8, 0x10, 0x1c, 0x20, 0x400, 0x404};
+    PHYSICAL_ADDRESS base;
+    ULONGLONG length, ring, pointer;
+    PUCHAR map, regs;
+    ULONG original, selected, i, ringOffset, pointerOffset, ringBytes, *readback;
+    NTSTATUS status;
+
+    C_ASSERT(NcmMhiArenaBytes <= Ce0RingOffset);
+    C_ASSERT(Ce0RingOffset + 16 * 16 <= Ce0PointerOffset);
+    C_ASSERT(Ce3RingOffset + 32 * 16 <= Ce3PointerOffset);
+    C_ASSERT(Ce3PointerOffset + sizeof(ULONG) <= NcmMhiRddmVectorOffset);
+    if (!contexts->arena || !wire || (ce != 0 && ce != 3))
+        return STATUS_INVALID_PARAMETER;
+    ringOffset = ce == 0 ? Ce0RingOffset : Ce3RingOffset;
+    pointerOffset = ce == 0 ? Ce0PointerOffset : Ce3PointerOffset;
+    ringBytes = (ce == 0 ? 16u : 32u) * 16u;
+    readback = ce == 0 ? wire->ce0Readback : wire->ce3Readback;
+    ring = contexts->device + ringOffset;
+    pointer = contexts->device + pointerOffset;
+    if ((ring & 7) || (pointer & 3) || (ring >> 40) || (pointer >> 40))
+        return STATUS_INVALID_PARAMETER;
+    status = NcmLocateBar0(adapter, &base, &length);
+    if (!NT_SUCCESS(status))
+        return status;
+    if (length < 0x100000)
+        return STATUS_BUFFER_TOO_SMALL;
+    map = MmMapIoSpaceEx(base, 0x100000, PAGE_READWRITE | PAGE_NOCACHE);
+    if (!map)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    regs = map + 0x80000 + ce * 0x2000;
+    original = READ_REGISTER_ULONG((PULONG)(map + 0x310c));
+    if (original == MAXULONG) {
+        MmUnmapIoSpace(map, 0x100000);
+        return STATUS_DEVICE_NOT_CONNECTED;
+    }
+    selected = (original & ~0x3fu) | 0x40000037u;
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), selected);
+    if (READ_REGISTER_ULONG((PULONG)(map + 0x310c)) != selected) {
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+        goto restore;
+    }
+    // Do not overwrite a ring that was enabled by firmware or another owner.
+    if (READ_REGISTER_ULONG((PULONG)(regs + 0x10)) & 0x40) {
+        status = STATUS_DEVICE_BUSY;
+        goto restore;
+    }
+    RtlZeroMemory(contexts->arena + ringOffset, ringBytes);
+    RtlZeroMemory(contexts->arena + pointerOffset, sizeof(ULONG));
+    if (ce == 0) {
+        wire->ce0RingAddressLow = (ULONG)ring;
+        wire->ce0PointerAddressLow = (ULONG)pointer;
+    } else {
+        wire->ce3RingAddressLow = (ULONG)ring;
+        wire->ce3PointerAddressLow = (ULONG)pointer;
+    }
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x00), (ULONG)ring);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x04),
+                         (ULONG)(ring >> 32) | ((ringBytes / 4) << 8));
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x08), 4);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x30), 0);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x34), 0);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x1c), (ULONG)pointer);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x20), (ULONG)(pointer >> 32));
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x400), 0);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x404), 0);
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x10), 0x42);
+    for (i = 0; i < RTL_NUMBER_OF(offsets); ++i)
+        readback[i] = READ_REGISTER_ULONG((PULONG)(regs + offsets[i]));
+    status = readback[0] == (ULONG)ring &&
+             readback[1] == ((ULONG)(ring >> 32) | ((ringBytes / 4) << 8)) &&
+             readback[2] == 4 &&
+             (readback[3] & 0x42) == 0x42 &&
+             readback[4] == (ULONG)pointer &&
+             readback[5] == (ULONG)(pointer >> 32)
+             ? STATUS_SUCCESS : STATUS_DEVICE_DATA_ERROR;
+restore:
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), original);
+    if (READ_REGISTER_ULONG((PULONG)(map + 0x310c)) != original)
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+    MmUnmapIoSpace(map, 0x100000);
+    return status;
+}
+
+// Limited, polling-only CE2 receive probe. It owns all DMA memory and posts
+// 30 buffers in a 32-entry ring; the firmware and CE0 are reset before free.
+static VOID NcmTrackWmiCredits(NcmQmiWireEvidence *wire, const UCHAR *frame, ULONG bytes)
+{
+    uint32_t credits = wire->wmiCreditsAvailable, reports = wire->wmiCreditReports;
+    UCHAR endpoint = (UCHAR)((NcmReadLe32(wire->wmiConnectResponse + 12) >> 8) & 0xffu);
+    if (NcmHtcApplyCredits(frame, bytes, endpoint, &credits, &reports)) {
+        wire->wmiCreditParseErrors++;
+        return;
+    }
+    wire->wmiCreditsAvailable = credits;
+    wire->wmiCreditReports = reports;
+}
+
+// Send a diagnostic WMI_INIT after validating captured capabilities and
+// prepared host resources. Success means READY was received, not that
+// the Windows interface or datapath is operational.
+static VOID NcmProbeWmiInit(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
+                            PUCHAR map, volatile ULONG *remoteWords,
+                            volatile ULONG *statusWords, ULONG *nextCursor,
+                            volatile LONG *stopFlag)
+{
+    enum { BufferOffset = 0x45000, BufferBytes = 2048, Posted = 30, Entries = 32,
+           TxOffset = 0x55000 + 192 };
+    uint32_t message[NcmWmiInitWords + 3];
+    ULONG *ce3 = (ULONG *)(contexts->arena + 0x56000);
+    ULONGLONG dma = contexts->device + TxOffset, started;
+    ULONG endpoint, head, bytes, i, next = *nextCursor;
+
+    wire->wmiInitProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+    if (wire->wmiEventCount < 4 || wire->idleEntries != 32767 ||
+        wire->cmemPagesWritten != 280 || wire->cmemMismatchCount ||
+        wire->cookieConfigStatus != STATUS_SUCCESS ||
+        wire->rxPrepareStatus != STATUS_SUCCESS || wire->rxPreparedCount != 256 ||
+        !wire->wmiCreditsAvailable || wire->wmiCreditParseErrors ||
+        wire->wmiEventLengths[1] < 92 ||
+        (NcmReadLe32(wire->wmiEvents[1] + 8) & 0xffffffu) != 1 ||
+        NcmReadLe32(wire->wmiEvents[1] + 12) != 0x00200080 ||
+        NcmReadLe32(wire->wmiEvents[1] + 52) != 2 ||
+        NcmReadLe32(wire->wmiEvents[1] + 88) != 0)
+        return;
+    for (i = 0; i < RTL_NUMBER_OF(wire->commonRingStatus); ++i) {
+        if (wire->commonRingStatus[i] != STATUS_SUCCESS ||
+            !wire->commonRingReadback[i][0])
+            return;
+    }
+    endpoint = (NcmReadLe32(wire->wmiConnectResponse + 12) >> 8) & 0xffu;
+    if (!endpoint || (NcmReadLe32(wire->wmiConnectResponse + 12) >> 16) < sizeof(message) - 8 ||
+        NcmWmiBuildInit(message + 3, NcmWmiInitWords, 2, 0, 0))
+        return;
+    message[0] = ((sizeof(message) - 8) << 16) | 0x100u | endpoint;
+    message[1] = 0;
+    message[2] = 1; // WMI_INIT_CMDID
+    C_ASSERT(TxOffset + sizeof(message) <= 0x56000);
+    RtlCopyMemory(contexts->arena + TxOffset, message, sizeof(message));
+    ce3[0] = (ULONG)dma;
+    ce3[1] = (ULONG)(dma >> 32) | ((ULONG)sizeof(message) << 16);
+    ce3[2] = endpoint;
+    ce3[3] = 0;
+    --wire->wmiCreditsAvailable;
+    wire->wmiInitProbeStatus = (ULONG)STATUS_IO_TIMEOUT;
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x908), 4);
+    started = KeQueryInterruptTime();
+    do {
+        if (stopFlag && *stopFlag) {
+            wire->wmiInitProbeStatus = (ULONG)STATUS_CANCELLED;
+            break;
+        }
+        KeMemoryBarrier();
+        wire->wmiInitTxTail = *(volatile ULONG *)(contexts->arena + 0x57000);
+        head = remoteWords[1];
+        wire->wmiInitRxHead = head;
+        if (head >= Entries * 4 || (head % 4)) {
+            wire->wmiInitProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+            break;
+        }
+        while (head > next * 4 && next < Posted) {
+            PUCHAR frame;
+            ULONG eventId;
+            bytes = statusWords[next * 4] >> 16;
+            if (bytes < 8 || bytes > BufferBytes) {
+                wire->wmiInitProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+                break;
+            }
+            frame = contexts->arena + BufferOffset + next * BufferBytes;
+            NcmTrackWmiCredits(wire, frame, bytes);
+            eventId = bytes >= 12 ? NcmReadLe32(frame + 8) & 0xffffffu : MAXULONG;
+            if (wire->wmiInitReceivedCount < RTL_NUMBER_OF(wire->postInitEventIds)) {
+                wire->postInitEventIds[wire->wmiInitReceivedCount] = eventId;
+                wire->postInitEventLengths[wire->wmiInitReceivedCount] = bytes;
+                RtlCopyMemory(wire->postInitEvents[wire->wmiInitReceivedCount], frame, bytes);
+            }
+            wire->wmiInitLastEventId = eventId;
+            wire->wmiInitFrameBytes = bytes;
+            RtlCopyMemory(wire->wmiInitFrame, frame, bytes);
+            wire->wmiInitReceivedCount++;
+            ++next;
+            KeMemoryBarrier();
+            WRITE_REGISTER_ULONG((PULONG)(map + 0x904), next * 4);
+            if ((NcmReadLe32(frame) & 0xffu) == endpoint && eventId == 2) {
+                wire->wmiInitProbeStatus =
+                    bytes >= 52 && (NcmReadLe32(frame + 12) >> 16) == 0x23 &&
+                    (NcmReadLe32(frame + 12) & 0xffffu) >= 36 &&
+                    NcmReadLe32(frame + 48) == 0
+                    ? STATUS_SUCCESS : (ULONG)STATUS_DEVICE_DATA_ERROR;
+                break;
+            }
+        }
+        if (wire->wmiInitProbeStatus != (ULONG)STATUS_IO_TIMEOUT)
+            break;
+        NcmDelayMs(1);
+    } while (KeQueryInterruptTime() - started < 5000ULL * 10000);
+    *nextCursor = next;
+}
+
+// One additional WMI credit remains after INIT. Echo validates the
+// initialized command path; no scan, radio or association is requested.
+static VOID NcmProbePostInitEcho(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
+                                 PUCHAR map, volatile ULONG *remoteWords,
+                                 volatile ULONG *statusWords, ULONG *nextCursor,
+                                 volatile LONG *stopFlag)
+{
+    enum { BufferOffset = 0x45000, BufferBytes = 2048, Posted = 30,
+           TxOffset = 0x55400 };
+    ULONG msg[] = {0x000c0100, 0x100, 0x0001d001, 0x00950004, 0x86501234};
+    ULONG *ce3 = (ULONG *)(contexts->arena + 0x56000) + 4;
+    ULONGLONG dma = contexts->device + TxOffset, started;
+    ULONG endpoint, head, next = *nextCursor, bytes;
+
+    wire->wmiPostEchoStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+    if (wire->wmiInitProbeStatus != STATUS_SUCCESS || wire->wmiInitTxTail != 4 ||
+        !wire->wmiCreditsAvailable || wire->wmiCreditParseErrors)
+        return;
+    endpoint = (NcmReadLe32(wire->wmiConnectResponse + 12) >> 8) & 0xffu;
+    if (!endpoint)
+        return;
+    msg[0] |= endpoint;
+    RtlCopyMemory(contexts->arena + TxOffset, msg, sizeof(msg));
+    ce3[0] = (ULONG)dma;
+    ce3[1] = (ULONG)(dma >> 32) | ((ULONG)sizeof(msg) << 16);
+    ce3[2] = endpoint;
+    ce3[3] = 0;
+    --wire->wmiCreditsAvailable;
+    wire->wmiPostEchoStatus = (ULONG)STATUS_IO_TIMEOUT;
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x908), 8);
+    started = KeQueryInterruptTime();
+    do {
+        if (stopFlag && *stopFlag) {
+            wire->wmiPostEchoStatus = (ULONG)STATUS_CANCELLED;
+            break;
+        }
+        KeMemoryBarrier();
+        wire->wmiPostEchoTail = *(volatile ULONG *)(contexts->arena + 0x57000);
+        head = remoteWords[1];
+        wire->wmiPostEchoHead = head;
+        if (head >= 32 * 4 || (head % 4)) {
+            wire->wmiPostEchoStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+            break;
+        }
+        while (head > next * 4 && next < Posted) {
+            PUCHAR frame = contexts->arena + BufferOffset + next * BufferBytes;
+            bytes = statusWords[next * 4] >> 16;
+            if (bytes < 8 || bytes > BufferBytes) {
+                wire->wmiPostEchoStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+                break;
+            }
+            if (wire->postEchoCapturedCount < RTL_NUMBER_OF(wire->postEchoLengths)) {
+                ULONG slot = wire->postEchoCapturedCount++;
+                wire->postEchoLengths[slot] = min(bytes, sizeof(wire->postEchoFrames[slot]));
+                RtlCopyMemory(wire->postEchoFrames[slot], frame, wire->postEchoLengths[slot]);
+            }
+            NcmTrackWmiCredits(wire, frame, bytes);
+            if (bytes >= 20 && (NcmReadLe32(frame) & 0xffu) == endpoint &&
+                (NcmReadLe32(frame + 8) & 0xffffffu) == 0x1d001u &&
+                NcmReadLe32(frame + 12) == 0x00360004u &&
+                NcmReadLe32(frame + 16) == msg[4]) {
+                wire->wmiPostEchoBytes = min(bytes, sizeof(wire->wmiPostEchoFrame));
+                RtlCopyMemory(wire->wmiPostEchoFrame, frame, wire->wmiPostEchoBytes);
+                wire->wmiPostEchoStatus = STATUS_SUCCESS;
+            }
+            ++next;
+            KeMemoryBarrier();
+            WRITE_REGISTER_ULONG((PULONG)(map + 0x904), next * 4);
+            if (wire->wmiPostEchoStatus != (ULONG)STATUS_IO_TIMEOUT)
+                break;
+        }
+        if (wire->wmiPostEchoStatus != (ULONG)STATUS_IO_TIMEOUT)
+            break;
+        NcmDelayMs(1);
+    } while (KeQueryInterruptTime() - started < 5000ULL * 10000);
+    *nextCursor = next;
+}
+
+static int NcmSendWmiProbe(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
+                           PUCHAR map, ULONG endpoint, ULONG slot, ULONG offset,
+                           ULONG command, const uint32_t *payload, ULONG words)
+{
+    ULONG *frame, *desc;
+    ULONGLONG dma;
+    ULONG bytes = (words + 3) * sizeof(ULONG);
+    if (!wire->wmiCreditsAvailable || wire->wmiCreditParseErrors ||
+        slot >= 16 || offset < 0x55000 || offset > 0x56000 ||
+        bytes > 0x56000 - offset || !payload)
+        return -1;
+    frame = (ULONG *)(contexts->arena + offset);
+    frame[0] = ((bytes - 8) << 16) | 0x100 | endpoint;
+    frame[1] = slot << 8;
+    frame[2] = command;
+    RtlCopyMemory(frame + 3, payload, words * sizeof(ULONG));
+    dma = contexts->device + offset;
+    desc = (ULONG *)(contexts->arena + 0x56000) + slot * 4;
+    desc[0] = (ULONG)dma;
+    desc[1] = (ULONG)(dma >> 32) | (bytes << 16);
+    desc[2] = endpoint;
+    desc[3] = 0;
+    --wire->wmiCreditsAvailable;
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x908), (slot + 1) * 4);
+    return 0;
+}
+
+// Passive scan of 2.4-GHz channels 1-11, gated by the captured world
+// regulatory rules. This test does not request probe transmissions.
+static ULONG NcmProbePassiveScan(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
+                                 PUCHAR map, volatile ULONG *remoteWords,
+                                 volatile ULONG *statusWords, ULONG *nextCursor,
+                                 ULONG endpoint, volatile LONG *stopFlag,
+                                 NcmCeRxState *rxState)
+{
+    uint32_t power[NcmScanChannels], list[NcmScanListWords], scan[NcmScanStartWords], pdev;
+    ULONG i, next = *nextCursor, head, bytes, sent = 0;
+    ULONG *rxDescriptors = (ULONG *)(contexts->arena + 0x42000);
+    ULONGLONG started;
+
+    wire->scanProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+    if (wire->wmiInitReceivedCount < 3 ||
+        NcmWmiFindSinglePdev(wire->wmiEvents[2], wire->wmiEventLengths[2], &pdev))
+        return 0;
+    for (i = 0; i < NcmScanChannels; ++i) {
+        if (NcmWmiRegAllows(wire->postInitEvents[2], wire->postInitEventLengths[2],
+                            2412 + i * 5, &power[i]))
+            return 0;
+    }
+    if (NcmWmiBuildScanList(list, NcmScanListWords, pdev, power) ||
+        NcmWmiBuildPassiveScan(scan, NcmScanStartWords))
+        return 0;
+    if (NcmCeRxAdopt(rxState, next))
+        return 0;
+    // Every status already returned before this point corresponded to
+    // the identically indexed initial CE2 buffer. Repost those buffers in
+    // free source-ring slots before starting a potentially long scan.
+    for (i = 0; i < next; ++i)
+        statusWords[i * 4] &= 0xffffu;
+    for (i = 0; i < next; ++i) {
+        ULONG slot = (30 + i) % 32;
+        ULONGLONG addr = contexts->device + 0x45000 + i * 2048;
+        rxDescriptors[slot * 2] = (ULONG)addr;
+        rxDescriptors[slot * 2 + 1] = (ULONG)(addr >> 32);
+        wire->scanBuffersRecycled++;
+    }
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x900), rxState->producer * 2);
+    if (NcmSendWmiProbe(contexts, wire, map, endpoint, 3, 0x55800,
+                        0x3003, list, NcmScanListWords))
+        return 3; // CE2 ownership changed; caller must reset, not use old cursor.
+    sent = 1;
+    wire->scanProbeStatus = (ULONG)STATUS_IO_TIMEOUT;
+    started = KeQueryInterruptTime();
+    do {
+        if (stopFlag && *stopFlag) {
+            wire->scanProbeStatus = (ULONG)STATUS_CANCELLED;
+            break;
+        }
+        KeMemoryBarrier();
+        if (sent == 1)
+            wire->scanListTail = *(volatile ULONG *)(contexts->arena + 0x57000);
+        else
+            wire->scanStartTail = *(volatile ULONG *)(contexts->arena + 0x57000);
+        head = remoteWords[1];
+        if (head >= 32 * 4 || (head % 4)) {
+            wire->scanProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+            break;
+        }
+        while (next != head / 4) {
+            uint32_t bufferIndex, descriptorSlot;
+            PUCHAR frame;
+            ULONGLONG addr;
+            if (NcmCeRxPeek(rxState, head, &bufferIndex) != 1) {
+                wire->scanProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+                break;
+            }
+            frame = contexts->arena + 0x45000 + bufferIndex * 2048;
+            bytes = statusWords[next * 4] >> 16;
+            if (bytes < 8 || bytes > 2048) {
+                wire->scanProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+                break;
+            }
+            if (wire->scanCapturedCount < RTL_NUMBER_OF(wire->scanFrameLengths)) {
+                ULONG slot = wire->scanCapturedCount++;
+                wire->scanFrameLengths[slot] = min(bytes, sizeof(wire->scanFrames[slot]));
+                RtlCopyMemory(wire->scanFrames[slot], frame, wire->scanFrameLengths[slot]);
+            }
+            wire->scanFramesProcessed++;
+            NcmTrackWmiCredits(wire, frame, bytes);
+            if (bytes >= 12 && (NcmReadLe32(frame) & 0xffu) == endpoint &&
+                (NcmReadLe32(frame + 8) & 0xffffffu) == 0x7001) {
+                NcmBeacon beacon;
+                wire->scanMgmtEvents++;
+                if (wire->scanMgmtCapturedCount < RTL_NUMBER_OF(wire->scanMgmtLengths)) {
+                    ULONG slot = wire->scanMgmtCapturedCount++;
+                    wire->scanMgmtLengths[slot] = bytes;
+                    RtlCopyMemory(wire->scanMgmtFrames[slot], frame, bytes);
+                }
+                if (!wire->targetBeaconBytes &&
+                    !NcmWmiParseBeacon(frame, bytes, &beacon) &&
+                    beacon.ssidBytes > 0 &&
+                    beacon.frequency == 2447 && beacon.rsnValid &&
+                    beacon.rsn.pairwiseCcmp && beacon.rsn.akmPsk) {
+                    wire->targetBeaconBytes = bytes;
+                    RtlCopyMemory(wire->targetBeacon, frame, bytes);
+                }
+            }
+            if (sent == 2 && bytes >= 40 &&
+                (NcmReadLe32(frame) & 0xffu) == endpoint &&
+                (NcmReadLe32(frame + 8) & 0xffffffu) == 0x3001 &&
+                (NcmReadLe32(frame + 12) >> 16) == 0x24 &&
+                (NcmReadLe32(frame + 12) & 0xffffu) >= 24 &&
+                NcmReadLe32(frame + 28) == 1 &&
+                NcmReadLe32(frame + 32) == 0xa000 &&
+                NcmReadLe32(frame + 36) == 0) {
+                ULONG event = NcmReadLe32(frame + 16);
+                wire->scanEvents++;
+                wire->scanReason = NcmReadLe32(frame + 20);
+                wire->scanLastFrequency = NcmReadLe32(frame + 24);
+                if (event & 1) wire->scanStarted = 1;
+                if (event & 2) {
+                    wire->scanCompleted = 1;
+                    wire->scanProbeStatus = wire->scanStarted && !wire->scanReason
+                                            ? STATUS_SUCCESS : (ULONG)STATUS_DEVICE_DATA_ERROR;
+                }
+                if (event & 0x40)
+                    wire->scanProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+            }
+            if (NcmCeRxAdvance(rxState, bufferIndex, &descriptorSlot)) {
+                wire->scanProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+                break;
+            }
+            statusWords[next * 4] &= 0xffffu;
+            next = rxState->consumer;
+            KeMemoryBarrier();
+            WRITE_REGISTER_ULONG((PULONG)(map + 0x904), next * 4);
+            addr = contexts->device + 0x45000 + bufferIndex * 2048;
+            rxDescriptors[descriptorSlot * 2] = (ULONG)addr;
+            rxDescriptors[descriptorSlot * 2 + 1] = (ULONG)(addr >> 32);
+            KeMemoryBarrier();
+            WRITE_REGISTER_ULONG((PULONG)(map + 0x900), rxState->producer * 2);
+            wire->scanBuffersRecycled++;
+            if (wire->scanProbeStatus != (ULONG)STATUS_IO_TIMEOUT)
+                break;
+        }
+        if (wire->scanProbeStatus != (ULONG)STATUS_IO_TIMEOUT ||
+            wire->wmiCreditParseErrors)
+            break;
+        if (sent == 1 && wire->scanListTail == 16 && wire->wmiCreditsAvailable) {
+            if (NcmSendWmiProbe(contexts, wire, map, endpoint, 4, 0x55a00,
+                                0x3001, scan, NcmScanStartWords))
+                break;
+            sent = 2;
+        }
+        NcmDelayMs(1);
+    } while (KeQueryInterruptTime() - started < 15000ULL * 10000);
+    *nextCursor = next;
+    return sent;
+}
+
+// Keep CE2 serviced, then confirm WMI is responsive with an ECHO.
+// This is still a bounded diagnostic: it does not make adapter open succeed.
+static VOID NcmProbeCe2Hold(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
+                            PUCHAR map, volatile ULONG *remoteWords,
+                            volatile ULONG *statusWords, NcmCeRxState *rx,
+                            volatile LONG *stopFlag)
+{
+    ULONG *descs = (ULONG *)(contexts->arena + 0x42000);
+    ULONG endpoint = (NcmReadLe32(wire->wmiConnectResponse + 12) >> 8) & 0xffu;
+    ULONGLONG start = KeQueryInterruptTime(), elapsed;
+    const uint32_t echo[] = {0x00950004, 0x86504321};
+    const uint32_t stop[] = {0x005d0004, 0};
+    const uint32_t del[] = {0x00570004, 0};
+    uint32_t vdevStart[NcmWmiVdevStartWords], power;
+    BOOLEAN echoSent = FALSE, startSent = FALSE, stopSent = FALSE, deleteSent = FALSE;
+    wire->ce2HoldStatus = (ULONG)STATUS_IO_TIMEOUT;
+    wire->ce2HoldEchoStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+    wire->vdevStartProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+    wire->vdevStartFirmwareStatus = MAXULONG;
+    wire->vdevStopProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+    wire->vdevDeleteProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+    if (NcmWmiRegAllows(wire->postInitEvents[2], wire->postInitEventLengths[2],
+                        2447, &power) || power > 127 ||
+        NcmWmiBuildPassiveVdevStart(vdevStart, NcmWmiVdevStartWords, 2447,
+                                    power * 2, 100, 1, 2))
+        return;
+    for (;;) {
+        ULONG head;
+        int available;
+        uint32_t bufferIndex, slot;
+        PUCHAR frame;
+        ULONG bytes, oldConsumer;
+        ULONGLONG addr;
+        if (stopFlag && *stopFlag) {
+            wire->ce2HoldStatus = (ULONG)STATUS_CANCELLED;
+            break;
+        }
+        elapsed = KeQueryInterruptTime() - start;
+        if (wire->vdevDeleteReceived && wire->vdevDeleteTxTail == 36) {
+            wire->ce2HoldStatus = STATUS_SUCCESS;
+            wire->vdevDeleteProbeStatus = STATUS_SUCCESS;
+            break;
+        }
+        if (elapsed >= 15000ULL * 10000) {
+            if (!wire->ce2HoldEchoReceived)
+                wire->ce2HoldEchoStatus = (ULONG)STATUS_IO_TIMEOUT;
+            if (startSent && !wire->vdevStartReceived)
+                wire->vdevStartProbeStatus = (ULONG)STATUS_IO_TIMEOUT;
+            if (stopSent && !wire->vdevStopReceived)
+                wire->vdevStopProbeStatus = (ULONG)STATUS_IO_TIMEOUT;
+            if (deleteSent && !wire->vdevDeleteReceived)
+                wire->vdevDeleteProbeStatus = (ULONG)STATUS_IO_TIMEOUT;
+            break;
+        }
+        if (!echoSent && elapsed >= 5000ULL * 10000 && wire->wmiCreditsAvailable) {
+            if (NcmSendWmiProbe(contexts, wire, map, endpoint, 5, 0x55c00,
+                                0x1d001, echo, RTL_NUMBER_OF(echo))) {
+                wire->ce2HoldEchoStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+                break;
+            }
+            echoSent = TRUE;
+            wire->ce2HoldEchoStatus = (ULONG)STATUS_IO_TIMEOUT;
+        }
+        if (!startSent && wire->ce2HoldEchoReceived &&
+            wire->ce2HoldEchoTail == 24 && wire->wmiCreditsAvailable) {
+            wire->ce2HoldEchoStatus = STATUS_SUCCESS;
+            if (NcmSendWmiProbe(contexts, wire, map, endpoint, 6, 0x55d00,
+                                0x5003, vdevStart, NcmWmiVdevStartWords)) {
+                wire->vdevStartProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+                break;
+            }
+            startSent = TRUE;
+            wire->vdevStartProbeStatus = (ULONG)STATUS_IO_TIMEOUT;
+        }
+        if (!stopSent && wire->vdevStartReceived && wire->vdevStartTxTail == 28) {
+            if (wire->vdevStartFirmwareStatus != 0) {
+                wire->vdevStartProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+                break;
+            }
+            wire->vdevStartProbeStatus = STATUS_SUCCESS;
+            if (wire->wmiCreditsAvailable) {
+                if (NcmSendWmiProbe(contexts, wire, map, endpoint, 7, 0x55e00,
+                                    0x5006, stop, RTL_NUMBER_OF(stop))) {
+                    wire->vdevStopProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+                    break;
+                }
+                stopSent = TRUE;
+                wire->vdevStopProbeStatus = (ULONG)STATUS_IO_TIMEOUT;
+            }
+        }
+        if (!deleteSent && wire->vdevStopReceived && wire->vdevStopTxTail == 32 &&
+            wire->wmiCreditsAvailable) {
+            wire->vdevStopProbeStatus = STATUS_SUCCESS;
+            if (NcmSendWmiProbe(contexts, wire, map, endpoint, 8, 0x55f00,
+                                0x5002, del, RTL_NUMBER_OF(del))) {
+                wire->vdevDeleteProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+                break;
+            }
+            deleteSent = TRUE;
+            wire->vdevDeleteProbeStatus = (ULONG)STATUS_IO_TIMEOUT;
+        }
+        KeMemoryBarrier();
+        if (echoSent)
+            wire->ce2HoldEchoTail = *(volatile ULONG *)(contexts->arena + 0x57000);
+        if (startSent)
+            wire->vdevStartTxTail = *(volatile ULONG *)(contexts->arena + 0x57000);
+        if (stopSent)
+            wire->vdevStopTxTail = *(volatile ULONG *)(contexts->arena + 0x57000);
+        if (deleteSent)
+            wire->vdevDeleteTxTail = *(volatile ULONG *)(contexts->arena + 0x57000);
+        head = remoteWords[1];
+        available = NcmCeRxPeek(rx, head, &bufferIndex);
+        if (available < 0) {
+            wire->ce2HoldStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+            break;
+        }
+        if (!available) {
+            NcmDelayMs(1);
+            continue;
+        }
+        oldConsumer = rx->consumer;
+        bytes = statusWords[oldConsumer * 4] >> 16;
+        if (bytes < 8 || bytes > 2048) {
+            wire->ce2HoldStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+            break;
+        }
+        frame = contexts->arena + 0x45000 + bufferIndex * 2048;
+        NcmTrackWmiCredits(wire, frame, bytes);
+        if (wire->wmiCreditParseErrors) {
+            wire->ce2HoldStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+            break;
+        }
+        ++wire->ce2HoldEvents;
+        if (bytes >= 12 && (NcmReadLe32(frame) & 0xffu) == endpoint &&
+            (NcmReadLe32(frame + 8) & 0xffffffu) == 0x7001) {
+            ++wire->ce2HoldMgmtEvents;
+        }
+        if (echoSent && bytes >= 20 &&
+            (NcmReadLe32(frame) & 0xffu) == endpoint &&
+            (NcmReadLe32(frame + 8) & 0xffffffu) == 0x1d001 &&
+            NcmReadLe32(frame + 12) == 0x00360004 &&
+            NcmReadLe32(frame + 16) == echo[1])
+            wire->ce2HoldEchoReceived = 1;
+        if (startSent && bytes >= 32 &&
+            (NcmReadLe32(frame) & 0xffu) == endpoint &&
+            (NcmReadLe32(frame + 8) & 0xffffffu) == 0x5001 &&
+            (NcmReadLe32(frame + 12) >> 16) == 0x28 &&
+            (NcmReadLe32(frame + 12) & 0xffffu) >= 16 &&
+            NcmReadLe32(frame + 16) == 0 &&
+            NcmReadLe32(frame + 20) == 0 &&
+            NcmReadLe32(frame + 24) == 0) {
+            wire->vdevStartReceived = 1;
+            wire->vdevStartFirmwareStatus = NcmReadLe32(frame + 28);
+        }
+        if (stopSent && bytes >= 20 &&
+            (NcmReadLe32(frame) & 0xffu) == endpoint &&
+            (NcmReadLe32(frame + 8) & 0xffffffu) == 0x5002 &&
+            NcmReadLe32(frame + 12) == 0x00290004 &&
+            NcmReadLe32(frame + 16) == 0)
+            wire->vdevStopReceived = 1;
+        if (deleteSent && bytes >= 20 &&
+            (NcmReadLe32(frame) & 0xffu) == endpoint &&
+            (NcmReadLe32(frame + 8) & 0xffffffu) == 0x5006 &&
+            NcmReadLe32(frame + 12) == 0x01c20004 &&
+            NcmReadLe32(frame + 16) == 0)
+            wire->vdevDeleteReceived = 1;
+        if (NcmCeRxAdvance(rx, bufferIndex, &slot)) {
+            wire->ce2HoldStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+            break;
+        }
+        statusWords[oldConsumer * 4] &= 0xffffu;
+        KeMemoryBarrier();
+        WRITE_REGISTER_ULONG((PULONG)(map + 0x904), rx->consumer * 4);
+        addr = contexts->device + 0x45000 + bufferIndex * 2048;
+        descs[slot * 2] = (ULONG)addr;
+        descs[slot * 2 + 1] = (ULONG)(addr >> 32);
+        KeMemoryBarrier();
+        WRITE_REGISTER_ULONG((PULONG)(map + 0x900), rx->producer * 2);
+    }
+    wire->ce2HoldMs = (ULONG)((KeQueryInterruptTime() - start) / 10000);
+    wire->ce2HoldConsumer = rx->consumer;
+    wire->ce2HoldProducer = rx->producer;
+}
+
+// Create then delete one station vdev. A matching delete response is the
+// positive acknowledgement available for this paired diagnostic.
+static VOID NcmProbeStationVdev(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
+                                PUCHAR map, volatile ULONG *remoteWords,
+                                volatile ULONG *statusWords, ULONG *nextCursor,
+                                volatile LONG *stopFlag, NcmCeRxState *rxState)
+{
+    enum { BufferOffset = 0x45000, BufferBytes = 2048, Posted = 30,
+           CreateOff = 0x55500, DeleteOff = 0x55600 };
+    uint32_t create[NcmWmiVdevCreateWords + 3], pdev;
+    uint32_t del[] = {0x00570004, 0};
+    ULONG endpoint, *desc, next = *nextCursor, head, bytes, phase = 0;
+    ULONG scanSent = 0, deleteSlot;
+    ULONGLONG dma, started;
+    UCHAR *mac;
+
+    wire->vdevProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+    if (wire->wmiPostEchoStatus != STATUS_SUCCESS || wire->wmiPostEchoTail != 8 ||
+        !wire->wmiCreditsAvailable || wire->wmiCreditParseErrors ||
+        wire->wmiInitFrameBytes < 52 ||
+        NcmWmiFindSinglePdev(wire->wmiEvents[2], wire->wmiEventLengths[2], &pdev))
+        return;
+    endpoint = (NcmReadLe32(wire->wmiConnectResponse + 12) >> 8) & 0xffu;
+    mac = wire->wmiInitFrame + 40;
+    if (!endpoint || NcmWmiBuildStation(create + 3, NcmWmiVdevCreateWords, mac, pdev, 2))
+        return;
+    wire->vdevPdevId = pdev;
+    create[0] = ((sizeof(create) - 8) << 16) | 0x100 | endpoint;
+    create[1] = 0x200;
+    create[2] = 0x5001;
+    dma = contexts->device + CreateOff;
+    RtlCopyMemory(contexts->arena + CreateOff, create, sizeof(create));
+    desc = (ULONG *)(contexts->arena + 0x56000) + 8;
+    desc[0] = (ULONG)dma;
+    desc[1] = (ULONG)(dma >> 32) | ((ULONG)sizeof(create) << 16);
+    desc[2] = endpoint;
+    desc[3] = 0;
+    --wire->wmiCreditsAvailable;
+    wire->vdevProbeStatus = (ULONG)STATUS_IO_TIMEOUT;
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x908), 12);
+    started = KeQueryInterruptTime();
+    do {
+        if (stopFlag && *stopFlag) {
+            wire->vdevProbeStatus = (ULONG)STATUS_CANCELLED;
+            break;
+        }
+        KeMemoryBarrier();
+        if (!phase)
+            wire->vdevCreateTail = *(volatile ULONG *)(contexts->arena + 0x57000);
+        else
+            wire->vdevDeleteTail = *(volatile ULONG *)(contexts->arena + 0x57000);
+        head = remoteWords[1];
+        if (head >= 32 * 4 || (head % 4)) {
+            wire->vdevProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+            break;
+        }
+        while (head > next * 4 && next < Posted) {
+            PUCHAR frame = contexts->arena + BufferOffset + next * BufferBytes;
+            bytes = statusWords[next * 4] >> 16;
+            if (bytes < 8 || bytes > BufferBytes) {
+                wire->vdevProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+                break;
+            }
+            NcmTrackWmiCredits(wire, frame, bytes);
+            if (bytes >= 12)
+                wire->vdevLastEventId = NcmReadLe32(frame + 8) & 0xffffff;
+            if (phase && bytes >= 20 &&
+                (NcmReadLe32(frame) & 0xffu) == endpoint &&
+                (NcmReadLe32(frame + 8) & 0xffffffu) == 0x5006 &&
+                NcmReadLe32(frame + 12) == 0x01c20004 &&
+                NcmReadLe32(frame + 16) == 0) {
+                wire->vdevResponseBytes = min(bytes, sizeof(wire->vdevResponse));
+                RtlCopyMemory(wire->vdevResponse, frame, wire->vdevResponseBytes);
+                wire->vdevProbeStatus = STATUS_SUCCESS;
+            }
+            ++next;
+            KeMemoryBarrier();
+            WRITE_REGISTER_ULONG((PULONG)(map + 0x904), next * 4);
+            if (wire->vdevProbeStatus != (ULONG)STATUS_IO_TIMEOUT)
+                break;
+        }
+        if (wire->vdevProbeStatus != (ULONG)STATUS_IO_TIMEOUT ||
+            wire->wmiCreditParseErrors)
+            break;
+        if (!phase && wire->vdevCreateTail == 12 && wire->wmiCreditsAvailable) {
+            scanSent = NcmProbePassiveScan(contexts, wire, map, remoteWords,
+                                           statusWords, &next, endpoint, stopFlag,
+                                           rxState);
+            if (scanSent) {
+                // Scan recycled CE2 buffers; this diagnostic resets the SoC
+                // rather than using the earlier linear receive cursor.
+                if (scanSent == 2 && wire->scanProbeStatus == STATUS_SUCCESS)
+                    NcmProbeCe2Hold(contexts, wire, map, remoteWords, statusWords,
+                                    rxState, stopFlag);
+                wire->vdevProbeStatus = STATUS_PENDING;
+                break;
+            }
+            // Do not delete while a submitted scan might still be active.
+            // The unconditional SoC reset will stop it instead.
+            if (!wire->wmiCreditsAvailable || wire->wmiCreditParseErrors)
+                break;
+            deleteSlot = 3 + scanSent;
+            if (NcmSendWmiProbe(contexts, wire, map, endpoint, deleteSlot,
+                                0x55600 + scanSent * 0x100, 0x5002,
+                                del, RTL_NUMBER_OF(del)))
+                break;
+            phase = 1;
+            started = KeQueryInterruptTime();
+        }
+        NcmDelayMs(1);
+    } while (KeQueryInterruptTime() - started < 8000ULL * 10000);
+    *nextCursor = next;
+}
+
+// Prepare CE1 (HTT receive) and CE4 (HTT transmit) in the extra arena.
+static NTSTATUS NcmPrepareHttCe(NDIS_HANDLE adapter, NcmMhiContexts *contexts)
+{
+    enum { DstOff = 0xf0000, StatusOff = 0xf1000, RemoteOff = 0xf3000,
+           BuffersOff = 0xf4000, TxRingOff = 0x104000, TxRemoteOff = 0x10c000,
+           Entries = 512, Posted = 30, BufferBytes = 2048, TxEntries = 2048 };
+    PHYSICAL_ADDRESS base;
+    ULONGLONG length, dst, stat, remote, txRing, txRemote, addr;
+    ULONG original, selected, i, flags;
+    PUCHAR map, rx, tx;
+    ULONG *descs;
+    NTSTATUS status;
+
+    if (!contexts->dpExtraArena || contexts->dpExtraBytes < 0x110000)
+        return STATUS_INVALID_PARAMETER;
+    C_ASSERT(BuffersOff + Posted * BufferBytes <= TxRingOff);
+    C_ASSERT(TxRingOff + TxEntries * 16 <= TxRemoteOff);
+    dst = contexts->dpExtraDevice + DstOff;
+    stat = contexts->dpExtraDevice + StatusOff;
+    remote = contexts->dpExtraDevice + RemoteOff;
+    txRing = contexts->dpExtraDevice + TxRingOff;
+    txRemote = contexts->dpExtraDevice + TxRemoteOff;
+    if ((dst & 7) || (stat & 7) || (remote & 3) || (txRing & 7) ||
+        (txRemote & 3) || ((txRemote + 4) >> 40))
+        return STATUS_INVALID_PARAMETER;
+    status = NcmLocateBar0(adapter, &base, &length);
+    if (!NT_SUCCESS(status))
+        return status;
+    if (length < 0x100000)
+        return STATUS_BUFFER_TOO_SMALL;
+    map = MmMapIoSpaceEx(base, 0x100000, PAGE_READWRITE | PAGE_NOCACHE);
+    if (!map)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    original = READ_REGISTER_ULONG((PULONG)(map + 0x310c));
+    if (original == MAXULONG) {
+        MmUnmapIoSpace(map, 0x100000);
+        return STATUS_DEVICE_NOT_CONNECTED;
+    }
+    selected = (original & ~0x3fu) | 0x40000037u;
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), selected);
+    if (READ_REGISTER_ULONG((PULONG)(map + 0x310c)) != selected) {
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+        goto restore;
+    }
+    rx = map + 0x83000;
+    tx = map + 0x88000;
+    if ((READ_REGISTER_ULONG((PULONG)(rx + 0x10)) & 0x40) ||
+        (READ_REGISTER_ULONG((PULONG)(rx + 0x68)) & 0x40) ||
+        (READ_REGISTER_ULONG((PULONG)(tx + 0x10)) & 0x40)) {
+        status = STATUS_DEVICE_BUSY;
+        goto restore;
+    }
+    RtlZeroMemory(contexts->dpExtraArena + DstOff, Entries * 8);
+    RtlZeroMemory(contexts->dpExtraArena + StatusOff, Entries * 16);
+    RtlZeroMemory(contexts->dpExtraArena + RemoteOff, 8);
+    RtlZeroMemory(contexts->dpExtraArena + BuffersOff, Posted * BufferBytes);
+    RtlZeroMemory(contexts->dpExtraArena + TxRingOff, TxEntries * 16);
+    RtlZeroMemory(contexts->dpExtraArena + TxRemoteOff, 4);
+    descs = (ULONG *)(contexts->dpExtraArena + DstOff);
+    for (i = 0; i < Posted; ++i) {
+        addr = contexts->dpExtraDevice + BuffersOff + i * BufferBytes;
+        if (addr >> 40) {
+            status = STATUS_INVALID_PARAMETER;
+            goto restore;
+        }
+        descs[2 * i] = (ULONG)addr;
+        descs[2 * i + 1] = (ULONG)(addr >> 32);
+    }
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)rx, (ULONG)dst);
+    WRITE_REGISTER_ULONG((PULONG)(rx + 4), (ULONG)(dst >> 32) | ((Entries * 2) << 8));
+    WRITE_REGISTER_ULONG((PULONG)(rx + 8), 2);
+    WRITE_REGISTER_ULONG((PULONG)(rx + 0x30), 0);
+    WRITE_REGISTER_ULONG((PULONG)(rx + 0x34), 0);
+    WRITE_REGISTER_ULONG((PULONG)(rx + 0x1c), (ULONG)remote);
+    WRITE_REGISTER_ULONG((PULONG)(rx + 0x20), (ULONG)(remote >> 32));
+    WRITE_REGISTER_ULONG((PULONG)(rx + 0x400), 0);
+    WRITE_REGISTER_ULONG((PULONG)(rx + 0x404), 0);
+    WRITE_REGISTER_ULONG((PULONG)(rx + 0x10), 0x42);
+    WRITE_REGISTER_ULONG((PULONG)(rx + 0x58), (ULONG)stat);
+    WRITE_REGISTER_ULONG((PULONG)(rx + 0x5c), (ULONG)(stat >> 32) | ((Entries * 4) << 8));
+    WRITE_REGISTER_ULONG((PULONG)(rx + 0x60), (101u << 8) | 4u);
+    WRITE_REGISTER_ULONG((PULONG)(rx + 0x7c), 0);
+    WRITE_REGISTER_ULONG((PULONG)(rx + 0x6c), (ULONG)(remote + 4));
+    WRITE_REGISTER_ULONG((PULONG)(rx + 0x70), (ULONG)((remote + 4) >> 32));
+    WRITE_REGISTER_ULONG((PULONG)(rx + 0x408), 0);
+    WRITE_REGISTER_ULONG((PULONG)(rx + 0x40c), 0);
+    WRITE_REGISTER_ULONG((PULONG)(rx + 0x68), 0x40);
+    flags = READ_REGISTER_ULONG((PULONG)(rx + 0xb0));
+    WRITE_REGISTER_ULONG((PULONG)(rx + 0xb0), (flags & 0xffff0000u) | BufferBytes);
+    WRITE_REGISTER_ULONG((PULONG)tx, (ULONG)txRing);
+    WRITE_REGISTER_ULONG((PULONG)(tx + 4), (ULONG)(txRing >> 32) | ((TxEntries * 4) << 8));
+    WRITE_REGISTER_ULONG((PULONG)(tx + 8), 4);
+    WRITE_REGISTER_ULONG((PULONG)(tx + 0x30), 0);
+    WRITE_REGISTER_ULONG((PULONG)(tx + 0x34), 0);
+    WRITE_REGISTER_ULONG((PULONG)(tx + 0x1c), (ULONG)txRemote);
+    WRITE_REGISTER_ULONG((PULONG)(tx + 0x20), (ULONG)(txRemote >> 32));
+    WRITE_REGISTER_ULONG((PULONG)(tx + 0x400), 0);
+    WRITE_REGISTER_ULONG((PULONG)(tx + 0x404), 0);
+    WRITE_REGISTER_ULONG((PULONG)(tx + 0x10), 0x42);
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x90c), Posted * 2);
+    status = READ_REGISTER_ULONG((PULONG)rx) == (ULONG)dst &&
+             READ_REGISTER_ULONG((PULONG)(rx + 0x58)) == (ULONG)stat &&
+             READ_REGISTER_ULONG((PULONG)tx) == (ULONG)txRing &&
+             (READ_REGISTER_ULONG((PULONG)(tx + 0x10)) & 0x42) == 0x42
+             ? STATUS_SUCCESS : STATUS_DEVICE_DATA_ERROR;
+restore:
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), original);
+    if (READ_REGISTER_ULONG((PULONG)(map + 0x310c)) != original)
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+    MmUnmapIoSpace(map, 0x100000);
+    return status;
+}
+
+static VOID NcmProbeHttVersion(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
+                               PUCHAR map, volatile LONG *stopFlag)
+{
+    enum { StatusOff = 0xf1000, RemoteOff = 0xf3000, BuffersOff = 0xf4000,
+           TxRingOff = 0x104000, TxRemoteOff = 0x10c000, TxBufOff = 0x10d000 };
+    ULONG endpoint, msg[3], *desc, head, bytes;
+    ULONGLONG dma, started;
+    volatile ULONG *remote, *statuses;
+
+    wire->httProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+    if (wire->httCeSetupStatus != STATUS_SUCCESS ||
+        wire->wmiInitProbeStatus != STATUS_SUCCESS ||
+        wire->htcConnectResponseBytes < 20)
+        return;
+    endpoint = (NcmReadLe32(wire->htcConnectResponse + 12) >> 8) & 0xffu;
+    if (!endpoint)
+        return;
+    msg[0] = 0x00040000u | endpoint;
+    msg[1] = 0;
+    msg[2] = 0; // HTT_H2T_MSG_TYPE_VERSION_REQ
+    dma = contexts->dpExtraDevice + TxBufOff;
+    RtlCopyMemory(contexts->dpExtraArena + TxBufOff, msg, sizeof(msg));
+    desc = (ULONG *)(contexts->dpExtraArena + TxRingOff);
+    desc[0] = (ULONG)dma;
+    desc[1] = (ULONG)(dma >> 32) | ((ULONG)sizeof(msg) << 16);
+    desc[2] = endpoint;
+    desc[3] = 0;
+    remote = (volatile ULONG *)(contexts->dpExtraArena + RemoteOff);
+    statuses = (volatile ULONG *)(contexts->dpExtraArena + StatusOff);
+    wire->httProbeStatus = (ULONG)STATUS_IO_TIMEOUT;
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x914), 4);
+    started = KeQueryInterruptTime();
+    do {
+        if (stopFlag && *stopFlag) {
+            wire->httProbeStatus = (ULONG)STATUS_CANCELLED;
+            break;
+        }
+        KeMemoryBarrier();
+        wire->httTxTail = *(volatile ULONG *)(contexts->dpExtraArena + TxRemoteOff);
+        head = remote[1];
+        wire->httRxHead = head;
+        if (head && head < 512 * 4 && !(head % 4)) {
+            PUCHAR frame = contexts->dpExtraArena + BuffersOff;
+            bytes = statuses[0] >> 16;
+            if (bytes < 12 || bytes > 2048) {
+                wire->httProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+                break;
+            }
+            wire->httFrameBytes = min(bytes, sizeof(wire->httFrame));
+            RtlCopyMemory(wire->httFrame, frame, wire->httFrameBytes);
+            if ((NcmReadLe32(frame) & 0xffu) == endpoint &&
+                (NcmReadLe32(frame + 8) & 0xffu) == 0)
+                wire->httProbeStatus = STATUS_SUCCESS;
+            else
+                wire->httProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+            WRITE_REGISTER_ULONG((PULONG)(map + 0x910), 4);
+            break;
+        }
+        NcmDelayMs(1);
+    } while (KeQueryInterruptTime() - started < 5000ULL * 10000);
+}
+
+// Publish one host-to-firmware RX ring via HTT. CE consumption does not
+// establish firmware acceptance or reception of a network frame.
+static VOID NcmProbeHttRxSetup(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
+                               PUCHAR map, volatile LONG *stopFlag)
+{
+    enum { RingOff = 0x61000, HeadOff = 0x62000, TailOff = 0x62004,
+           TxRingOff = 0x104000, TxRemoteOff = 0x10c000, TxBufOff = 0x10d040 };
+    uint32_t msg[NcmHttSetupWords + 2];
+    ULONG endpoint, *desc;
+    volatile ULONG *head, *tail, *txTail;
+    ULONGLONG dma, start, ringAddr, headAddr, tailAddr;
+
+    wire->httRxSetupStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+    if (wire->httProbeStatus != STATUS_SUCCESS || wire->httFrameBytes < 12 ||
+        ((NcmReadLe32(wire->httFrame + 8) >> 16) & 0xffu) != 3 ||
+        wire->rxPreparedCount != 256)
+        return;
+    endpoint = (NcmReadLe32(wire->htcConnectResponse + 12) >> 8) & 0xffu;
+    ringAddr = contexts->dpExtraDevice + RingOff;
+    headAddr = contexts->dpExtraDevice + HeadOff;
+    tailAddr = contexts->dpExtraDevice + TailOff;
+    if (!endpoint || NcmHttBuildRxSetup(msg + 2, NcmHttSetupWords,
+                                        ringAddr, headAddr, tailAddr, 512))
+        return;
+    msg[0] = ((sizeof(msg) - 8) << 16) | endpoint;
+    msg[1] = 0x100; // second frame on this HTC endpoint
+    head = (volatile ULONG *)(contexts->dpExtraArena + HeadOff);
+    tail = (volatile ULONG *)(contexts->dpExtraArena + TailOff);
+    txTail = (volatile ULONG *)(contexts->dpExtraArena + TxRemoteOff);
+    *head = wire->rxPreparedCount * 2;
+    *tail = 0;
+    dma = contexts->dpExtraDevice + TxBufOff;
+    RtlCopyMemory(contexts->dpExtraArena + TxBufOff, msg, sizeof(msg));
+    desc = (ULONG *)(contexts->dpExtraArena + TxRingOff) + 4;
+    desc[0] = (ULONG)dma;
+    desc[1] = (ULONG)(dma >> 32) | ((ULONG)sizeof(msg) << 16);
+    desc[2] = endpoint;
+    desc[3] = 0;
+    wire->httRxSetupStatus = (ULONG)STATUS_IO_TIMEOUT;
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x914), 8);
+    start = KeQueryInterruptTime();
+    do {
+        if (stopFlag && *stopFlag) {
+            wire->httRxSetupStatus = (ULONG)STATUS_CANCELLED;
+            break;
+        }
+        KeMemoryBarrier();
+        wire->httRxSetupTxTail = *txTail;
+        wire->httRxProducer = *head;
+        wire->httRxConsumer = *tail;
+        if (wire->httRxSetupTxTail == 8) {
+            wire->httRxSetupStatus = STATUS_SUCCESS;
+            break;
+        }
+        NcmDelayMs(1);
+    } while (KeQueryInterruptTime() - start < 5000ULL * 10000);
+}
+
+// Send the two WCN7850 RXDMA MAC-buffer rings and the RXDMA error ring.
+// The CE tail only confirms consumption of each HTT command.
+static VOID NcmProbeHttAuxRings(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
+                                PUCHAR map, volatile LONG *stopFlag)
+{
+    static const ULONG ringOffsets[] = {0x110000, 0x114000, 0x118000};
+    static const ULONG ringBytes[] = {0x4000, 0x4000, 0x8000};
+    ULONG i, endpoint;
+    if (!contexts->dpExtraArena || contexts->dpExtraBytes < 0x121000 ||
+        wire->httRxSetupStatus != STATUS_SUCCESS)
+        return;
+    endpoint = (NcmReadLe32(wire->htcConnectResponse + 12) >> 8) & 0xffu;
+    if (!endpoint)
+        return;
+    for (i = 0; i < RTL_NUMBER_OF(wire->httAuxStatus); ++i)
+        wire->httAuxStatus[i] = (ULONG)STATUS_NOT_SUPPORTED;
+    // Isolate the first MAC ring while investigating lost WMI responses.
+    for (i = 0; i < 1; ++i) {
+        uint32_t msg[NcmHttSetupWords + 2];
+        ULONG pointerOffset = 0x120000 + i * 8, bufferOffset = 0x10d080 + i * 0x40;
+        ULONG *desc = (ULONG *)(contexts->dpExtraArena + 0x104000) + (2 + i) * 4;
+        volatile ULONG *txTail = (volatile ULONG *)(contexts->dpExtraArena + 0x10c000);
+        ULONGLONG ring = contexts->dpExtraDevice + ringOffsets[i];
+        ULONGLONG hp = contexts->dpExtraDevice + pointerOffset;
+        ULONGLONG tp = hp + 4, dma = contexts->dpExtraDevice + bufferOffset, start;
+        int result;
+        RtlZeroMemory(contexts->dpExtraArena + ringOffsets[i], ringBytes[i]);
+        RtlZeroMemory(contexts->dpExtraArena + pointerOffset, 8);
+        result = i < 2 ?
+                 NcmHttBuildMacRx(msg + 2, NcmHttSetupWords, ring, hp, tp, i + 1) :
+                 NcmHttBuildRxError(msg + 2, NcmHttSetupWords, ring, hp, tp, 1);
+        if (result) {
+            wire->httAuxStatus[i] = (ULONG)STATUS_INVALID_PARAMETER;
+            break;
+        }
+        msg[0] = ((sizeof(msg) - 8) << 16) | endpoint;
+        msg[1] = (2 + i) << 8;
+        RtlCopyMemory(contexts->dpExtraArena + bufferOffset, msg, sizeof(msg));
+        desc[0] = (ULONG)dma;
+        desc[1] = (ULONG)(dma >> 32) | ((ULONG)sizeof(msg) << 16);
+        desc[2] = endpoint;
+        desc[3] = 0;
+        wire->httAuxStatus[i] = (ULONG)STATUS_IO_TIMEOUT;
+        KeMemoryBarrier();
+        WRITE_REGISTER_ULONG((PULONG)(map + 0x914), (3 + i) * 4);
+        start = KeQueryInterruptTime();
+        do {
+            if (stopFlag && *stopFlag) {
+                wire->httAuxStatus[i] = (ULONG)STATUS_CANCELLED;
+                break;
+            }
+            KeMemoryBarrier();
+            wire->httAuxTail[i] = *txTail;
+            if (wire->httAuxTail[i] == (3 + i) * 4) {
+                wire->httAuxStatus[i] = STATUS_SUCCESS;
+                break;
+            }
+            NcmDelayMs(1);
+        } while (KeQueryInterruptTime() - start < 3000ULL * 10000);
+        if (wire->httAuxStatus[i] != STATUS_SUCCESS)
+            break;
+    }
+}
+
+// Preserve HTT frames following the version response, including errors.
+static VOID NcmCaptureHttEvents(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
+                                PUCHAR map)
+{
+    volatile ULONG *remote, *statuses;
+    ULONG head, next = 1;
+    if (!contexts->dpExtraArena || wire->httProbeStatus != STATUS_SUCCESS)
+        return;
+    remote = (volatile ULONG *)(contexts->dpExtraArena + 0xf3000);
+    statuses = (volatile ULONG *)(contexts->dpExtraArena + 0xf1000);
+    KeMemoryBarrier();
+    head = remote[1];
+    wire->httObservedHead = head;
+    if (head >= 512 * 4 || (head % 4))
+        return;
+    while (next < head / 4 && next < 30 &&
+           wire->httCapturedCount < RTL_NUMBER_OF(wire->httCapturedLengths)) {
+        ULONG bytes = statuses[next * 4] >> 16, slot = wire->httCapturedCount;
+        if (!bytes || bytes > 2048)
+            break;
+        wire->httCapturedLengths[slot] = min(bytes, sizeof(wire->httCapturedFrames[slot]));
+        RtlCopyMemory(wire->httCapturedFrames[slot],
+                      contexts->dpExtraArena + 0xf4000 + next * 2048,
+                      wire->httCapturedLengths[slot]);
+        wire->httCapturedCount++;
+        ++next;
+        KeMemoryBarrier();
+        WRITE_REGISTER_ULONG((PULONG)(map + 0x910), next * 4);
+    }
+}
+
+static NTSTATUS NcmProbeCe2Receive(NDIS_HANDLE adapter, NcmMhiContexts *contexts,
+                                   NcmQmiWireEvidence *wire, volatile LONG *stopFlag,
+                                   NcmCeRxState *rxState)
+{
+    enum {
+        DstOffset = 0x42000, StatusOffset = 0x43000,
+        RemoteOffset = 0x44000, BufferOffset = 0x45000,
+        Entries = 32, Posted = 30, BufferBytes = 2048
+    };
+    PHYSICAL_ADDRESS base;
+    ULONGLONG length, dst, stat, remote, buf;
+    PUCHAR map, regs;
+    ULONG original, selected, i, head, flags, bytes;
+    ULONG *descs;
+    volatile ULONG *remoteWords, *statusWords;
+    ULONGLONG start;
+    NTSTATUS status;
+    static const ULONG readOffsets[16] = {
+        0x00, 0x04, 0x08, 0x10, 0x1c, 0x20, 0x58, 0x5c,
+        0x60, 0x68, 0x6c, 0x70, 0xb0, 0x400, 0x404, 0x408
+    };
+
+    C_ASSERT(DstOffset + Entries * 8 <= StatusOffset);
+    C_ASSERT(StatusOffset + Entries * 16 <= RemoteOffset);
+    C_ASSERT(RemoteOffset + 8 <= BufferOffset);
+    C_ASSERT(BufferOffset + Posted * BufferBytes <= NcmMhiRddmVectorOffset);
+    if (!contexts->arena || !wire)
+        return STATUS_INVALID_PARAMETER;
+    dst = contexts->device + DstOffset;
+    stat = contexts->device + StatusOffset;
+    remote = contexts->device + RemoteOffset;
+    if ((dst & 7) || (stat & 7) || (remote & 3) ||
+        (dst >> 40) || (stat >> 40) || (remote >> 40))
+        return STATUS_INVALID_PARAMETER;
+    status = NcmLocateBar0(adapter, &base, &length);
+    if (!NT_SUCCESS(status))
+        return status;
+    if (length < 0x100000)
+        return STATUS_BUFFER_TOO_SMALL;
+    map = MmMapIoSpaceEx(base, 0x100000, PAGE_READWRITE | PAGE_NOCACHE);
+    if (!map)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    regs = map + 0x85000; // CE2 destination bank within the selected window.
+    original = READ_REGISTER_ULONG((PULONG)(map + 0x310c));
+    if (original == MAXULONG) {
+        MmUnmapIoSpace(map, 0x100000);
+        return STATUS_DEVICE_NOT_CONNECTED;
+    }
+    selected = (original & ~0x3fu) | 0x40000037u;
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), selected);
+    if (READ_REGISTER_ULONG((PULONG)(map + 0x310c)) != selected) {
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+        goto restore;
+    }
+    if ((READ_REGISTER_ULONG((PULONG)(regs + 0x10)) & 0x40) ||
+        (READ_REGISTER_ULONG((PULONG)(regs + 0x68)) & 0x40)) {
+        status = STATUS_DEVICE_BUSY;
+        goto restore;
+    }
+    RtlZeroMemory(contexts->arena + DstOffset, Entries * 8);
+    RtlZeroMemory(contexts->arena + StatusOffset, Entries * 16);
+    RtlZeroMemory(contexts->arena + RemoteOffset, 8);
+    RtlZeroMemory(contexts->arena + BufferOffset, Posted * BufferBytes);
+    descs = (ULONG *)(contexts->arena + DstOffset);
+    remoteWords = (volatile ULONG *)(contexts->arena + RemoteOffset);
+    statusWords = (volatile ULONG *)(contexts->arena + StatusOffset);
+    for (i = 0; i < Posted; ++i) {
+        buf = contexts->device + BufferOffset + i * BufferBytes;
+        if (buf >> 40) {
+            status = STATUS_INVALID_PARAMETER;
+            goto restore;
+        }
+        descs[i * 2] = (ULONG)buf;
+        descs[i * 2 + 1] = (ULONG)(buf >> 32);
+    }
+    KeMemoryBarrier();
+    // CE destination buffer ring is a source SRNG (producer is the host).
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x00), (ULONG)dst);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x04), (ULONG)(dst >> 32) | ((Entries * 2) << 8));
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x08), 2);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x30), 0);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x34), 0);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x1c), (ULONG)remote);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x20), (ULONG)(remote >> 32));
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x400), 0);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x404), 0);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x10), 0x42);
+    // CE destination status ring is a destination SRNG.
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x58), (ULONG)stat);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x5c), (ULONG)(stat >> 32) | ((Entries * 4) << 8));
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x60), (102u << 8) | 4u);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x7c), 0);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x6c), (ULONG)(remote + 4));
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x70), (ULONG)((remote + 4) >> 32));
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x408), 0);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x40c), 0);
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0x68), 0x40);
+    flags = READ_REGISTER_ULONG((PULONG)(regs + 0xb0));
+    WRITE_REGISTER_ULONG((PULONG)(regs + 0xb0), (flags & 0xffff0000u) | BufferBytes);
+    KeMemoryBarrier();
+    // WLAN_CFG shadow entry 1 targets this ring's head pointer.
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x900), Posted * 2);
+    start = KeQueryInterruptTime();
+    status = STATUS_IO_TIMEOUT;
+    do {
+        if (stopFlag && *stopFlag) {
+            status = STATUS_CANCELLED;
+            break;
+        }
+        KeMemoryBarrier();
+        head = remoteWords[1];
+        wire->ce1StatusHead = head;
+        wire->ce1BufferTail = READ_REGISTER_ULONG((PULONG)(regs + 0x404));
+        if (head) {
+            for (i = 0; i < 4; ++i)
+                wire->ce1StatusWords[i] = statusWords[i];
+            bytes = wire->ce1StatusWords[0] >> 16;
+            if (!bytes || bytes > BufferBytes || head >= Entries * 4 || (head % 4)) {
+                status = STATUS_DEVICE_DATA_ERROR;
+                break;
+            }
+            wire->ce1FirstBufferBytes = bytes;
+            RtlCopyMemory(wire->ce1FirstBuffer, contexts->arena + BufferOffset,
+                          min(bytes, sizeof(wire->ce1FirstBuffer)));
+            status = STATUS_SUCCESS;
+            // HTC READY: endpoint 0, payload >= 8, message 1, nonzero
+            // credits and credit size. Only then attempt HTT service connect.
+            if (bytes >= 16 &&
+                (NcmReadLe32(wire->ce1FirstBuffer) & 0xffffu) == 0 &&
+                (NcmReadLe32(wire->ce1FirstBuffer) >> 16) >= 8 &&
+                (NcmReadLe32(wire->ce1FirstBuffer + 8) & 0xffffu) == 1 &&
+                (NcmReadLe32(wire->ce1FirstBuffer + 8) >> 16) != 0 &&
+                (NcmReadLe32(wire->ce1FirstBuffer + 12) & 0xffffu) != 0) {
+                const ULONG request[] = {0x00080000, 0, 0x03000002, 8};
+                const ULONG txOffset = 0x55000;
+                ULONG *txDesc = (ULONG *)(contexts->arena + 0x40000);
+                ULONGLONG txDma = contexts->device + txOffset;
+                ULONGLONG connectStart;
+                C_ASSERT(0x55000 + 64 + sizeof(request) <= NcmMhiRddmVectorOffset);
+                RtlCopyMemory(contexts->arena + txOffset, request, sizeof(request));
+                txDesc[0] = (ULONG)txDma;
+                txDesc[1] = (ULONG)(txDma >> 32) | ((ULONG)sizeof(request) << 16);
+                txDesc[2] = 0;
+                txDesc[3] = 0;
+                // Return the first status entry before sending the request.
+                WRITE_REGISTER_ULONG((PULONG)(map + 0x904), 4);
+                KeMemoryBarrier();
+                WRITE_REGISTER_ULONG((PULONG)(map + 0x8fc), 4);
+                wire->htcConnectStatus = (ULONG)STATUS_IO_TIMEOUT;
+                connectStart = KeQueryInterruptTime();
+                do {
+                    if (stopFlag && *stopFlag) {
+                        wire->htcConnectStatus = (ULONG)STATUS_CANCELLED;
+                        break;
+                    }
+                    KeMemoryBarrier();
+                    wire->htcConnectTxTail = *(volatile ULONG *)(contexts->arena + 0x41000);
+                    head = remoteWords[1];
+                    wire->htcConnectStatusHead = head;
+                    if (head >= 8 && head < Entries * 4 && !(head % 4)) {
+                        bytes = statusWords[4] >> 16;
+                        if (!bytes || bytes > BufferBytes) {
+                            wire->htcConnectStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+                            break;
+                        }
+                        wire->htcConnectResponseBytes = bytes;
+                        RtlCopyMemory(wire->htcConnectResponse,
+                                      contexts->arena + BufferOffset + BufferBytes,
+                                      min(bytes, sizeof(wire->htcConnectResponse)));
+                        wire->htcConnectStatus = STATUS_SUCCESS;
+                        // CONNECT_SERVICE_RESP for HTT must identify service
+                        // 0x300 and succeed before asking to connect WMI.
+                                     if (bytes >= 20 &&
+                            (NcmReadLe32(wire->htcConnectResponse) & 0xffffu) == 0 &&
+                            (NcmReadLe32(wire->htcConnectResponse) >> 16) >= 12 &&
+                            NcmReadLe32(wire->htcConnectResponse + 8) == 0x03000003 &&
+                            (NcmReadLe32(wire->htcConnectResponse + 12) & 0xffu) == 0 &&
+                            ((NcmReadLe32(wire->htcConnectResponse + 12) >> 8) & 0xffu) != 0 &&
+                            (NcmReadLe32(wire->htcConnectResponse + 12) >> 16) != 0) {
+                            const ULONG wmiRequest[] = {0x00080000, 0x00000100,
+                                                        0x01000002, 0x00000200};
+                            ULONGLONG wmiDma = contexts->device + txOffset + 64;
+                            ULONGLONG wmiStart;
+                            RtlCopyMemory(contexts->arena + txOffset + 64,
+                                          wmiRequest, sizeof(wmiRequest));
+                            txDesc[4] = (ULONG)wmiDma;
+                            txDesc[5] = (ULONG)(wmiDma >> 32) |
+                                        ((ULONG)sizeof(wmiRequest) << 16);
+                            txDesc[6] = 0;
+                            txDesc[7] = 0;
+                            WRITE_REGISTER_ULONG((PULONG)(map + 0x904), 8);
+                            KeMemoryBarrier();
+                            WRITE_REGISTER_ULONG((PULONG)(map + 0x8fc), 8);
+                            wire->wmiConnectStatus = (ULONG)STATUS_IO_TIMEOUT;
+                            wmiStart = KeQueryInterruptTime();
+                            do {
+                                if (stopFlag && *stopFlag) {
+                                    wire->wmiConnectStatus = (ULONG)STATUS_CANCELLED;
+                                    break;
+                                }
+                                KeMemoryBarrier();
+                                wire->wmiConnectTxTail =
+                                    *(volatile ULONG *)(contexts->arena + 0x41000);
+                                head = remoteWords[1];
+                                wire->wmiConnectStatusHead = head;
+                                if (head >= 12 && head < Entries * 4 && !(head % 4)) {
+                                    bytes = statusWords[8] >> 16;
+                                    if (!bytes || bytes > BufferBytes) {
+                                        wire->wmiConnectStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+                                        break;
+                                    }
+                                    wire->wmiConnectResponseBytes = bytes;
+                                    RtlCopyMemory(wire->wmiConnectResponse,
+                                                  contexts->arena + BufferOffset + 2 * BufferBytes,
+                                                  min(bytes, sizeof(wire->wmiConnectResponse)));
+                                    wire->wmiConnectStatus = STATUS_SUCCESS;
+                                    if (bytes >= 20 &&
+                                        (NcmReadLe32(wire->wmiConnectResponse) & 0xffffu) == 0 &&
+                                        (NcmReadLe32(wire->wmiConnectResponse) >> 16) >= 12 &&
+                                        NcmReadLe32(wire->wmiConnectResponse + 8) == 0x01000003 &&
+                                        (NcmReadLe32(wire->wmiConnectResponse + 12) & 0xffu) == 0 &&
+                                        ((NcmReadLe32(wire->wmiConnectResponse + 12) >> 8) & 0xffu) != 0 &&
+                                         (NcmReadLe32(wire->wmiConnectResponse + 12) >> 16) != 0) {
+                                         // Two credits were allocated to WMI in
+                                         // the CONNECT_SERVICE request.
+                                         wire->wmiCreditsAvailable = 2;
+                                        const ULONG setup[] = {0x000c0000, 0x00000200, 5, 0, 0};
+                                        ULONGLONG setupDma = contexts->device + txOffset + 128;
+                                        ULONGLONG setupStart;
+                                        C_ASSERT(0x55000 + 128 + sizeof(setup) <=
+                                                 NcmMhiRddmVectorOffset);
+                                        RtlCopyMemory(contexts->arena + txOffset + 128,
+                                                      setup, sizeof(setup));
+                                        txDesc[8] = (ULONG)setupDma;
+                                        txDesc[9] = (ULONG)(setupDma >> 32) |
+                                                    ((ULONG)sizeof(setup) << 16);
+                                        txDesc[10] = 0;
+                                        txDesc[11] = 0;
+                                        WRITE_REGISTER_ULONG((PULONG)(map + 0x904), 12);
+                                        KeMemoryBarrier();
+                                        WRITE_REGISTER_ULONG((PULONG)(map + 0x8fc), 12);
+                                        wire->htcStartStatus = (ULONG)STATUS_IO_TIMEOUT;
+                                        setupStart = KeQueryInterruptTime();
+                                        do {
+                                            if (stopFlag && *stopFlag) {
+                                                wire->htcStartStatus = (ULONG)STATUS_CANCELLED;
+                                                break;
+                                            }
+                                            KeMemoryBarrier();
+                                            wire->htcStartTxTail =
+                                                *(volatile ULONG *)(contexts->arena + 0x41000);
+                                            head = remoteWords[1];
+                                            wire->htcStartStatusHead = head;
+                                            if (head >= 16 && head < Entries * 4 && !(head % 4)) {
+                                                bytes = statusWords[12] >> 16;
+                                                if (!bytes || bytes > BufferBytes) {
+                                                    wire->htcStartStatus =
+                                                        (ULONG)STATUS_DEVICE_DATA_ERROR;
+                                                    break;
+                                                }
+                                                wire->htcFirstEventBytes = bytes;
+                                                RtlCopyMemory(wire->htcFirstEvent,
+                                                    contexts->arena + BufferOffset + 3 * BufferBytes,
+                                                    min(bytes, sizeof(wire->htcFirstEvent)));
+                                                // Drain a bounded set of status entries
+                                                // to preserve service-ready events.
+                                                {
+                                                    ULONG next = 3;
+                                                    ULONGLONG drainStart = KeQueryInterruptTime();
+                                                    while (next < 11 &&
+                                                           KeQueryInterruptTime() - drainStart <
+                                                               2000ULL * 10000) {
+                                                        KeMemoryBarrier();
+                                                        head = remoteWords[1];
+                                                        if (head >= Entries * 4 || (head % 4))
+                                                            break;
+                                                        if (head <= next * 4) {
+                                                            if (stopFlag && *stopFlag)
+                                                                break;
+                                                            NcmDelayMs(1);
+                                                            continue;
+                                                        }
+                                                        bytes = statusWords[next * 4] >> 16;
+                                                        if (!bytes || bytes > BufferBytes)
+                                                            break;
+                                                        wire->wmiEventLengths[next - 3] = bytes;
+                                                        RtlCopyMemory(wire->wmiEvents[next - 3],
+                                                            contexts->arena + BufferOffset +
+                                                                next * BufferBytes,
+                                                             bytes);
+                                                        NcmTrackWmiCredits(wire,
+                                                            contexts->arena + BufferOffset + next * BufferBytes,
+                                                            bytes);
+                                                        wire->wmiEventCount++;
+                                                        next++;
+                                                        KeMemoryBarrier();
+                                                        WRITE_REGISTER_ULONG((PULONG)(map + 0x904),
+                                                                             next * 4);
+                                                    }
+                                                    NcmProbeWmiInit(contexts, wire, map,
+                                                                    remoteWords, statusWords,
+                                                                    &next, stopFlag);
+                                                    if (wire->wmiInitProbeStatus == STATUS_SUCCESS &&
+                                                        (!stopFlag || !*stopFlag)) {
+                                                        NcmProbeHttVersion(contexts, wire, map, stopFlag);
+                                                        if (wire->httProbeStatus == STATUS_SUCCESS &&
+                                                            (!stopFlag || !*stopFlag)) {
+                                                            NcmProbeHttRxSetup(contexts, wire, map, stopFlag);
+                                                            if (wire->httRxSetupStatus == STATUS_SUCCESS &&
+                                                                (!stopFlag || !*stopFlag))
+                                                                NcmProbeHttAuxRings(contexts, wire, map, stopFlag);
+                                                        }
+                                                    }
+                                                    if (wire->wmiInitProbeStatus == STATUS_SUCCESS &&
+                                                        (!stopFlag || !*stopFlag))
+                                                        NcmProbePostInitEcho(contexts, wire, map,
+                                                                             remoteWords, statusWords,
+                                                                             &next, stopFlag);
+                                                    NcmCaptureHttEvents(contexts, wire, map);
+                                                    if (wire->wmiPostEchoStatus == STATUS_SUCCESS &&
+                                                        (!stopFlag || !*stopFlag))
+                                                        NcmProbeStationVdev(contexts, wire, map,
+                                                                            remoteWords, statusWords,
+                                                                            &next, stopFlag, rxState);
+                                                    // Legacy ECHO branch is disabled in
+                                                    // this version so it cannot consume
+                                                    // an additional WMI credit.
+                                                    if (wire->wmiEventCount >= 4 &&
+                                                        wire->wmiInitProbeStatus == STATUS_NOT_SUPPORTED &&
+                                                        (!stopFlag || !*stopFlag)) {
+                                                        ULONG echo[] = {
+                                                            0x000c0100, 0, 0x0001d001,
+                                                            0x00950004, 0x86501234
+                                                        };
+                                                        ULONG *ce3 = (ULONG *)(contexts->arena + 0x56000);
+                                                        ULONGLONG dma = contexts->device + txOffset + 192;
+                                                        ULONGLONG echoStart;
+                                                        echo[0] |= (NcmReadLe32(wire->wmiConnectResponse + 12) >> 8) & 0xffu;
+                                                        RtlCopyMemory(contexts->arena + txOffset + 192,
+                                                                      echo, sizeof(echo));
+                                                        ce3[0] = (ULONG)dma;
+                                                        ce3[1] = (ULONG)(dma >> 32) |
+                                                                 ((ULONG)sizeof(echo) << 16);
+                                                        // ath12k_hal_ce_src_set_desc encodes the
+                                                        // HTC endpoint in metadata bits 15:0.
+                                                        ce3[2] = echo[0] & 0xffu;
+                                                        ce3[3] = 0;
+                                                        wire->wmiEchoStatus = (ULONG)STATUS_IO_TIMEOUT;
+                                                        KeMemoryBarrier();
+                                                        // Shadow entry 3 is CE3 source.
+                                                        WRITE_REGISTER_ULONG((PULONG)(map + 0x908), 4);
+                                                        echoStart = KeQueryInterruptTime();
+                                                        do {
+                                                            PUCHAR frame;
+                                                            if (stopFlag && *stopFlag) {
+                                                                wire->wmiEchoStatus = (ULONG)STATUS_CANCELLED;
+                                                                break;
+                                                            }
+                                                            KeMemoryBarrier();
+                                                            wire->wmiEchoTxTail =
+                                                                *(volatile ULONG *)(contexts->arena + 0x57000);
+                                                            head = remoteWords[1];
+                                                            wire->wmiEchoRxHead = head;
+                                                            if (head >= Entries * 4 || (head % 4)) {
+                                                                wire->wmiEchoStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+                                                                break;
+                                                            }
+                                                            while (head > next * 4 && next < Posted) {
+                                                                bytes = statusWords[next * 4] >> 16;
+                                                                if (!bytes || bytes > BufferBytes) {
+                                                                    wire->wmiEchoStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+                                                                    break;
+                                                                }
+                                                                frame = contexts->arena + BufferOffset +
+                                                                        next * BufferBytes;
+                                                                if (bytes >= 20 &&
+                                                                    (NcmReadLe32(frame) & 0xffu) == (echo[0] & 0xffu) &&
+                                                                    (NcmReadLe32(frame + 8) & 0xffffffu) == 0x1d001u &&
+                                                                    NcmReadLe32(frame + 12) == 0x00360004u &&
+                                                                    NcmReadLe32(frame + 16) == echo[4]) {
+                                                                    wire->wmiEchoBytes = min(bytes, sizeof(wire->wmiEchoFrame));
+                                                                    RtlCopyMemory(wire->wmiEchoFrame, frame,
+                                                                                  wire->wmiEchoBytes);
+                                                                    wire->wmiEchoStatus = STATUS_SUCCESS;
+                                                                }
+                                                                ++next;
+                                                                KeMemoryBarrier();
+                                                                WRITE_REGISTER_ULONG((PULONG)(map + 0x904), next * 4);
+                                                            }
+                                                            if (wire->wmiEchoStatus != (ULONG)STATUS_IO_TIMEOUT)
+                                                                break;
+                                                            NcmDelayMs(1);
+                                                        } while (KeQueryInterruptTime() - echoStart <
+                                                                 3000ULL * 10000);
+                                                    }
+                                                }
+                                                wire->htcStartStatus = STATUS_SUCCESS;
+                                                break;
+                                            }
+                                            NcmDelayMs(1);
+                                        } while (KeQueryInterruptTime() - setupStart <
+                                                 5000ULL * 10000);
+                                    } else {
+                                        wire->htcStartStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+                                    }
+                                    break;
+                                }
+                                NcmDelayMs(1);
+                            } while (KeQueryInterruptTime() - wmiStart < 3000ULL * 10000);
+                        } else {
+                            wire->wmiConnectStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+                        }
+                        break;
+                    }
+                    NcmDelayMs(1);
+                } while (KeQueryInterruptTime() - connectStart < 3000ULL * 10000);
+            } else {
+                wire->htcConnectStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
+            }
+            break;
+        }
+        NcmDelayMs(1);
+    } while (KeQueryInterruptTime() - start < 3000ULL * 10000);
+    for (i = 0; i < RTL_NUMBER_OF(readOffsets); ++i)
+        wire->ce1Registers[i] = READ_REGISTER_ULONG((PULONG)(regs + readOffsets[i]));
+restore:
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), original);
+    if (READ_REGISTER_ULONG((PULONG)(map + 0x310c)) != original)
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+    MmUnmapIoSpace(map, 0x100000);
+    return status;
+}
+
+static VOID NcmSnapshot(NcmProbeDump *dump, const NcmMhiWindow *window)
+{
+    ULONG i;
+
+    for (i = 0; i < NcmProbeBar0Words; ++i)
+        dump->bar0[i] = NcmWindowRead(window, NcmBar0Offsets[i]);
+    if (window->bhiOffset == MAXULONG || window->bhiOffset > 0x10000)
+        return;
+    for (i = 0; i < NcmProbeBhiWords; ++i)
+        dump->bhi[i] = NcmWindowRead(window, window->bhiOffset + NcmBhiOffsets[i]);
+    // The BHIe registers share the BHI base.
+    for (i = 0; i < NcmProbeBhieWords; ++i)
+        dump->bhie[i] = NcmWindowRead(window, window->bhiOffset + NcmBhieOffsets[i]);
+}
+
+// qcwlan64.sys 0x20BD54: state 0 requests the MHI reset (bit 1), any other
+// value writes the MHI state into bits [15:8] and keeps the rest.
+static ULONG NcmMhiRequestState(NcmMhiWindow *window, ULONG state)
+{
+    ULONG ctrl = NcmWindowRead(window, NcmMhiCtrlRegister);
+    if (ctrl == MAXULONG)
+        return MAXULONG;
+    if (state == 0)
+        ctrl |= 2u;
+    else
+        ctrl = (state << 8) | (ctrl & 0xffff00ffu);
+    NcmWindowWrite(window, NcmMhiCtrlRegister, ctrl);
+    (void)NcmWindowRead(window, NcmMhiCtrlRegister);
+    return ctrl;
+}
+
+static BOOLEAN NcmWindowWritePair(NcmMhiWindow *window, ULONG lowRegister,
+                                 ULONGLONG value, ULONG *evidence)
+{
+    NcmWindowWrite(window, lowRegister + 4, (ULONG)(value >> 32));
+    NcmWindowWrite(window, lowRegister, (ULONG)value);
+    evidence[0] = NcmWindowRead(window, lowRegister);
+    evidence[1] = NcmWindowRead(window, lowRegister + 4);
+    return evidence[0] == (ULONG)value && evidence[1] == (ULONG)(value >> 32);
+}
+
+// qcwlan64.sys MHISetPCIEMHICtrlReset (0x217E8C) writes BAR0+0x38 = 2 and
+// waits 10 ms. The endpoint clears the request by itself.
+static VOID NcmMhiCtrlReset(NcmMhiWindow *window)
+{
+    ULONG ctrl = NcmWindowRead(window, NcmMhiCtrlRegister);
+    if (ctrl == MAXULONG)
+        return;
+    // The Qualcomm routine stores the literal value 2, not "old | 2".
+    NcmWindowWrite(window, NcmMhiCtrlRegister, 2u);
+    (void)NcmWindowRead(window, NcmMhiCtrlRegister);
+    KeStallExecutionProcessor(10000);
+}
+
+// Polls until the endpoint clears the MHI reset request.
+static ULONG NcmMhiWaitResetDone(NcmMhiWindow *window)
+{
+    ULONG ctrl, waited;
+
+    for (waited = 0; waited < 1000; ++waited) {
+        ctrl = NcmWindowRead(window, NcmMhiCtrlRegister);
+        if (ctrl == MAXULONG)
+            return MAXULONG;
+        if ((ctrl & 2u) == 0)
+            return waited + 1;
+        KeStallExecutionProcessor(1000);
+    }
+    return 0;
+}
+
+// Polls BHI EXECENV until it reaches the target environment.
+static ULONG NcmWaitExecEnv(NcmMhiWindow *window, ULONG target, ULONG timeoutMs)
+{
+    ULONG value, waited;
+
+    for (waited = 0; waited < timeoutMs; ++waited) {
+        value = NcmWindowRead(window, window->bhiOffset + NcmBhiExecEnv);
+        if (value == MAXULONG)
+            return MAXULONG;
+        if (value == target)
+            return waited + 1;
+        KeStallExecutionProcessor(1000);
+    }
+    return 0;
+}
+
+// The power-on sequence observed in qcwlan64.sys MHIPMSlaveModePowerOn
+// (0x20B23C): the driver picks either MHIClearAllRegs alone (restart reason
+// 2) or MHIPCIESwReset(ctx, 1) (0x21788C), which is MHIClearAllRegs
+// followed by the SoC global reset (0x217F3C) and the MHI reset request
+// (0x217E8C). The cold-start path is the reset variant, and BHIInit already
+// cleared the BHIe block before it.
+//
+// Modes: 0 = reset variant (cold start), 1 = clear only (restart reason 2).
+static VOID NcmPowerOnSequence(NDIS_HANDLE adapter, NcmMhiWindow *window,
+                               ULONG *slot, ULONG mode)
+{
+    ULONG before, after, i;
+
+    for (i = 0; i < NcmBhieClearCount; ++i)
+        NcmWindowWrite(window, window->bhiOffset + NcmBhieClearFirst + i * 4, 0);
+    (void)NcmWindowRead(window, window->bhiOffset + NcmBhieClearFirst);
+
+    for (i = 0; i < sizeof(NcmMhiClearRegisters) / sizeof(NcmMhiClearRegisters[0]); ++i)
+        NcmWindowWrite(window, NcmMhiClearRegisters[i], 0);
+
+    if (mode == 0) {
+        (void)NcmPulseSocReset(adapter, &before, &after);
+        NcmMhiCtrlReset(window);
+        slot[NcmAttemptReadyWait] = NcmMhiWaitResetDone(window);
+        slot[NcmAttemptMhiState] = NcmWindowRead(window, NcmMhiCtrlRegister);
+    }
+}
+
+static NTSTATUS NcmAttemptSbl(const PCI_COMMON_CONFIG *pci, NcmBootDma *dma,
+                              const NcmBhiIo *io, NcmMhiWindow *window,
+                              ULONG *slot)
+{
+    NcmBhiOwnership ownership = NcmBhiHostOwned;
+    NTSTATUS status;
+    ULONG bhi = window->bhiOffset;
+    ULONGLONG address = NcmBootDmaSblAddress(dma);
+
+    slot[NcmAttemptStatus] = MAXULONG;
+    slot[NcmAttemptBhiStatusBefore] = NcmWindowRead(window, bhi + NcmBhiStatus);
+    slot[NcmAttemptDoorbellBefore] = NcmWindowRead(window, bhi + NcmBhiDoorbell);
+    slot[NcmAttemptExecEnvBefore] = NcmWindowRead(window, bhi + NcmBhiExecEnv);
+    slot[NcmAttemptCtrlBefore] = NcmWindowRead(window, NcmMhiCtrlRegister);
+    slot[NcmAttemptMhiStatusBefore] = NcmWindowRead(window, NcmMhiStatusRegister);
+    slot[NcmAttemptAddressLow] = (ULONG)address;
+    slot[NcmAttemptAddressHigh] = (ULONG)(address >> 32);
+
+    status = NcmBhiTransferSbl(pci, dma, io, &ownership);
+
+    slot[NcmAttemptStatus] = (ULONG)status;
+    slot[NcmAttemptOwnership] = (ULONG)ownership;
+    slot[NcmAttemptBhiStatusAfter] = NcmWindowRead(window, bhi + NcmBhiStatus);
+    slot[NcmAttemptDoorbellAfter] = NcmWindowRead(window, bhi + NcmBhiDoorbell);
+    slot[NcmAttemptExecEnvAfter] = NcmWindowRead(window, bhi + NcmBhiExecEnv);
+    slot[NcmAttemptCtrlAfter] = NcmWindowRead(window, NcmMhiCtrlRegister);
+    slot[NcmAttemptMhiStatusAfter] = NcmWindowRead(window, NcmMhiStatusRegister);
+    slot[NcmAttemptSizeReadback] = NcmWindowRead(window, bhi + NcmBhiImageBytes);
+    return status;
+}
+
+// BHIe firmware vector, mirroring Linux mhi_fw_load_bhie and qcwlan64.sys
+// MHIDownloadFW (0x20F900): program the vector address/size, ring the
+// TXVECDB doorbell with a fresh 30-bit token while preserving the top two
+// bits, then poll the BHIe TXVECSTATUS register for the completion code.
+//
+// The vector table holds 16 bytes per firmware segment: the segment device
+// address followed by the number of bytes staged in it, exactly like the
+// Linux struct bhi_vec_entry and like the loop that qcwlan64.sys BHIInit
+// runs at 0x14020F745.
+//
+// The completion status lives in BHI+0x168 (BHIe TXVECSTATUS), not in
+// BHI+0x2c: that register belongs to the BHI image download that loads the
+// SBL. The status field is bits [31:30] and bits [29:0] carry the sequence
+// number of the transfer, so the answer can be tied to the doorbell token.
+static NTSTATUS NcmAttemptBhie(NcmMhiWindow *window,
+                               volatile LONG *stopFlag, ULONG *slot,
+                               ULONGLONG vectorAddress, ULONG vectorBytes)
+{
+    ULONG addressLowReg, addressHighReg, sizeReg, doorbellReg, statusReg;
+    ULONG bhiStatusReg;
+    ULONG doorbell, value, token;
+    ULONG64 stamp;
+    ULONGLONG started, elapsed;
+    NTSTATUS status = STATUS_SUCCESS;
+
+    addressLowReg = window->bhiOffset + NcmBhieVectorAddressLow;
+    addressHighReg = window->bhiOffset + NcmBhieVectorAddressHigh;
+    sizeReg = window->bhiOffset + NcmBhieVectorBytes;
+    doorbellReg = window->bhiOffset + NcmBhieVectorDoorbell;
+    statusReg = window->bhiOffset + NcmBhieVectorStatus;
+    bhiStatusReg = window->bhiOffset + NcmBhiStatus;
+
+    slot[NcmAttemptStatus] = MAXULONG;
+    slot[NcmAttemptBhiStatusBefore] = NcmWindowRead(window, bhiStatusReg);
+    slot[NcmAttemptDoorbellBefore] = NcmWindowRead(window, doorbellReg);
+    slot[NcmAttemptAddressLow] = (ULONG)vectorAddress;
+    slot[NcmAttemptAddressHigh] = (ULONG)(vectorAddress >> 32);
+
+    NcmWindowWrite(window, addressHighReg, (ULONG)(vectorAddress >> 32));
+    NcmWindowWrite(window, addressLowReg, (ULONG)vectorAddress);
+    NcmWindowWrite(window, sizeReg, vectorBytes);
+    doorbell = NcmWindowRead(window, doorbellReg);
+    KeQueryInterruptTimePrecise(&stamp);
+    token = (ULONG)(stamp & 0x3fffffff);
+    NcmWindowWrite(window, doorbellReg, (doorbell & 0xc0000000u) | token);
+    (void)NcmWindowRead(window, doorbellReg);
+    slot[NcmAttemptOwnership] = 1; // The vector is published to the endpoint.
+
+    KeQueryInterruptTimePrecise(&stamp);
+    started = stamp / 10000;
+    for (;;) {
+        value = NcmWindowRead(window, statusReg);
+        if (value == MAXULONG) {
+            status = STATUS_DEVICE_NOT_CONNECTED;
+            break;
+        }
+        if (stopFlag && *stopFlag) {
+            status = STATUS_CANCELLED;
+            break;
+        }
+        slot[NcmAttemptPollCount]++;
+        slot[NcmAttemptPollLast] = value;
+        if ((value >> 30) != 0 && (value & 0x3fffffffu) == token) {
+            status = ((value >> 30) == 2) ? STATUS_SUCCESS : STATUS_IO_DEVICE_ERROR;
+            // The status must belong to this transfer.
+            slot[NcmAttemptSeqMatch] = 1;
+            break;
+        }
+        KeQueryInterruptTimePrecise(&stamp);
+        elapsed = stamp / 10000 - started;
+        if (elapsed >= NcmTransferTimeoutMs) {
+            status = STATUS_IO_TIMEOUT;
+            break;
+        }
+        // The system timer granularity is coarse, so poll with a short stall
+        // instead of a delay to catch a fast completion.
+        KeStallExecutionProcessor(1000);
+    }
+
+    slot[NcmAttemptStatus] = (ULONG)status;
+    slot[NcmAttemptBhiStatusAfter] = NcmWindowRead(window, bhiStatusReg);
+    slot[NcmAttemptDoorbellAfter] = NcmWindowRead(window, doorbellReg);
+    slot[NcmAttemptTxVecStatus] = NcmWindowRead(window, statusReg);
+    slot[NcmAttemptTxVecDb] = NcmWindowRead(window, doorbellReg);
+    slot[NcmAttemptRxVecStatus] =
+        NcmWindowRead(window, window->bhiOffset + NcmBhieRxVectorStatus);
+    slot[NcmAttemptBhieSocId] =
+        NcmWindowRead(window, window->bhiOffset + NcmBhieSocId);
+    slot[NcmAttemptExecEnvAfter] = NcmWindowRead(window, window->bhiOffset + NcmBhiExecEnv);
+    slot[NcmAttemptCtrlAfter] = NcmWindowRead(window, NcmMhiCtrlRegister);
+    slot[NcmAttemptMhiStatusAfter] = NcmWindowRead(window, NcmMhiStatusRegister);
+    slot[NcmAttemptSizeReadback] = NcmWindowRead(window, sizeReg);
+    return status;
+}
+
+// The READY to M0 transition. The order is the one the Linux kernel uses in
+// mhi_ready_state_transition and the one qcwlan64.sys
+// MHIReadyStateTransition (0x14020bb24) uses:
+//
+//   1. wait until MHICTRL no longer requests a reset and MHISTATUS has the
+//      READY bit set;
+//   2. program the MMIO registers (CCABAP, CRCBAP, ECABAP, MHICFG and the
+//      control/data base and limit pairs);
+//   3. request the M0 state with MHICTRL.
+//
+// Writing the M0 state before step 2 puts the endpoint into the system
+// error state: the state field of MHISTATUS becomes 0xFF and the SYSERR bit
+// is set. That is exactly what the previous probe measured.
+static ULONG NcmArmRddm(NcmMhiWindow *window, const NcmMhiContexts *contexts)
+{
+    NcmFirmwareVectorEntry *vector =
+        (NcmFirmwareVectorEntry *)(contexts->arena + NcmMhiRddmVectorOffset);
+    ULONG bhi = window->bhiOffset;
+    ULONGLONG address = contexts->device + NcmMhiRddmVectorOffset;
+    ULONG token = 1 + (ULONG)(KeQueryInterruptTime() % 0x3fffffffu);
+    ULONG doorbell;
+    ULONG i;
+
+    C_ASSERT(NcmMhiRddmBytes % NcmSegmentBytes == 0);
+    C_ASSERT(NcmMhiRddmVectorOffset + NcmMhiRddmBytes / NcmSegmentBytes *
+             sizeof(NcmFirmwareVectorEntry) <= NcmMhiRddmOffset);
+    C_ASSERT(NcmRddmQ6WindowOffset + NcmRddmQ6WindowBytes <= NcmRddmTraceOffset);
+    C_ASSERT(NcmRddmTraceOffset + NcmRddmTraceBytes <= NcmMhiRddmBytes);
+    for (i = 0; i < NcmMhiRddmBytes / NcmSegmentBytes; ++i) {
+        vector[i].deviceAddress = contexts->device + NcmMhiRddmOffset + i * NcmSegmentBytes;
+        vector[i].length = NcmSegmentBytes;
+    }
+    KeMemoryBarrier();
+    doorbell = NcmWindowRead(window, bhi + NcmBhieRxVectorDoorbell);
+    if (doorbell == MAXULONG)
+        return 0;
+    NcmWindowWrite(window, bhi + NcmBhieRxVectorAddressHigh, (ULONG)(address >> 32));
+    NcmWindowWrite(window, bhi + NcmBhieRxVectorAddressLow, (ULONG)address);
+    NcmWindowWrite(window, bhi + NcmBhieRxVectorSize,
+                   NcmMhiRddmBytes / NcmSegmentBytes * sizeof(*vector));
+    NcmWindowWrite(window, bhi + NcmBhieRxVectorDoorbell, (doorbell & 0xc0000000u) | token);
+    (void)NcmWindowRead(window, bhi + NcmBhieRxVectorDoorbell);
+    return token;
+}
+
+static VOID NcmReadRddm(NcmMhiWindow *window, const NcmMhiContexts *contexts,
+                        volatile LONG *stopFlag, NcmRddmEvidence *rddm)
+{
+    ULONGLONG start = KeQueryInterruptTime();
+    ULONG bhi = window->bhiOffset;
+
+    rddm->status = (ULONG)STATUS_IO_TIMEOUT;
+    do {
+        if (stopFlag && *stopFlag) {
+            rddm->status = (ULONG)STATUS_CANCELLED;
+            return;
+        }
+        rddm->environment = NcmWindowRead(window, bhi + NcmBhiExecEnv);
+        rddm->mhiStatus = NcmWindowRead(window, NcmMhiStatusRegister);
+        rddm->rxStatus = NcmWindowRead(window, bhi + NcmBhieRxVectorStatus);
+        rddm->bhiError = NcmWindowRead(window, bhi + 0x30);
+        if (rddm->rxStatus == MAXULONG) {
+            rddm->status = (ULONG)STATUS_DEVICE_NOT_CONNECTED;
+            return;
+        }
+        if ((rddm->rxStatus >> 30) == 2 && (rddm->rxStatus & 0x3fffffffu) == rddm->token) {
+            KeMemoryBarrier();
+            RtlCopyMemory(rddm->header, contexts->arena + NcmMhiRddmOffset,
+                          sizeof(rddm->header));
+            rddm->headerBytes = sizeof(rddm->header);
+            // The crash context continues in the Q6 SRAM, and the firmware
+            // log lives in the event trace buffers further down the dump.
+            RtlCopyMemory(rddm->q6,
+                          contexts->arena + NcmMhiRddmOffset + NcmRddmQ6WindowOffset,
+                          sizeof(rddm->q6));
+            rddm->q6Bytes = sizeof(rddm->q6);
+            RtlCopyMemory(rddm->trace,
+                          contexts->arena + NcmMhiRddmOffset + NcmRddmTraceOffset,
+                          sizeof(rddm->trace));
+            rddm->traceBytes = sizeof(rddm->trace);
+            rddm->status = STATUS_SUCCESS;
+            return;
+        }
+        NcmDelayMs(10);
+    } while (KeQueryInterruptTime() - start < 3000ULL * 10000);
+}
+
+static NTSTATUS NcmMhiReadyTransition(NcmMhiWindow *window,
+                                       PDEVICE_OBJECT pdo, ULONG *evidence,
+                                       NcmMhiContexts *contexts,
+                                       volatile LONG *stopFlag, NcmRddmEvidence *rddm)
+{
+    ULONG ctrl, status, config, eventDb;
+    ULONGLONG start, limit, controlWp;
+    NTSTATUS result;
+
+    start = KeQueryInterruptTime();
+    for (;;) {
+        if (stopFlag && *stopFlag) {
+            result = STATUS_CANCELLED;
+            goto done;
+        }
+        ctrl = NcmWindowRead(window, NcmMhiCtrlRegister);
+        status = NcmWindowRead(window, NcmMhiStatusRegister);
+        if (ctrl == MAXULONG || status == MAXULONG) {
+            result = STATUS_DEVICE_NOT_CONNECTED;
+            goto done;
+        }
+        if (status & NcmMhiStatusSysErrMask) {
+            evidence[NcmMhiProbeFlags] |= NcmMhiProbeFlagSysErr;
+            result = STATUS_IO_DEVICE_ERROR;
+            goto done;
+        }
+        if (!(ctrl & NcmMhiCtrlResetMask) &&
+            (status & NcmMhiStatusReadyMask) != 0) {
+            evidence[NcmMhiProbeFlags] |= NcmMhiProbeFlagReady;
+            break;
+        }
+        if (KeQueryInterruptTime() - start >= 15000ULL * 10000) {
+            result = STATUS_IO_TIMEOUT;
+            goto done;
+        }
+        NcmDelayMs(10);
+    }
+    evidence[NcmMhiProbeWaitMs] = (ULONG)((KeQueryInterruptTime() - start) / 10000);
+
+    // The capability registers describe what the running firmware supports.
+    evidence[NcmMhiProbeVersion] =
+        NcmWindowRead(window, NcmMhiVersionRegister);
+    evidence[NcmMhiProbeRegLength] =
+        NcmWindowRead(window, NcmMhiRegLengthRegister);
+    evidence[NcmMhiProbeChanDbOffset] =
+        NcmWindowRead(window, NcmMhiChanDbOffsetRegister);
+    evidence[NcmMhiProbeEventDbOffset] =
+        NcmWindowRead(window, NcmMhiEventDbOffsetRegister);
+    config = NcmWindowRead(window, NcmMhiConfigRegister);
+    evidence[NcmMhiProbeConfigBefore] = config;
+    evidence[NcmMhiProbeStatusBefore] = status;
+    evidence[NcmMhiProbeCtrlBefore] = ctrl;
+    evidence[NcmMhiProbeExecEnvBefore] =
+        NcmWindowRead(window, window->bhiOffset + NcmBhiExecEnv);
+    eventDb = evidence[NcmMhiProbeEventDbOffset];
+    if (evidence[NcmMhiProbeVersion] != 0x01000000 ||
+        evidence[NcmMhiProbeRegLength] < NcmMhiDataLimitHigher + sizeof(ULONG) ||
+        evidence[NcmMhiProbeRegLength] > window->mapped ||
+        evidence[NcmMhiProbeChanDbOffset] != 0x300 || eventDb != 0x700 ||
+        (ULONGLONG)eventDb + NcmMhiEventCount * sizeof(ULONGLONG) > window->mapped ||
+        config == MAXULONG || evidence[NcmMhiProbeExecEnvBefore] != 1) {
+        result = STATUS_DEVICE_CONFIGURATION_ERROR;
+        goto done;
+    }
+
+    // 2. Allocate the device space and publish the contexts.
+    result = NcmMhiContextsPrepare(pdo, contexts);
+    if (!NT_SUCCESS(result))
+        goto done;
+    if (stopFlag && *stopFlag) {
+        NcmMhiContextsFree(contexts);
+        result = STATUS_CANCELLED;
+        goto done;
+    }
+    rddm->token = NcmArmRddm(window, contexts);
+    evidence[NcmMhiProbeFlags] |= NcmMhiProbeFlagContexts;
+    KeMemoryBarrier();
+    config = (config & 0xff00ffffu) | (NcmMhiEventCount << 16);
+    NcmWindowWrite(window, NcmMhiConfigRegister, config);
+    evidence[NcmMhiProbeConfigAfter] = NcmWindowRead(window, NcmMhiConfigRegister);
+    // The endpoint address window covers the whole 32-bit device address
+    // space. qcwlan64.sys MHIInitMMIO (0x1402172d0) writes 0 to MHICTRLBASE
+    // and MHIDATABASE and 0xffffffff to MHICTRLLIMIT and MHIDATALIMIT; the
+    // Linux ath12k driver does the same with iova_start/iova_stop. The WLFW
+    // memory the firmware asks for is not part of the ring allocation, so a
+    // window clipped to the common buffer leaves it unreachable.
+    limit = (ULONGLONG)(ULONG)NcmMhiWindowLimit;
+    if (evidence[NcmMhiProbeConfigAfter] != config ||
+        !NcmWindowWritePair(window, NcmMhiCcAbapLower,
+                            contexts->device + NcmMhiChannelContextOffset,
+                            &evidence[NcmMhiProbeCcAbapLow]) ||
+        !NcmWindowWritePair(window, NcmMhiEcAbapLower,
+                            contexts->device + NcmMhiEventContextOffset,
+                            &evidence[NcmMhiProbeEcAbapLow]) ||
+        !NcmWindowWritePair(window, NcmMhiCrCbapLower,
+                            contexts->device + NcmMhiCommandContextOffset,
+                            &evidence[NcmMhiProbeCrCbapLow]) ||
+        !NcmWindowWritePair(window, NcmMhiCtrlBaseLower, NcmMhiWindowBase,
+                            &evidence[NcmMhiProbeCtrlBaseLow]) ||
+        !NcmWindowWritePair(window, NcmMhiDataBaseLower, NcmMhiWindowBase,
+                            &evidence[NcmMhiProbeDataBaseLow]) ||
+        !NcmWindowWritePair(window, NcmMhiCtrlLimitLower, limit,
+                            &evidence[NcmMhiProbeCtrlLimitLow]) ||
+        !NcmWindowWritePair(window, NcmMhiDataLimitLower, limit,
+                            &evidence[NcmMhiProbeDataLimitLow])) {
+        result = STATUS_DEVICE_CONFIGURATION_ERROR;
+        goto done;
+    }
+
+    // The low dword commits the doorbell. No command or data TRE is queued.
+    controlWp = NcmMhiControlWritePointer(contexts);
+    NcmWindowWrite(window, eventDb + 4, (ULONG)(controlWp >> 32));
+    NcmWindowWrite(window, eventDb, (ULONG)controlWp);
+    evidence[NcmMhiProbeDbLow] = (ULONG)controlWp;
+    evidence[NcmMhiProbeDbHigh] = (ULONG)(controlWp >> 32);
+    controlWp = contexts->device + NcmMhiDataEventOffset +
+                NcmMhiDataEventBytes - NcmMhiElementBytes;
+    NcmWindowWrite(window, eventDb + 12, (ULONG)(controlWp >> 32));
+    NcmWindowWrite(window, eventDb + 8, (ULONG)controlWp);
+
+    if (NcmMhiRequestState(window, NcmMhiStateM0) == MAXULONG) {
+        result = STATUS_DEVICE_NOT_CONNECTED;
+        goto done;
+    }
+    evidence[NcmMhiProbeCtrlAfter] =
+        NcmWindowRead(window, NcmMhiCtrlRegister);
+
+    // Watch the endpoint for a couple of seconds. The state field must
+    // become M0 without the system error bit being raised.
+    start = KeQueryInterruptTime();
+    for (;;) {
+        if (stopFlag && *stopFlag) {
+            result = STATUS_CANCELLED;
+            break;
+        }
+        status = NcmWindowRead(window, NcmMhiStatusRegister);
+        evidence[NcmMhiProbeStatusAfter] = status;
+        if (status == MAXULONG) {
+            result = STATUS_DEVICE_NOT_CONNECTED;
+            break;
+        }
+        evidence[NcmMhiProbePollCount]++;
+        evidence[NcmMhiProbeStateAfter] = (status >> NcmMhiStatusStateShift) & 0xffu;
+        if ((status & NcmMhiStatusSysErrMask) ||
+            evidence[NcmMhiProbeStateAfter] == NcmMhiStateSysError) {
+            evidence[NcmMhiProbeFlags] |= NcmMhiProbeFlagSysErr;
+            result = STATUS_IO_DEVICE_ERROR;
+            break;
+        }
+        if (evidence[NcmMhiProbeStateAfter] == NcmMhiStateM0) {
+            evidence[NcmMhiProbeFlags] |= NcmMhiProbeFlagM0;
+            result = STATUS_SUCCESS;
+            break;
+        }
+        if (KeQueryInterruptTime() - start >= 2000ULL * 10000) {
+            result = STATUS_IO_TIMEOUT;
+            break;
+        }
+        NcmDelayMs(1);
+    }
+
+    evidence[NcmMhiProbeExecEnvAfter] =
+        NcmWindowRead(window, window->bhiOffset + NcmBhiExecEnv);
+
+done:
+    evidence[NcmMhiProbeStatus] = (ULONG)result;
+    return result;
+}
+
+// Completion type 0x21 identifies the command TRE by DMA address and
+// returns the completion code in dword0[31:24].
+static NTSTATUS NcmMhiProbeCommand(NcmMhiWindow *window, NcmMhiContexts *contexts,
+                                  volatile LONG *stopFlag, ULONG *evidence,
+                                  ULONG commandWord, ULONG slot, ULONG *cursor)
+{
+    const ULONG completionType = 0x21u;
+    const ULONG completionSuccess = 1u;
+    NcmMhiCommandContext *command =
+        (NcmMhiCommandContext *)(contexts->arena + NcmMhiCommandContextOffset);
+    NcmMhiTre *commandTre = (NcmMhiTre *)(contexts->arena + NcmMhiCommandRingOffset);
+    volatile NcmMhiEventContext *event =
+        (volatile NcmMhiEventContext *)(contexts->arena + NcmMhiEventContextOffset);
+    volatile NcmMhiTre *entries =
+        (volatile NcmMhiTre *)(contexts->arena + NcmMhiControlEventOffset);
+    const ULONGLONG treAddress = contexts->device + NcmMhiCommandRingOffset +
+                                 slot * NcmMhiElementBytes;
+    const ULONGLONG controlBase = contexts->device + NcmMhiControlEventOffset;
+    const ULONGLONG wp = treAddress + NcmMhiElementBytes;
+    ULONG consumed = *cursor;
+    ULONGLONG start;
+
+    if (stopFlag && *stopFlag)
+        return STATUS_CANCELLED;
+
+    commandTre[slot].dword1 = commandWord;
+    command->wp = wp;
+    KeMemoryBarrier();
+    NcmWindowWrite(window, NcmMhiCrDbHigher, (ULONG)(wp >> 32));
+    NcmWindowWrite(window, NcmMhiCrDbLower, (ULONG)wp);
+    evidence[NcmCommandDoorbellLow] = (ULONG)wp;
+    evidence[NcmCommandDoorbellHigh] = (ULONG)(wp >> 32);
+    evidence[NcmCommandFlags] = 1;
+
+    start = KeQueryInterruptTime();
+    for (;;) {
+        ULONG status = NcmWindowRead(window, NcmMhiStatusRegister);
+        ULONGLONG rp = event->rp;
+        ULONG produced;
+
+        evidence[NcmCommandMhiStatus] = status;
+        if (status == MAXULONG)
+            return STATUS_DEVICE_NOT_CONNECTED;
+        if (status & NcmMhiStatusSysErrMask)
+            return STATUS_IO_DEVICE_ERROR;
+        if (stopFlag && *stopFlag)
+            return STATUS_CANCELLED;
+        if (rp < controlBase || rp - controlBase >= NcmMhiControlEventBytes ||
+            (rp - controlBase) % NcmMhiElementBytes)
+            return STATUS_DATA_ERROR;
+        produced = (ULONG)((rp - controlBase) / NcmMhiElementBytes);
+        if (produced < consumed)
+            return STATUS_DATA_ERROR;
+
+        // This probe never replenishes the initial credits, so RP cannot wrap.
+        KeMemoryBarrier();
+        for (; consumed < produced; ++consumed) {
+            ULONG dword1 = entries[consumed].dword1;
+            ULONG dword0 = entries[consumed].dword0;
+            ULONGLONG pointer = entries[consumed].pointer;
+
+            evidence[NcmCommandEventsSeen] = consumed + 1;
+            evidence[NcmCommandEventPointerLow] = (ULONG)pointer;
+            evidence[NcmCommandEventPointerHigh] = (ULONG)(pointer >> 32);
+            evidence[NcmCommandEventDword0] = dword0;
+            evidence[NcmCommandEventDword1] = dword1;
+            if (((dword1 >> 16) & 0xffu) == completionType && pointer == treAddress) {
+                evidence[NcmCommandFlags] |= 2;
+                *cursor = consumed + 1;
+                return (dword0 >> 24) == completionSuccess
+                    ? STATUS_SUCCESS : STATUS_IO_DEVICE_ERROR;
+            }
+        }
+        if (KeQueryInterruptTime() - start >= 2000ULL * 10000)
+            return STATUS_IO_TIMEOUT;
+        NcmDelayMs(1);
+    }
+}
+
+static ULONG NcmReadLe16(const UCHAR *bytes)
+{
+    return (ULONG)bytes[0] | ((ULONG)bytes[1] << 8);
+}
+
+static ULONG NcmReadLe32(const UCHAR *bytes)
+{
+    ULONG value;
+    RtlCopyMemory(&value, bytes, sizeof(value));
+    return value;
+}
+
+// FNV-1a over the captured bytes. It only has to detect a change in the
+// captured payload, the dump keeps the bytes themselves.
+static ULONG NcmChecksumBytes(const UCHAR *bytes, ULONG length)
+{
+    ULONG hash = 2166136261u, i;
+
+    for (i = 0; i < length; ++i) {
+        hash ^= bytes[i];
+        hash *= 16777619u;
+    }
+    return hash;
+}
+
+enum {
+    NcmQrtrProbeNode = 1,
+    NcmQrtrProbePort = 0x4000,
+    NcmQmiIndRegisterMsg = 0x20,
+    NcmQmiWlanMode = 0x22,
+    NcmQmiWlanCfg = 0x23,
+    NcmQmiTargetCap = 0x24,
+    NcmQmiBdfDownload = 0x25,
+    NcmQmiWlanIni = 0x2f,
+    NcmQmiHostCapMsg = 0x34,
+    NcmQmiRequestMem = 0x35,
+    NcmQmiRespondMem = 0x36,
+    NcmQmiMemReady = 0x37,
+    NcmQmiFwReady = 0x38,
+    NcmQmiM3Info = 0x3c,
+    NcmQmiPhyCap = 0x57,
+    NcmIpcrTxPacketStride = 0x100
+};
+
+// The QMI IDL of the WLANFW service caps a board-data request at 6182 bytes.
+// That is exactly the 38 bytes of the surrounding TLVs plus a 6144 byte data
+// chunk, so the chunk size and the TLV layout are confirmed by the limit.
+enum {
+    NcmQmiBdfTypeBin = 0,
+    NcmQmiBdfTypeElf = 1,
+    NcmQmiBdfTypeRegdb = 4,
+    NcmQmiBdfChunkBytes = 6144,
+    NcmQmiBdfRequestBytes = 6182,
+    NcmQmiM3InfoBytes = 18,
+    NcmQmiTlvBytes = NcmQmiBdfRequestBytes,
+    NcmWlfwBdfFileCount = 2,
+    // The calibration identifier the Linux ath12k uses when the target
+    // capability response carries no board information. The response of
+    // this firmware has no board TLV, so the default is the right value.
+    NcmQmiBoardIdDefault = 0xff
+};
+
+// The steps of the handshake, in the order the Linux ath12k driver uses
+// them: the capability exchange first, then the memory exchange, then the
+// board data and finally the address of the M3 firmware. Once the firmware
+// announces that it is ready, the WLAN stack is started with three more
+// requests: the initialisation, the configuration of the copy engines and
+// the mode that switches the stack on.
+enum {
+    NcmQmiStepPhyCap = 0,
+    NcmQmiStepIndRegister,
+    NcmQmiStepHostCap,
+    NcmQmiStepRespondMem,
+    NcmQmiStepTargetCap,
+    NcmQmiStepBdf,
+    NcmQmiStepM3Info,
+    NcmQmiStepWaitFwReady,
+    NcmQmiStepWlanIni,
+    NcmQmiStepWlanCfg,
+    NcmQmiStepWlanMode,
+    NcmQmiStepDone
+};
+
+// The copy engine layout of the WCN7850. These are the values the Linux
+// ath12k driver hands to the firmware in the WLAN configuration request:
+// the pipe number, the direction, the number of entries, the maximum size
+// of an entry and the flags of every pipe.
+enum {
+    NcmQmiPipeDirIn = 1,
+    NcmQmiPipeDirOut = 2,
+    NcmQmiPipeDirInOut = 3,
+    NcmQmiPipeDirInOutH2h = 4,
+    NcmQmiCeAttrFlags = 0,
+    NcmQmiCeAttrDisIntr = 8,
+    NcmQmiTargetCeCount = 9,
+    NcmQmiServiceCeCount = 14
+};
+
+static const ULONG NcmQmiTargetCe[NcmQmiTargetCeCount][5] = {
+    { 0, NcmQmiPipeDirOut,      32,  2048, NcmQmiCeAttrFlags },
+    { 1, NcmQmiPipeDirIn,       32,  2048, NcmQmiCeAttrFlags },
+    { 2, NcmQmiPipeDirIn,       32,  2048, NcmQmiCeAttrFlags },
+    { 3, NcmQmiPipeDirOut,      32,  2048, NcmQmiCeAttrFlags },
+    { 4, NcmQmiPipeDirOut,     256,   256,
+      NcmQmiCeAttrFlags | NcmQmiCeAttrDisIntr },
+    { 5, NcmQmiPipeDirIn,       32,  2048, NcmQmiCeAttrFlags },
+    { 6, NcmQmiPipeDirInOut,    32, 16384, NcmQmiCeAttrFlags },
+    { 7, NcmQmiPipeDirInOutH2h,  0,     0,
+      NcmQmiCeAttrFlags | NcmQmiCeAttrDisIntr },
+    { 8, NcmQmiPipeDirInOut,    32, 16384, NcmQmiCeAttrFlags }
+};
+
+// The service map of the WCN7850: the service identifier, the direction and
+// the pipe that carries it. The identifiers are the HTC service groups of
+// the Linux driver.
+static const ULONG NcmQmiServiceCe[NcmQmiServiceCeCount][3] = {
+    { 0x0104, NcmQmiPipeDirOut, 3 },  // WMI data VO, host to target
+    { 0x0104, NcmQmiPipeDirIn,  2 },  // WMI data VO, target to host
+    { 0x0102, NcmQmiPipeDirOut, 3 },  // WMI data BK, host to target
+    { 0x0102, NcmQmiPipeDirIn,  2 },  // WMI data BK, target to host
+    { 0x0101, NcmQmiPipeDirOut, 3 },  // WMI data BE, host to target
+    { 0x0101, NcmQmiPipeDirIn,  2 },  // WMI data BE, target to host
+    { 0x0103, NcmQmiPipeDirOut, 3 },  // WMI data VI, host to target
+    { 0x0103, NcmQmiPipeDirIn,  2 },  // WMI data VI, target to host
+    { 0x0100, NcmQmiPipeDirOut, 3 },  // WMI control, host to target
+    { 0x0100, NcmQmiPipeDirIn,  2 },  // WMI control, target to host
+    { 0x0001, NcmQmiPipeDirOut, 0 },  // reserved control, host to target
+    { 0x0001, NcmQmiPipeDirIn,  2 },  // reserved control, target to host
+    { 0x0300, NcmQmiPipeDirOut, 4 },  // HTT data, host to target
+    { 0x0300, NcmQmiPipeDirIn,  1 }   // HTT data, target to host
+};
+
+typedef struct {
+    ULONG step;
+    ULONG bdfIndex;         // 0 = regulatory database, 1 = board data
+    ULONG bdfType;          // kind of the file in flight
+    ULONG bdfRemaining;     // bytes of the current file that are missing
+    ULONG bdfSegId;         // segment counter of the current file
+    ULONG bdfFileBytes;     // bytes of the current file already sent
+    ULONG bdfChunkBytes;    // bytes carried by the request in flight
+    BOOLEAN bdfActive;
+    USHORT msgId;           // message id of the request in flight
+    ULONG tlvBytes;
+    UCHAR tlv[NcmQmiTlvBytes];
+    ULONG fileId;           // board id the firmware reported
+    NcmFirmwareFile file[NcmWlfwFileCount];
+    BOOLEAN filesLoaded;
+    NTSTATUS fileStatus;
+    PVOID m3Block;
+    SIZE_T m3Allocated;
+    ULONG m3Address;
+    BOOLEAN m3Ready;
+    // The handshake step every request belongs to. The trace uses it to
+    // name the request that the firmware rejected.
+    ULONG stepOf[NcmQmiTraceEntries];
+} NcmQmiScript;
+
+static const UCHAR NcmQmiIndRegister[] = {
+    0x10, 1, 0, 1,                     // FW ready
+    0x15, 4, 0, 0x4c, 0x45, 0x4e, 0x4b, // WLFW client ID
+    0x16, 1, 0, 1,                     // Request memory
+    0x17, 1, 0, 1,                     // FW memory ready
+    0x18, 1, 0, 1,                     // FW init done
+    0x1b, 1, 0, 1                      // Calibration done
+};
+
+static const UCHAR NcmQmiHostCap[] = {
+    0x10, 4, 0, 1, 0, 0, 0,             // One client (u32)
+    0x13, 1, 0, 0x0e,                   // Internal sleep clock, PC host and PCIe reset
+    0x14, 1, 0, 1,                      // Host supports the board-data exchange
+    0x16, 1, 0, 1,                      // M3 loader support (WCN7850 hw2.0)
+    0x17, 1, 0, 1,                      // M3 cache support
+    0x1a, 1, 0, 0,                      // Calibration not yet done
+    0x1c, 1, 0, 0,                      // Default target memory configuration
+    0x27, 8, 0, 0x18, 0, 0, 0, 0, 0, 0, 0  // WCN7850 feature bitmap
+};
+
+// The smallest request still fits into the short buffer next to the QRTR
+// greeting, and the largest one into the dedicated transfer buffer.
+C_ASSERT(NcmMhiIpcrTxBufferOffset + NcmIpcrTxPacketStride <= NcmMhiIpcrRxBufferOffset);
+C_ASSERT(NcmWlfwMaxMemReplyBytes + 40 <= NcmIpcrTxPacketStride);
+C_ASSERT(NcmMhiIpcrTxLargeBytes >= 32 + 7 + NcmQmiBdfRequestBytes);
+
+// Writes a TLV header and returns the cursor behind it. The QMI framing
+// uses a one byte type and a two byte little endian length.
+static UCHAR *NcmQmiPutTlv(UCHAR *cursor, UCHAR type, ULONG length)
+{
+    cursor[0] = type;
+    cursor[1] = (UCHAR)(length & 0xff);
+    cursor[2] = (UCHAR)((length >> 8) & 0xff);
+    return cursor + 3;
+}
+
+// Loads the three files the handshake needs. They are read once so a
+// missing file is reported before the endpoint is asked for board data.
+static NTSTATUS NcmQmiLoadFiles(NcmQmiScript *script, PDRIVER_OBJECT driver)
+{
+    ULONG index;
+
+    if (script->filesLoaded)
+        return script->fileStatus;
+    script->filesLoaded = TRUE;
+    script->fileStatus = STATUS_SUCCESS;
+    for (index = 0; index < NcmWlfwFileCount; ++index) {
+        NTSTATUS status = NcmLoadWlfwFile(driver, index, &script->file[index]);
+        if (!NT_SUCCESS(status)) {
+            script->fileStatus = status;
+            break;
+        }
+    }
+    return script->fileStatus;
+}
+
+// Builds one board-data request. The payload follows the QMI IDL of the
+// WLANFW service: the request carries the file id, the number of bytes
+// that are still missing, the segment number, the chunk itself and the
+// flags that mark the last chunk and the kind of file. The data is a
+// variable length byte array, so it is prefixed with its own length.
+static ULONG NcmQmiBuildBdf(NcmQmiScript *script)
+{
+    const NcmFirmwareFile *file = &script->file[script->bdfIndex];
+    ULONG type = script->bdfType;
+    ULONG remaining = script->bdfRemaining;
+    ULONG dataBytes = remaining > NcmQmiBdfChunkBytes ? NcmQmiBdfChunkBytes
+                                                      : remaining;
+    ULONG offset = file->length - remaining;
+    ULONG fileId = script->fileId;
+    ULONG segId = script->bdfSegId;
+    BOOLEAN last = remaining <= NcmQmiBdfChunkBytes;
+    UCHAR *cursor = script->tlv;
+
+    cursor = NcmQmiPutTlv(cursor, 0x01, 1);
+    *cursor++ = 1;
+    cursor = NcmQmiPutTlv(cursor, 0x10, 4);
+    RtlCopyMemory(cursor, &fileId, sizeof(fileId));
+    cursor += sizeof(fileId);
+    cursor = NcmQmiPutTlv(cursor, 0x11, 4);
+    RtlCopyMemory(cursor, &remaining, sizeof(remaining));
+    cursor += sizeof(remaining);
+    cursor = NcmQmiPutTlv(cursor, 0x12, 4);
+    RtlCopyMemory(cursor, &segId, sizeof(segId));
+    cursor += sizeof(segId);
+    cursor = NcmQmiPutTlv(cursor, 0x13, 2 + dataBytes);
+    *cursor++ = (UCHAR)(dataBytes & 0xff);
+    *cursor++ = (UCHAR)((dataBytes >> 8) & 0xff);
+    RtlCopyMemory(cursor, (PUCHAR)file->bytes + offset, dataBytes);
+    cursor += dataBytes;
+    cursor = NcmQmiPutTlv(cursor, 0x14, 1);
+    *cursor++ = last ? 1 : 0;
+    cursor = NcmQmiPutTlv(cursor, 0x15, 1);
+    *cursor++ = (UCHAR)type;
+    script->tlvBytes = (ULONG)(cursor - script->tlv);
+    script->bdfChunkBytes = dataBytes;
+    return dataBytes;
+}
+
+// Publishes the M3 firmware in memory the endpoint can read. The firmware
+// asks for it by address, so the buffer has to be physically contiguous
+// below 4 GiB, exactly like the memory it asked for itself.
+static NTSTATUS NcmQmiPrepareM3(NcmQmiScript *script)
+{
+    PHYSICAL_ADDRESS lowest = {0};
+    PHYSICAL_ADDRESS highest = {MAXULONG};
+    PHYSICAL_ADDRESS boundary = {0};
+    NcmFirmwareFile *file = &script->file[NcmWlfwM3File];
+    SIZE_T bytes = (SIZE_T)file->length + NcmWlfwAlignment;
+    PHYSICAL_ADDRESS physical;
+    ULONGLONG aligned;
+    PVOID block;
+
+    if (script->m3Ready)
+        return STATUS_SUCCESS;
+    if (!file->bytes)
+        return STATUS_DEVICE_NOT_READY;
+    block = MmAllocateContiguousMemorySpecifyCache(bytes, lowest, highest,
+                                                   boundary, MmNonCached);
+    if (!block)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    physical = MmGetPhysicalAddress(block);
+    aligned = ((ULONGLONG)physical.QuadPart + (NcmWlfwAlignment - 1)) &
+              ~((ULONGLONG)NcmWlfwAlignment - 1);
+    if (aligned + file->length > (ULONGLONG)physical.QuadPart + bytes) {
+        MmFreeContiguousMemorySpecifyCache(block, bytes, MmNonCached);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlCopyMemory((PUCHAR)block + (aligned - (ULONGLONG)physical.QuadPart),
+                  file->bytes, file->length);
+    script->m3Block = block;
+    script->m3Allocated = bytes;
+    script->m3Address = (ULONG)aligned;
+    script->m3Ready = TRUE;
+    return STATUS_SUCCESS;
+}
+
+// Publishes the address and the size of the M3 firmware.
+static VOID NcmQmiBuildM3Info(NcmQmiScript *script)
+{
+    ULONGLONG address = script->m3Address;
+    ULONG size = script->file[NcmWlfwM3File].length;
+    UCHAR *cursor = script->tlv;
+
+    cursor = NcmQmiPutTlv(cursor, 0x01, 8);
+    RtlCopyMemory(cursor, &address, sizeof(address));
+    cursor += sizeof(address);
+    cursor = NcmQmiPutTlv(cursor, 0x02, 4);
+    RtlCopyMemory(cursor, &size, sizeof(size));
+    cursor += sizeof(size);
+    script->tlvBytes = (ULONG)(cursor - script->tlv);
+}
+
+// The first request of the WLAN start sequence. It only asks the firmware
+// to turn its log on. The optional flag of the QMI encoding is not part of
+// the wire format, so the request carries a single byte.
+static VOID NcmQmiBuildWlanIni(NcmQmiScript *script)
+{
+    UCHAR *cursor = script->tlv;
+
+    cursor = NcmQmiPutTlv(cursor, 0x10, 1);
+    *cursor++ = 1;
+    script->tlvBytes = (ULONG)(cursor - script->tlv);
+}
+
+// The configuration of the WLAN stack. It tells the firmware which copy
+// engines it owns, how they are connected to the services and which host
+// version speaks to it. The arrays are prefixed with their own length as a
+// single byte, exactly like the Linux QMI encoder writes them.
+static VOID NcmQmiBuildWlanCfg(NcmQmiScript *script)
+{
+    static const ULONG shadow[] = {0x01b80400, 0x01b85400, 0x01b8540c,
+                                   0x01b86400, 0x01b83400, 0x01b8340c,
+                                   0x01b88400};
+    UCHAR *cursor = script->tlv;
+    ULONG index;
+
+    cursor = NcmQmiPutTlv(cursor, 0x10, 3);
+    cursor[0] = 'W';
+    cursor[1] = 'I';
+    cursor[2] = 'N';
+    cursor += 3;
+
+    cursor = NcmQmiPutTlv(cursor, 0x11, 1 + NcmQmiTargetCeCount * 20);
+    *cursor++ = (UCHAR)NcmQmiTargetCeCount;
+    for (index = 0; index < NcmQmiTargetCeCount; ++index) {
+        ULONG field;
+        for (field = 0; field < 5; ++field) {
+            ULONG value = NcmQmiTargetCe[index][field];
+            RtlCopyMemory(cursor, &value, sizeof(value));
+            cursor += sizeof(value);
+        }
+    }
+
+    cursor = NcmQmiPutTlv(cursor, 0x12, 1 + NcmQmiServiceCeCount * 12);
+    *cursor++ = (UCHAR)NcmQmiServiceCeCount;
+    for (index = 0; index < NcmQmiServiceCeCount; ++index) {
+        ULONG field;
+        for (field = 0; field < 3; ++field) {
+            ULONG value = NcmQmiServiceCe[index][field];
+            RtlCopyMemory(cursor, &value, sizeof(value));
+            cursor += sizeof(value);
+        }
+    }
+
+    // Only CE rings built by this diagnostic are listed, in host shadow
+    // slot order: CE0 source, CE2 buffers/status, CE3 source,
+    // CE1 buffers/status and CE4 source.
+    cursor = NcmQmiPutTlv(cursor, 0x17, 1 + sizeof(shadow));
+    *cursor++ = (UCHAR)RTL_NUMBER_OF(shadow);
+    RtlCopyMemory(cursor, shadow, sizeof(shadow));
+    cursor += sizeof(shadow);
+    script->tlvBytes = (ULONG)(cursor - script->tlv);
+}
+
+// The last request of the WLAN start sequence. Mode zero is the normal
+// 802.11 mode, the hardware debug flag stays off.
+static VOID NcmQmiBuildWlanMode(NcmQmiScript *script)
+{
+    UCHAR *cursor = script->tlv;
+    ULONG mode = 0;
+
+    cursor = NcmQmiPutTlv(cursor, 0x01, 4);
+    RtlCopyMemory(cursor, &mode, sizeof(mode));
+    cursor += sizeof(mode);
+    cursor = NcmQmiPutTlv(cursor, 0x10, 1);
+    *cursor++ = 0;
+    script->tlvBytes = (ULONG)(cursor - script->tlv);
+}
+
+// Prepares the next request of the handshake. A pending status means the
+// endpoint has not sent the indication this step waits for.
+static NTSTATUS NcmQmiPrepareNext(NcmQmiScript *script, NcmWlfwMemory *memory,
+                                  ULONG *evidence)
+{
+    for (;;) {
+        // The request that is built now becomes the next entry of the
+        // trace, so the step it belongs to is remembered here.
+        ULONG slot = evidence[NcmIpcrQmiSent];
+
+        if (slot >= NcmQmiTraceEntries)
+            return STATUS_INSUFFICIENT_RESOURCES;
+        switch (script->step) {
+        case NcmQmiStepPhyCap:
+            script->stepOf[slot] = script->step;
+            script->msgId = NcmQmiPhyCap;
+            script->tlvBytes = 0;
+            script->step = NcmQmiStepIndRegister;
+            return STATUS_SUCCESS;
+        case NcmQmiStepIndRegister:
+            script->stepOf[slot] = script->step;
+            script->msgId = NcmQmiIndRegisterMsg;
+            RtlCopyMemory(script->tlv, NcmQmiIndRegister,
+                          sizeof(NcmQmiIndRegister));
+            script->tlvBytes = sizeof(NcmQmiIndRegister);
+            script->step = NcmQmiStepHostCap;
+            return STATUS_SUCCESS;
+        case NcmQmiStepHostCap:
+            script->stepOf[slot] = script->step;
+            script->msgId = NcmQmiHostCapMsg;
+            RtlCopyMemory(script->tlv, NcmQmiHostCap, sizeof(NcmQmiHostCap));
+            script->tlvBytes = sizeof(NcmQmiHostCap);
+            script->step = NcmQmiStepRespondMem;
+            return STATUS_SUCCESS;
+        case NcmQmiStepRespondMem:
+            if (!memory->count)
+                return STATUS_PENDING;
+            if (!memory->replyBytes) {
+                // The firmware needs real contiguous physical memory below
+                // 4 GiB, not a slice of the ring common buffer.
+                NTSTATUS status = NcmWlfwAllocateMemory(memory);
+                evidence[NcmIpcrMemAllocStatus] = (ULONG)status;
+                if (!NT_SUCCESS(status))
+                    return status;
+                status = NcmWlfwPrepareMemory(memory);
+                evidence[NcmIpcrMemPrepareStatus] = (ULONG)status;
+                if (!NT_SUCCESS(status))
+                    return status;
+                evidence[NcmIpcrMemAddr0Low] = (ULONG)memory->address[0];
+                evidence[NcmIpcrMemAddr0High] = (ULONG)(memory->address[0] >> 32);
+                if (memory->count > 1) {
+                    evidence[NcmIpcrMemAddr1Low] = (ULONG)memory->address[1];
+                    evidence[NcmIpcrMemAddr1High] = (ULONG)(memory->address[1] >> 32);
+                }
+            }
+            script->stepOf[slot] = script->step;
+            script->msgId = NcmQmiRespondMem;
+            RtlCopyMemory(script->tlv, memory->reply, memory->replyBytes);
+            script->tlvBytes = memory->replyBytes;
+            script->step = NcmQmiStepTargetCap;
+            return STATUS_SUCCESS;
+        case NcmQmiStepTargetCap:
+            if (!evidence[NcmIpcrMemReady])
+                return STATUS_PENDING;
+            script->stepOf[slot] = script->step;
+            script->msgId = NcmQmiTargetCap;
+            script->tlvBytes = 0;
+            script->step = NcmQmiStepBdf;
+            return STATUS_SUCCESS;
+        case NcmQmiStepBdf:
+            if (!script->bdfActive) {
+                if (script->bdfIndex >= NcmWlfwBdfFileCount) {
+                    script->step = NcmQmiStepM3Info;
+                    break;
+                }
+                if (!script->file[script->bdfIndex].bytes)
+                    return STATUS_DEVICE_NOT_READY;
+                script->bdfRemaining = script->file[script->bdfIndex].length;
+                script->bdfType = script->bdfIndex == NcmWlfwRegdbFile
+                                ? NcmQmiBdfTypeRegdb : NcmQmiBdfTypeElf;
+                script->bdfSegId = 0;
+                script->bdfFileBytes = 0;
+                script->bdfActive = TRUE;
+                // The firmware reports the board it runs on; the board data
+                // request has to name the same identifier. This firmware
+                // sends no board information, so the default identifier of
+                // the Linux driver is used.
+                script->fileId = evidence[NcmIpcrTargetBoardId];
+            }
+            NcmQmiBuildBdf(script);
+            script->stepOf[slot] = script->step;
+            script->msgId = NcmQmiBdfDownload;
+            script->bdfFileBytes += script->bdfChunkBytes;
+            script->bdfRemaining -= script->bdfRemaining > NcmQmiBdfChunkBytes
+                                 ? NcmQmiBdfChunkBytes : script->bdfRemaining;
+            script->bdfSegId++;
+            if (!script->bdfRemaining) {
+                script->bdfActive = FALSE;
+                script->bdfIndex++;
+            }
+            return STATUS_SUCCESS;
+        case NcmQmiStepM3Info:
+            if (!script->m3Ready) {
+                NTSTATUS status = NcmQmiPrepareM3(script);
+                if (!NT_SUCCESS(status))
+                    return status;
+            }
+            NcmQmiBuildM3Info(script);
+            script->stepOf[slot] = script->step;
+            script->msgId = NcmQmiM3Info;
+            script->step = NcmQmiStepWaitFwReady;
+            return STATUS_SUCCESS;
+        case NcmQmiStepWaitFwReady:
+            // The firmware announces with an indication that it finished the
+            // boot. The WLAN stack is only started after that indication.
+            if (!evidence[NcmIpcrFwReady])
+                return STATUS_PENDING;
+            script->step = NcmQmiStepWlanIni;
+            break;
+        case NcmQmiStepWlanIni:
+            NcmQmiBuildWlanIni(script);
+            script->stepOf[slot] = script->step;
+            script->msgId = NcmQmiWlanIni;
+            script->step = NcmQmiStepWlanCfg;
+            return STATUS_SUCCESS;
+        case NcmQmiStepWlanCfg:
+            NcmQmiBuildWlanCfg(script);
+            script->stepOf[slot] = script->step;
+            script->msgId = NcmQmiWlanCfg;
+            script->step = NcmQmiStepWlanMode;
+            return STATUS_SUCCESS;
+        case NcmQmiStepWlanMode:
+            NcmQmiBuildWlanMode(script);
+            script->stepOf[slot] = script->step;
+            script->msgId = NcmQmiWlanMode;
+            script->step = NcmQmiStepDone;
+            return STATUS_SUCCESS;
+        default:
+            return STATUS_DEVICE_NOT_READY;
+        }
+    }
+}
+
+static VOID NcmRecordMemRequest(const UCHAR *bytes, ULONG length, ULONG *evidence,
+                                NcmWlfwMemory *memory, NcmQmiWireEvidence *wire)
+{
+    ULONG count, index, offset = 1, firstSize = 0, firstType = 0;
+    ULONG secondSize = 0, secondType = 0;
+    ULONGLONG total = 0;
+
+    if (memory->count || !length || !bytes[0] || bytes[0] > NcmWlfwMaxRegions)
+        return;
+    count = bytes[0];
+    for (index = 0; index < count; ++index) {
+        ULONG size, type, configs;
+        if (length - offset < 9)
+            return;
+        size = NcmReadLe32(bytes + offset);
+        type = NcmReadLe32(bytes + offset + 4);
+        configs = bytes[offset + 8];
+        offset += 9;
+        if (configs)
+            return;
+        memory->request[index].size = size;
+        memory->request[index].type = type;
+        total += size;
+        if (index == 0) {
+            firstSize = size;
+            firstType = type;
+        } else if (index == 1) {
+            secondSize = size;
+            secondType = type;
+        }
+    }
+    if (offset != length || total > MAXULONG)
+        return;
+    memory->count = count;
+    evidence[NcmIpcrMemSegments] = count;
+    evidence[NcmIpcrMemFirstSize] = firstSize;
+    evidence[NcmIpcrMemFirstType] = firstType;
+    evidence[NcmIpcrMemSecondSize] = secondSize;
+    evidence[NcmIpcrMemSecondType] = secondType;
+    evidence[NcmIpcrMemTotal] = (ULONG)total;
+    if (wire && length <= sizeof(wire->request)) {
+        RtlCopyMemory(wire->request, bytes, length);
+        wire->requestBytes = length;
+        wire->requestChecksum = NcmChecksumBytes(bytes, length);
+    }
+}
+
+static VOID NcmInspectQrtr(const UCHAR *bytes, ULONG length, ULONG *evidence,
+                            NcmWlfwMemory *memory, NcmQmiWireEvidence *wire,
+                            NcmQmiScript *script, ULONG *trace)
+{
+    ULONG type, bodyLength, bodyOffset, srcNode, srcPort, dstNode, dstPort;
+    ULONG control[5];
+    USHORT expectedMsg = script->msgId;
+
+    if (!length)
+        return;
+    if (bytes[0] == 1 && length >= 32) {
+        type = NcmReadLe32(bytes + 4);
+        srcNode = NcmReadLe32(bytes + 8);
+        srcPort = NcmReadLe32(bytes + 12);
+        bodyLength = NcmReadLe32(bytes + 20);
+        dstNode = NcmReadLe32(bytes + 24);
+        dstPort = NcmReadLe32(bytes + 28);
+        bodyOffset = 32;
+    } else if (bytes[0] == 3 && length >= 16) {
+        type = bytes[1];
+        bodyLength = NcmReadLe32(bytes + 4);
+        srcNode = NcmReadLe16(bytes + 8);
+        srcPort = NcmReadLe16(bytes + 10);
+        dstNode = NcmReadLe16(bytes + 12);
+        dstPort = NcmReadLe16(bytes + 14);
+        bodyOffset = 16 + bytes[3];
+    } else {
+        return;
+    }
+    if (bodyOffset > length || bodyLength > length - bodyOffset ||
+        bodyLength < sizeof(ULONG))
+        return;
+    if (type == 1 && evidence[NcmIpcrQmiSent] &&
+        srcNode == evidence[NcmIpcrWlfwNode] && srcPort == evidence[NcmIpcrWlfwPort] &&
+        dstNode == NcmQrtrProbeNode && dstPort == NcmQrtrProbePort) {
+        const UCHAR *qmi = bytes + bodyOffset;
+        ULONG remaining, offset = 7;
+        ULONG sent = evidence[NcmIpcrQmiSent];
+        ULONG result = MAXULONG, error = MAXULONG;
+        ULONG msg;
+        BOOLEAN memRequest, response;
+        if (bodyLength < offset || sent > NcmMhiIpcrRingBytes / NcmMhiElementBytes)
+            return;
+        msg = NcmReadLe16(qmi + 3);
+        memRequest = qmi[0] == 4 && msg == NcmQmiRequestMem;
+        response = qmi[0] == 2 && NcmReadLe16(qmi + 1) == sent &&
+                   msg == expectedMsg;
+        remaining = NcmReadLe16(qmi + 5);
+        if (remaining != bodyLength - offset)
+            return;
+        if (qmi[0] == 4 && msg == NcmQmiFwReady) {
+            // The firmware is done with the handshake and the WLAN stack
+            // can be started.
+            evidence[NcmIpcrFwReady] = 1;
+            return;
+        }
+        if (qmi[0] == 4 && msg == NcmQmiMemReady && memory->replyBytes) {
+            evidence[NcmIpcrMemReady] = 1;
+            return;
+        }
+        if (!memRequest && !response)
+            return;
+        while (remaining >= 3) {
+            ULONG tlvLength = NcmReadLe16(qmi + offset + 1);
+            if (tlvLength > remaining - 3)
+                return;
+            if (memRequest && qmi[offset] == 1) {
+                NcmRecordMemRequest(qmi + offset + 3, tlvLength, evidence, memory, wire);
+                return;
+            }
+            if (response && qmi[offset] == 2 && tlvLength == 4) {
+                result = NcmReadLe16(qmi + offset + 3);
+                error = NcmReadLe16(qmi + offset + 5);
+            } else if (response && msg == NcmQmiTargetCap) {
+                if (qmi[offset] == 0x10 && tlvLength >= 4)
+                    evidence[NcmIpcrTargetChipId] = NcmReadLe32(qmi + offset + 3);
+                if (qmi[offset] == 0x11 && tlvLength == 4)
+                    evidence[NcmIpcrTargetBoardId] = NcmReadLe32(qmi + offset + 3);
+                if (qmi[offset] == 0x12 && tlvLength == 4)
+                    evidence[NcmIpcrTargetSocId] = NcmReadLe32(qmi + offset + 3);
+                // QMI target-capability TLV 0x1c is a fixed array of four
+                // {u64 start, u64 size} device-memory ranges. Capture the
+                // actual bytes before planning CMEM cookie conversion.
+                if (wire && qmi[offset] == 0x1c && tlvLength == 64) {
+                    RtlCopyMemory(wire->targetDeviceMemoryTlv, qmi + offset + 3, 64);
+                    wire->targetDeviceMemoryTlvBytes = 64;
+                }
+            }
+            offset += 3 + tlvLength;
+            remaining -= 3 + tlvLength;
+        }
+        if (response && !remaining && result != MAXULONG) {
+            evidence[NcmIpcrQmiResult] = result;
+            evidence[NcmIpcrQmiError] = error;
+            evidence[NcmIpcrQmiReceived] = sent;
+            // Every answered request is kept in the trace, so a rejected
+            // request can be named even when the exchange was long.
+            if (trace && sent <= NcmQmiTraceEntries) {
+                ULONG slot = (sent - 1) * NcmQmiTraceEntryWords;
+                trace[slot] = script->stepOf[sent - 1];
+                trace[slot + 1] = msg;
+                trace[slot + 2] = result;
+                trace[slot + 3] = error;
+                evidence[NcmIpcrQmiTraceCount] = sent;
+                evidence[NcmIpcrQmiTraceBase] = slot;
+            }
+        }
+        return;
+    }
+    RtlZeroMemory(control, sizeof(control));
+    RtlCopyMemory(control, bytes + bodyOffset, min(bodyLength, sizeof(control)));
+    if (type == 2 && control[0] == type) // QRTR HELLO
+        evidence[NcmIpcrHelloReceived] = 1;
+    if (type == 4 && control[0] == type && bodyLength >= sizeof(control) &&
+        control[1] == 0x45) { // QRTR NEW_SERVER for QMI WLFW
+        evidence[NcmIpcrWlfwFound] = 1;
+        evidence[NcmIpcrWlfwInstance] = control[2];
+        evidence[NcmIpcrWlfwNode] = control[3];
+        evidence[NcmIpcrWlfwPort] = control[4];
+    }
+}
+
+static VOID NcmMhiRingDoorbell(NcmMhiWindow *window, ULONG offset, ULONGLONG wp)
+{
+    KeMemoryBarrier();
+    NcmWindowWrite(window, offset + 4, (ULONG)(wp >> 32));
+    NcmWindowWrite(window, offset, (ULONG)wp);
+}
+
+static NTSTATUS NcmMhiSendQmi(NcmMhiWindow *window, NcmMhiContexts *contexts,
+                              NcmMhiChanContext *txContext, ULONG chanDb,
+                              NcmMhiTre *tx, ULONG *evidence, USHORT msg,
+                              const UCHAR *tlvs, ULONG tlvBytes, ULONG *txNext)
+{
+    ULONG index = evidence[NcmIpcrQmiSent];
+    ULONG slot = *txNext;
+    ULONG transaction = index + 1;
+    ULONG payloadBytes = 7 + tlvBytes;
+    ULONG qrtr[] = {
+        1, 1, NcmQrtrProbeNode, NcmQrtrProbePort, 0, payloadBytes,
+        evidence[NcmIpcrWlfwNode], evidence[NcmIpcrWlfwPort]
+    };
+    const UCHAR qmi[] = {0, (UCHAR)transaction, 0, (UCHAR)msg, (UCHAR)(msg >> 8),
+                         (UCHAR)tlvBytes, (UCHAR)(tlvBytes >> 8)};
+    ULONG packetOffset = NcmMhiIpcrTxLargeOffset +
+                         (transaction % NcmMhiIpcrTxLargeBuffers) * NcmMhiIpcrTxLargeBytes;
+    UCHAR *packet = contexts->arena + packetOffset;
+    ULONGLONG wp = contexts->device + NcmMhiIpcrTxRingOffset +
+                   (slot + 1) * NcmMhiElementBytes;
+
+    if (slot >= NcmMhiIpcrRingBytes / NcmMhiElementBytes - 1)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    RtlCopyMemory(packet, qrtr, sizeof(qrtr));
+    RtlCopyMemory(packet + sizeof(qrtr), qmi, sizeof(qmi));
+    if (tlvBytes)
+        RtlCopyMemory(packet + sizeof(qrtr) + sizeof(qmi), tlvs, tlvBytes);
+    tx[slot].pointer = contexts->device + packetOffset;
+    tx[slot].dword0 = sizeof(qrtr) + ((payloadBytes + 3) & ~3u);
+    tx[slot].dword1 = (2u << 16) | (1u << 9);
+    txContext->wp = wp;
+    evidence[NcmIpcrQmiSent] = transaction;
+    *txNext = slot + 1;
+    NcmMhiRingDoorbell(window, chanDb + NcmMhiIpcrTx * sizeof(ULONGLONG), wp);
+    return STATUS_SUCCESS;
+}
+
+// QRTR v1 RESUME_TX acknowledges a received packet with confirm_rx set.
+// Keep each control packet in its own slot until the probe resets the device.
+static NTSTATUS NcmMhiSendResume(NcmMhiWindow *window, NcmMhiContexts *contexts,
+                                NcmMhiChanContext *txContext, ULONG chanDb,
+                                NcmMhiTre *tx, ULONG *txNext,
+                                const UCHAR *received)
+{
+    ULONG slot = *txNext;
+    ULONG srcNode = NcmReadLe32(received + 8);
+    ULONG srcPort = NcmReadLe32(received + 12);
+    ULONG dstNode = NcmReadLe32(received + 24);
+    ULONG dstPort = NcmReadLe32(received + 28);
+    ULONG packet[] = {1, 7, dstNode, dstPort, 0, 20, srcNode, srcPort,
+                      7, dstNode, dstPort, 0, 0};
+    ULONG offset = NcmMhiIpcrTxBufferOffset + slot * 64;
+    ULONGLONG wp;
+    C_ASSERT(NcmMhiIpcrTxBufferOffset +
+             (NcmMhiIpcrRingBytes / NcmMhiElementBytes) * 64 <=
+             NcmMhiIpcrRxBufferOffset);
+    if (slot >= NcmMhiIpcrRingBytes / NcmMhiElementBytes - 1)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    RtlCopyMemory(contexts->arena + offset, packet, sizeof(packet));
+    tx[slot].pointer = contexts->device + offset;
+    tx[slot].dword0 = sizeof(packet);
+    tx[slot].dword1 = (2u << 16) | (1u << 9);
+    wp = contexts->device + NcmMhiIpcrTxRingOffset +
+         (slot + 1) * NcmMhiElementBytes;
+    txContext->wp = wp;
+    *txNext = slot + 1;
+    NcmMhiRingDoorbell(window, chanDb + NcmMhiIpcrTx * sizeof(ULONGLONG), wp);
+    return STATUS_SUCCESS;
+}
+
+static VOID NcmMhiRecordRp(ULONG *evidence, ULONGLONG rp)
+{
+    evidence[0] = (ULONG)rp;
+    evidence[1] = (ULONG)(rp >> 32);
+}
+
+// The WLAN start sequence has three requests. The stage tells how far the
+// sequence got, so a failure can be named without reading the trace.
+static VOID NcmRecordWlanStage(ULONG *evidence, ULONG step)
+{
+    switch (step) {
+    case NcmQmiStepWlanIni:
+        evidence[NcmIpcrWlanStage] = 1;
+        break;
+    case NcmQmiStepWlanCfg:
+        evidence[NcmIpcrWlanStage] = 2;
+        break;
+    case NcmQmiStepWlanMode:
+        evidence[NcmIpcrWlanStage] = 3;
+        break;
+    case NcmQmiStepDone:
+        evidence[NcmIpcrWlanStage] = 4;
+        break;
+    default:
+        break;
+    }
+}
+
+// Keeps the result and the error code of every request of the WLAN start
+// sequence, because the generic fields only hold the last answer.
+static VOID NcmRecordWlanResult(ULONG *evidence, NcmQmiScript *script,
+                                 ULONG answered)
+{
+    ULONG step;
+
+    if (!answered || answered > NcmQmiTraceEntries)
+        return;
+    step = script->stepOf[answered - 1];
+    switch (step) {
+    case NcmQmiStepWlanIni:
+        evidence[NcmIpcrWlanIniResult] = evidence[NcmIpcrQmiResult];
+        evidence[NcmIpcrWlanIniError] = evidence[NcmIpcrQmiError];
+        break;
+    case NcmQmiStepWlanCfg:
+        evidence[NcmIpcrWlanCfgResult] = evidence[NcmIpcrQmiResult];
+        evidence[NcmIpcrWlanCfgError] = evidence[NcmIpcrQmiError];
+        break;
+    case NcmQmiStepWlanMode:
+        evidence[NcmIpcrWlanModeResult] = evidence[NcmIpcrQmiResult];
+        evidence[NcmIpcrWlanModeError] = evidence[NcmIpcrQmiError];
+        break;
+    default:
+        break;
+    }
+}
+
+// The handshake step of a request that was already sent. The step counter
+// of the script has already moved on, so the step is read back from the
+// trace.
+static ULONG NcmQmiStepOfRequest(NcmQmiScript *script, ULONG answered)
+{
+    if (!answered || answered > NcmQmiTraceEntries)
+        return NcmQmiStepDone;
+    return script->stepOf[answered - 1];
+}
+
+static NTSTATUS NcmMhiProbeIpcr(NcmMhiWindow *window, NcmMhiContexts *contexts,
+                                volatile LONG *stopFlag, ULONG *evidence,
+                                ULONG *controlCursor, NcmWlfwMemory *memory,
+                                NcmQmiWireEvidence *wire, NcmQmiScript *script,
+                                PDRIVER_OBJECT driver, ULONG *trace)
+{
+    // Broadcast a QRTR v1 HELLO to the router's control port. The body
+    // contains only the HELLO command and zeroed control parameters.
+    static const ULONG hello[] = {
+        1, 2, NcmQrtrProbeNode, 0xfffffffeu, 0, 20, MAXULONG, 0xfffffffeu,
+        2, 0, 0, 0, 0
+    };
+    NcmMhiChanContext *channels =
+        (NcmMhiChanContext *)(contexts->arena + NcmMhiChannelContextOffset);
+    NcmMhiEventContext *events =
+        (NcmMhiEventContext *)(contexts->arena + NcmMhiEventContextOffset);
+    volatile NcmMhiEventContext *dataEvent = &events[1];
+    volatile NcmMhiChanContext *txContext = &channels[NcmMhiIpcrTx];
+    volatile NcmMhiChanContext *rxContext = &channels[NcmMhiIpcrRx];
+    volatile NcmMhiTre *dataEntries =
+        (volatile NcmMhiTre *)(contexts->arena + NcmMhiDataEventOffset);
+    NcmMhiTre *rx = (NcmMhiTre *)(contexts->arena + NcmMhiIpcrRxRingOffset);
+    NcmMhiTre *tx = (NcmMhiTre *)(contexts->arena + NcmMhiIpcrTxRingOffset);
+    ULONG cmd[NcmCommandWords] = {0};
+    ULONG index, consumed = 0;
+    ULONG chanDb = NcmWindowRead(window, NcmMhiChanDbOffsetRegister);
+    const ULONGLONG txRing = contexts->device + NcmMhiIpcrTxRingOffset;
+    const ULONGLONG rxRing = contexts->device + NcmMhiIpcrRxRingOffset;
+    const ULONGLONG bufferBase = contexts->device + NcmMhiIpcrRxBufferOffset;
+    ULONGLONG start, wp;
+    ULONG answered = 0;
+    ULONG txNext = 1; // TRE zero is occupied by HELLO.
+    ULONG rxNext = NcmMhiIpcrRxBuffers;
+    ULONG bufferIndex;
+    BOOLEAN rxOutstanding[NcmMhiIpcrRingBytes / NcmMhiElementBytes] = {0};
+    BOOLEAN fwReadySeen = FALSE;
+    NTSTATUS status;
+
+    if (chanDb != 0x300)
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+
+    // The board data, the regulatory database and the M3 firmware are read
+    // from the driver directory. A missing file is recorded but does not
+    // stop the handshake: the step that needs it fails on its own.
+    evidence[NcmIpcrFileStatus] = (ULONG)NcmQmiLoadFiles(script, driver);
+
+    evidence[NcmIpcrCommonPhysicalLow] = (ULONG)contexts->physical.QuadPart;
+    evidence[NcmIpcrCommonPhysicalHigh] =
+        (ULONG)((ULONGLONG)contexts->physical.QuadPart >> 32);
+    // The common buffer is handed out with a device address; the arena starts
+    // at the 64 KiB aligned offset inside it. The device address has to match
+    // the physical address of that same offset, otherwise the firmware would
+    // reach a different range than the host believes it owns.
+    evidence[NcmIpcrCommonAddressMatch] =
+        ((ULONGLONG)contexts->physical.QuadPart +
+         (contexts->device - (ULONGLONG)contexts->logical.QuadPart) ==
+         contexts->device) ? 1 : 0;
+
+    for (index = 0; index != 2; ++index) {
+        NcmMhiChanContext *channel = &channels[NcmMhiIpcrTx + index];
+        channel->chtype = index + 1;
+        channel->erindex = 1;
+        channel->rbase = txRing + index * NcmMhiIpcrRingBytes;
+        channel->rlen = NcmMhiIpcrRingBytes;
+        channel->rp = channel->rbase;
+        channel->wp = channel->rbase;
+        channel->chcfg = (2u << 8) | 1u;
+    }
+    KeMemoryBarrier();
+    NcmMhiRecordRp(&evidence[NcmIpcrTxBeforeRpLow], txContext->rp);
+    NcmMhiRecordRp(&evidence[NcmIpcrRxBeforeRpLow], rxContext->rp);
+    if (txContext->rp != txRing || rxContext->rp != rxRing ||
+        txContext->wp != txRing || rxContext->wp != rxRing)
+        return STATUS_DATA_ERROR;
+
+    for (index = 0; index != 2; ++index) {
+        ULONG channelId = NcmMhiIpcrTx + index;
+        ULONG evidenceSlot = NcmIpcrTxStartStatus + index * 2;
+
+        RtlZeroMemory(cmd, sizeof(cmd));
+        status = NcmMhiProbeCommand(window, contexts, stopFlag, cmd,
+                                    (channelId << 24) | (0x12u << 16),
+                                    index + 1, controlCursor);
+        evidence[evidenceSlot] = (ULONG)status;
+        evidence[evidenceSlot + 1] = cmd[NcmCommandEventDword0] >> 24;
+        if (!NT_SUCCESS(status))
+            return status;
+    }
+    NcmMhiRecordRp(&evidence[NcmIpcrTxStartRpLow], txContext->rp);
+    NcmMhiRecordRp(&evidence[NcmIpcrRxStartRpLow], rxContext->rp);
+    evidence[NcmIpcrMhiStatus] = NcmWindowRead(window, NcmMhiStatusRegister);
+    evidence[NcmIpcrTxState] = txContext->chcfg & 0xff;
+    evidence[NcmIpcrRxState] = rxContext->chcfg & 0xff;
+    if (stopFlag && *stopFlag)
+        return STATUS_CANCELLED;
+    // The running-state writeback at firmware VA 0x014BA9D0 skips
+    // destination words without advancing the DMA source. In that case
+    // the RP shadow contains chtype/erindex. Keep it device-owned.
+    if ((txContext->rp != txRing && txContext->rp != 0x100000001ULL) ||
+        (rxContext->rp != rxRing && rxContext->rp != 0x100000002ULL) ||
+        evidence[NcmIpcrTxState] != 2 || evidence[NcmIpcrRxState] != 2 ||
+        txContext->rbase != txRing || rxContext->rbase != rxRing ||
+        txContext->rlen != NcmMhiIpcrRingBytes || rxContext->rlen != NcmMhiIpcrRingBytes ||
+        txContext->wp != txRing || rxContext->wp != rxRing)
+        return STATUS_DATA_ERROR;
+
+    for (index = 0; index < NcmMhiIpcrRxBuffers; ++index) {
+        rx[index].pointer = bufferBase + index * NcmMhiIpcrRxBufferBytes;
+        rx[index].dword0 = NcmMhiIpcrRxBufferBytes;
+        rx[index].dword1 = (2u << 16) | (1u << 9); // Transfer, IEOT.
+        rxOutstanding[index] = TRUE;
+    }
+    // Initially publish the receive buffers; each completion returns a credit.
+    wp = rxRing + NcmMhiIpcrRxBuffers * NcmMhiElementBytes;
+    channels[NcmMhiIpcrRx].wp = wp;
+    NcmMhiRingDoorbell(window, chanDb + NcmMhiIpcrRx * sizeof(ULONGLONG), wp);
+
+    RtlCopyMemory(contexts->arena + NcmMhiIpcrTxBufferOffset, hello, sizeof(hello));
+    tx->pointer = contexts->device + NcmMhiIpcrTxBufferOffset;
+    tx->dword0 = sizeof(hello);
+    tx->dword1 = (2u << 16) | (1u << 9);
+    wp = txRing + NcmMhiElementBytes;
+    channels[NcmMhiIpcrTx].wp = wp;
+    NcmMhiRingDoorbell(window, chanDb + NcmMhiIpcrTx * sizeof(ULONGLONG), wp);
+
+    start = KeQueryInterruptTime();
+    for (;;) {
+        ULONG mhiStatus = NcmWindowRead(window, NcmMhiStatusRegister);
+        const ULONGLONG eventBase = contexts->device + NcmMhiDataEventOffset;
+        ULONGLONG rp = dataEvent->rp;
+        ULONGLONG txRp = txContext->rp;
+        ULONGLONG rxRp = rxContext->rp;
+        ULONG produced;
+
+        evidence[NcmIpcrMhiStatus] = mhiStatus;
+        evidence[NcmIpcrTxRingProgress] = txRp >= txRing && txRp - txRing < NcmMhiIpcrRingBytes
+            ? (ULONG)(txRp - txRing) : MAXULONG;
+        evidence[NcmIpcrRxRingProgress] = rxRp >= rxRing && rxRp - rxRing < NcmMhiIpcrRingBytes
+            ? (ULONG)(rxRp - rxRing) : MAXULONG;
+        NcmMhiRecordRp(&evidence[NcmIpcrTxFinalRpLow], txRp);
+        NcmMhiRecordRp(&evidence[NcmIpcrRxFinalRpLow], rxRp);
+        evidence[NcmIpcrTxState] = txContext->chcfg & 0xff;
+        evidence[NcmIpcrRxState] = rxContext->chcfg & 0xff;
+        NcmMhiRecordRp(&evidence[NcmIpcrDataEventRpLow], rp);
+        if (mhiStatus == MAXULONG)
+            return STATUS_DEVICE_NOT_CONNECTED;
+        if (mhiStatus & NcmMhiStatusSysErrMask)
+            return STATUS_IO_DEVICE_ERROR;
+        if (stopFlag && *stopFlag)
+            return STATUS_CANCELLED;
+        produced = 0;
+        if (rp >= eventBase && rp - eventBase < NcmMhiDataEventBytes &&
+            (rp - eventBase) % NcmMhiElementBytes == 0)
+            produced = (ULONG)((rp - eventBase) / NcmMhiElementBytes);
+        KeMemoryBarrier();
+        // The event ring is not recycled by this one-shot probe. An event
+        // past the reported RP must name a transfer TRE currently published.
+        for (; consumed < NcmMhiDataEventBytes / NcmMhiElementBytes - 1; ++consumed) {
+            ULONG dword1 = dataEntries[consumed].dword1;
+            ULONG dword0 = dataEntries[consumed].dword0;
+            ULONGLONG pointer = dataEntries[consumed].pointer;
+            ULONG channel = dword1 >> 24;
+            ULONG length = dword0 & 0xffffu;
+            ULONG code = dword0 >> 24;
+            BOOLEAN txEvent = channel == NcmMhiIpcrTx && pointer >= txRing &&
+                pointer - txRing < txNext * NcmMhiElementBytes &&
+                (pointer - txRing) % NcmMhiElementBytes == 0;
+            BOOLEAN rxEvent = channel == NcmMhiIpcrRx && pointer >= rxRing &&
+                pointer - rxRing < NcmMhiIpcrRingBytes &&
+                (pointer - rxRing) % NcmMhiElementBytes == 0 &&
+                rxOutstanding[(ULONG)((pointer - rxRing) / NcmMhiElementBytes)];
+            const UCHAR *packet;
+
+            if (consumed >= produced) {
+                if (((dword1 >> 16) & 0xffu) != 0x22 ||
+                    (!txEvent && !rxEvent) || !code)
+                    break;
+                ++evidence[NcmIpcrUnreportedEvents];
+            }
+            ++evidence[NcmIpcrEventsSeen];
+            evidence[NcmIpcrLastDword0] = dword0;
+            evidence[NcmIpcrLastDword1] = dword1;
+            if (((dword1 >> 16) & 0xffu) != 0x22)
+                continue;
+            if (txEvent && (code == 2 || code == 4)) {
+                ++evidence[NcmIpcrTxEvents];
+                continue;
+            }
+            if (!rxEvent || code != 2 || length > NcmMhiIpcrRxBufferBytes)
+                continue;
+            index = (ULONG)((pointer - rxRing) / NcmMhiElementBytes);
+            {
+                ULONGLONG buffer = rx[index].pointer;
+                if (buffer < bufferBase ||
+                    buffer - bufferBase >= NcmMhiIpcrRxBufferBytes * NcmMhiIpcrRxBuffers ||
+                    (buffer - bufferBase) % NcmMhiIpcrRxBufferBytes)
+                    return STATUS_DATA_ERROR;
+                bufferIndex = (ULONG)((buffer - bufferBase) / NcmMhiIpcrRxBufferBytes);
+            }
+            rxOutstanding[index] = FALSE;
+            packet = contexts->arena + NcmMhiIpcrRxBufferOffset +
+                     bufferIndex * NcmMhiIpcrRxBufferBytes;
+            if (wire) {
+                // Keep the last frames the endpoint sent. The message the
+                // firmware emitted last is what decides whether it rejected
+                // the request or died while handling it.
+                ULONG slot = wire->frameCount % NcmQmiFrameSlots;
+                ULONG copied = min(length, NcmQmiFrameBytes);
+                RtlCopyMemory(wire->frame[slot], packet, copied);
+                wire->frameLength[slot] = copied;
+                ++wire->frameCount;
+                if (length >= 32 && wire->qrtrHeaderCount < 32) {
+                    RtlCopyMemory(wire->qrtrHeaders[wire->qrtrHeaderCount],
+                                  packet, 32);
+                    ++wire->qrtrHeaderCount;
+                }
+            }
+            if (++evidence[NcmIpcrRxFrames] == 1) {
+                evidence[NcmIpcrRxFirstBytes] = length;
+                if (length >= sizeof(ULONG))
+                    RtlCopyMemory(&evidence[NcmIpcrRxFirstWord], packet, sizeof(ULONG));
+            }
+            NcmInspectQrtr(packet, length, evidence, memory, wire, script, trace);
+            if (length >= 32 && NcmReadLe32(packet) == 1 &&
+                NcmReadLe32(packet + 4) == 1 && NcmReadLe32(packet + 16) &&
+                NcmReadLe32(packet + 24) == NcmQrtrProbeNode &&
+                NcmReadLe32(packet + 28) == NcmQrtrProbePort) {
+                status = NcmMhiSendResume(window, contexts, &channels[NcmMhiIpcrTx],
+                                          chanDb, tx, &txNext, packet);
+                if (!NT_SUCCESS(status))
+                    return status;
+            }
+            if (rxOutstanding[rxNext])
+                return STATUS_DATA_ERROR;
+            rx[rxNext].pointer = bufferBase + bufferIndex * NcmMhiIpcrRxBufferBytes;
+            rx[rxNext].dword0 = NcmMhiIpcrRxBufferBytes;
+            rx[rxNext].dword1 = (2u << 16) | (1u << 9);
+            rxOutstanding[rxNext] = TRUE;
+            KeMemoryBarrier();
+            rxNext = (rxNext + 1) % (NcmMhiIpcrRingBytes / NcmMhiElementBytes);
+            wp = rxRing + rxNext * NcmMhiElementBytes;
+            channels[NcmMhiIpcrRx].wp = wp;
+            NcmMhiRingDoorbell(window, chanDb + NcmMhiIpcrRx * sizeof(ULONGLONG), wp);
+        }
+        // The firmware ready indication ends the boot and starts the WLAN
+        // sequence. It arrives without an answer to a request, so the wait
+        // for it gets its own timeout window.
+        if (!fwReadySeen && evidence[NcmIpcrFwReady]) {
+            fwReadySeen = TRUE;
+            start = KeQueryInterruptTime();
+        }
+        // The result of every answered request is kept for the step it
+        // belongs to, so the WLAN stage has its own result and error code.
+        if (evidence[NcmIpcrQmiReceived] != answered) {
+            answered = evidence[NcmIpcrQmiReceived];
+            NcmRecordWlanResult(evidence, script, answered);
+        }
+        // A request that was answered with a failure is the end of the
+        // exchange. The trace names the request that was rejected.
+        if (evidence[NcmIpcrQmiReceived] && evidence[NcmIpcrQmiResult]) {
+            evidence[NcmIpcrQmiStep] = NcmQmiStepOfRequest(script, answered);
+            NcmRecordWlanStage(evidence, evidence[NcmIpcrQmiStep]);
+            return STATUS_IO_DEVICE_ERROR;
+        }
+        if (script->step == NcmQmiStepDone &&
+            evidence[NcmIpcrQmiReceived] == evidence[NcmIpcrQmiSent]) {
+            // The firmware accepted the mode request and the WLAN stack is
+            // running. The host side of the copy engines is not built yet,
+            // so this is the end of what the probe can prove.
+            NcmRecordWlanStage(evidence, script->step);
+            return STATUS_SUCCESS;
+        }
+        if (evidence[NcmIpcrWlfwFound] &&
+            evidence[NcmIpcrQmiReceived] == evidence[NcmIpcrQmiSent] &&
+            script->step != NcmQmiStepDone) {
+            NTSTATUS next = NcmQmiPrepareNext(script, memory, evidence);
+            if (next == STATUS_PENDING) {
+                // The endpoint has not sent the indication this step waits
+                // for yet.
+            } else if (!NT_SUCCESS(next)) {
+                evidence[NcmIpcrQmiStep] = script->step;
+                NcmRecordWlanStage(evidence, script->step);
+                return next;
+            } else {
+                if (script->msgId == NcmQmiRespondMem) {
+                    if (wire) {
+                        wire->replyBytes = memory->replyBytes;
+                        if (wire->replyBytes <= sizeof(wire->reply)) {
+                            RtlCopyMemory(wire->reply, memory->reply, memory->replyBytes);
+                            wire->replyChecksum = NcmChecksumBytes(memory->reply,
+                                                                   memory->replyBytes);
+                        }
+                    }
+                } else if (script->msgId == NcmQmiBdfDownload) {
+                    ++evidence[NcmIpcrBdfChunks];
+                    evidence[NcmIpcrBdfType] = script->bdfType;
+                    evidence[NcmIpcrBdfFileId] = script->fileId;
+                    evidence[NcmIpcrBdfBytes] = script->bdfFileBytes;
+                    evidence[NcmIpcrBdfTlvBytes] = script->tlvBytes;
+                    if (wire) {
+                        ULONG copied = min(script->tlvBytes, sizeof(wire->bdf));
+                        RtlCopyMemory(wire->bdf, script->tlv, copied);
+                        wire->bdfBytes = script->tlvBytes;
+                        wire->bdfChecksum = NcmChecksumBytes(script->tlv,
+                                                              script->tlvBytes);
+                    }
+                } else if (script->msgId == NcmQmiM3Info) {
+                    evidence[NcmIpcrM3Status] = (ULONG)STATUS_SUCCESS;
+                    evidence[NcmIpcrM3AddressLow] = script->m3Address;
+                    // The buffer is allocated below 4 GiB, so the address
+                    // has no upper half.
+                    evidence[NcmIpcrM3AddressHigh] = 0;
+                    evidence[NcmIpcrM3Size] =
+                        script->file[NcmWlfwM3File].length;
+                } else if (script->msgId == NcmQmiWlanCfg) {
+                    evidence[NcmIpcrWlanCfgBytes] = script->tlvBytes;
+                    evidence[NcmIpcrWlanStage] = 2;
+                    if (wire) {
+                        ULONG copied = min(script->tlvBytes, sizeof(wire->wlanCfg));
+                        RtlCopyMemory(wire->wlanCfg, script->tlv, copied);
+                        wire->wlanCfgBytes = script->tlvBytes;
+                        wire->wlanCfgChecksum = NcmChecksumBytes(script->tlv,
+                                                                 script->tlvBytes);
+                    }
+                } else if (script->msgId == NcmQmiWlanIni) {
+                    evidence[NcmIpcrWlanStage] = 1;
+                } else if (script->msgId == NcmQmiWlanMode) {
+                    evidence[NcmIpcrWlanStage] = 3;
+                    evidence[NcmIpcrWlanModeValue] = 0;
+                }
+                evidence[NcmIpcrQmiStep] = script->step;
+                status = NcmMhiSendQmi(window, contexts, &channels[NcmMhiIpcrTx],
+                                       chanDb, tx, evidence, script->msgId,
+                                       script->tlv, script->tlvBytes, &txNext);
+                if (!NT_SUCCESS(status))
+                    return status;
+                evidence[NcmIpcrQmiMax] = evidence[NcmIpcrQmiSent];
+                start = KeQueryInterruptTime();
+            }
+        }
+        if (KeQueryInterruptTime() - start >= 6000ULL * 10000)
+            return STATUS_IO_TIMEOUT;
+        NcmDelayMs(1);
+    }
+}
+
+// Follow Linux mhi_fw_load_handler for the ordering after SBL: publish the
+// rings and request M0 before letting SBL download the AMSS image via BHIe.
+static NTSTATUS NcmBootFirmware(NDIS_HANDLE adapter, NcmBootDma *dma,
+                                  const PCI_COMMON_CONFIG *pci, const NcmBhiIo *io,
+                                  NcmMhiWindow *window, volatile LONG *stopFlag,
+                                  PDEVICE_OBJECT pdo, NcmMhiContexts *contexts,
+                                  ULONG *mhiEvidence, ULONG *slot, NcmRddmEvidence *rddm)
+{
+    NTSTATUS status;
+
+    NcmPowerOnSequence(adapter, window, slot, 0);
+    NcmDelayMs(NcmProbeWaitMs);
+
+    status = NcmAttemptSbl(pci, dma, io, window, slot);
+    if (!NT_SUCCESS(status))
+        return status;
+    slot[NcmAttemptFlags] |= NcmAttemptFlagSbl;
+    if (NcmWindowRead(window, window->bhiOffset + NcmBhiExecEnv) == 1)
+        slot[NcmAttemptFlags] |= NcmAttemptFlagExecEnvSbl;
+
+    // Give the SBL time to settle before the BHIe programming.
+    NcmDelayMs(NcmSettleMs);
+
+    status = NcmMhiReadyTransition(window, pdo, mhiEvidence, contexts, stopFlag, rddm);
+    if (!NT_SUCCESS(status)) {
+        slot[NcmAttemptStatus] = (ULONG)status;
+        return status;
+    }
+
+    status = NcmAttemptBhie(window, stopFlag, slot,
+                            NcmBootDmaVectorAddress(dma),
+                            NcmBootDmaVectorBytes(dma));
+    if (NT_SUCCESS(status))
+        slot[NcmAttemptFlags] |= NcmAttemptFlagBhie;
+    slot[NcmAttemptStatus] = (ULONG)status;
+
+    // Wait for the firmware environment only after a matched completion.
+    if (NT_SUCCESS(status))
+        (void)NcmWaitExecEnv(window, 2, NcmExecEnvTimeoutMs);
+    slot[NcmAttemptExecEnvEnd] = NcmWindowRead(window, window->bhiOffset + NcmBhiExecEnv);
+    slot[NcmAttemptMhiStatusEnd] = NcmWindowRead(window, NcmMhiStatusRegister);
+    slot[NcmAttemptCtrlEnd] = NcmWindowRead(window, NcmMhiCtrlRegister);
+    if (slot[NcmAttemptExecEnvEnd] == 2)
+        slot[NcmAttemptFlags] |= NcmAttemptFlagExecEnvFw;
+    else if (NT_SUCCESS(status))
+        status = STATUS_DEVICE_NOT_READY;
+    slot[NcmAttemptStatus] = (ULONG)status;
+    return status;
+}
+
+NTSTATUS NcmRunBootProbe(NDIS_HANDLE adapter, PDEVICE_OBJECT pdo,
+                          PDRIVER_OBJECT driver, volatile LONG *stopFlag,
+                          NcmProbeDump *dump, NcmRddmEvidence *rddm,
+                          NcmQmiWireEvidence *wire)
+{
+    NcmMhiWindow window;
+    NcmBhiDevice device;
+    NcmBhiIo io;
+    NcmBootDma *dma = NULL;
+    struct {
+        NcmMhiContexts contexts;
+        NcmWlfwMemory wlfwMemory;
+        NcmCeRxState ce2;
+    } *resources = NULL;
+    NcmMhiContexts *contexts = NULL;
+    NcmWlfwMemory *wlfwMemory = NULL;
+    NcmQmiScript *script = NULL;
+    PCI_COMMON_CONFIG pci;
+    PVOID image = NULL;
+    ULONG bytes = 0;
+    ULONG before = MAXULONG, after = MAXULONG;
+    ULONG i, bootFlags, controlCursor = 0;
+    NTSTATUS status, resetStatus;
+    BOOLEAN deviceOpen = FALSE, retainResources = FALSE;
+
+    RtlZeroMemory(dump, sizeof(*dump));
+    if (wire)
+        RtlZeroMemory(wire, sizeof(*wire));
+    rddm->status = (ULONG)STATUS_DEVICE_NOT_READY;
+    dump->mhi[NcmMhiProbeStatus] = (ULONG)STATUS_DEVICE_NOT_READY;
+    dump->command[NcmCommandStatus] = (ULONG)STATUS_DEVICE_NOT_READY;
+    dump->ipcr[NcmIpcrStatus] = (ULONG)STATUS_DEVICE_NOT_READY;
+    dump->ipcr[NcmIpcrTxStartStatus] = (ULONG)STATUS_DEVICE_NOT_READY;
+    dump->ipcr[NcmIpcrRxStartStatus] = (ULONG)STATUS_DEVICE_NOT_READY;
+    dump->ipcr[NcmIpcrMemAllocStatus] = (ULONG)STATUS_DEVICE_NOT_READY;
+    // The target capability response of this firmware carries no board
+    // information, so the driver uses the default calibration identifier,
+    // exactly like the Linux ath12k does (ATH12K_BOARD_ID_DEFAULT).
+    dump->ipcr[NcmIpcrTargetBoardId] = NcmQmiBoardIdDefault;
+    status = NcmMhiWindowOpen(adapter, &window);
+    if (!NT_SUCCESS(status)) {
+        dump->final[NcmProbeFinalStatus] = (ULONG)status;
+        return status;
+    }
+    resources = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*resources), 'oBpN');
+    if (!resources) {
+        status = STATUS_INSUFFICIENT_RESOURCES;
+        goto done;
+    }
+    RtlZeroMemory(resources, sizeof(*resources));
+    contexts = &resources->contexts;
+    wlfwMemory = &resources->wlfwMemory;
+    if (window.bhiOffset != 0x100 || window.bhieOffset != 0x224) {
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+        goto done;
+    }
+    NcmSnapshot(dump, &window);
+    dump->final[NcmProbeFinalBhiOffset] = window.bhiOffset;
+    dump->final[NcmProbeFinalBhieOffset] = window.bhieOffset;
+    dump->final[NcmProbeFinalInitMhiCtrl] =
+        NcmWindowRead(&window, NcmMhiCtrlRegister);
+    dump->final[NcmProbeFinalInitMhiStatus] =
+        NcmWindowRead(&window, NcmMhiStatusRegister);
+    dump->final[NcmProbeFinalInitExecEnv] =
+        NcmWindowRead(&window, window.bhiOffset + NcmBhiExecEnv);
+    dump->final[NcmProbeFinalInitBhiStatus] =
+        NcmWindowRead(&window, window.bhiOffset + NcmBhiStatus);
+
+    status = NcmReadPciConfig(adapter, &pci);
+    if (!NT_SUCCESS(status))
+        goto done;
+    status = NcmLoadBootImage(driver, &image, &bytes);
+    if (!NT_SUCCESS(status))
+        goto done;
+    status = NcmWlfwReserveMemory(wlfwMemory);
+    if (!NT_SUCCESS(status))
+        goto done;
+    status = NcmPrepareBootDma(pdo, image, bytes, &dma);
+    if (!NT_SUCCESS(status))
+        goto done;
+    status = NcmBhiDeviceOpen(adapter, stopFlag, &device);
+    if (!NT_SUCCESS(status))
+        goto done;
+    deviceOpen = TRUE;
+    NcmBhiDeviceFillIo(&device, &io);
+    io.timeoutMs = NcmSblTimeoutMs;
+
+    dump->final[NcmProbeFinalVectorLow] = (ULONG)NcmBootDmaVectorAddress(dma);
+    dump->final[NcmProbeFinalVectorHigh] =
+        (ULONG)(NcmBootDmaVectorAddress(dma) >> 32);
+    dump->final[NcmProbeFinalVectorBytes] = NcmBootDmaVectorBytes(dma);
+    {
+        ULONGLONG entryAddress = 0, entryLength = 0;
+        const void *imageWord = NcmBootDmaSegmentData(dma, 0);
+        if (NcmBootDmaVectorEntry(dma, 0, &entryAddress, &entryLength)) {
+            dump->attempts[0][NcmAttemptVectorEntry0Addr] = (ULONG)entryAddress;
+            dump->attempts[0][NcmAttemptVectorEntry0Length] = (ULONG)entryLength;
+            if (entryLength == NcmSegmentBytes)
+                io.imageBytes = NcmSegmentBytes;
+        }
+        if (imageWord)
+            dump->attempts[0][NcmAttemptImageWord] = *(const ULONG *)imageWord;
+    }
+
+    // Run one firmware boot and one READY -> M0 transition.
+    status = NcmBootFirmware(adapter, dma, &pci, &io, &window, stopFlag,
+                              pdo, contexts, dump->mhi,
+                              dump->attempts[0], rddm);
+    bootFlags = dump->attempts[0][NcmAttemptFlags];
+    dump->final[NcmProbeFinalScenarios] = 1;
+    dump->final[NcmProbeFinalSblOk] = !!(bootFlags & NcmAttemptFlagSbl);
+    dump->final[NcmProbeFinalBhieOk] = !!(bootFlags & NcmAttemptFlagBhie);
+    if (NT_SUCCESS(status) &&
+        ((dump->attempts[0][NcmAttemptMhiStatusEnd] &
+          (0xff00 | NcmMhiStatusSysErrMask)) != (NcmMhiStateM0 << NcmMhiStatusStateShift)))
+        status = STATUS_DEVICE_NOT_READY;
+    if (NT_SUCCESS(status)) {
+        // Give the AMSS tasks time to finish registering their MHI clients.
+        // This probe still requires valid cursors rather than publishing
+        // transfers if the device has not initialized its channels.
+        NcmDelayMs(750);
+        status = NcmMhiProbeCommand(&window, contexts, stopFlag, dump->command,
+                                    1u << 16, 0, &controlCursor);
+        dump->command[NcmCommandStatus] = (ULONG)status;
+    }
+    if (NT_SUCCESS(status)) {
+        // Qualcomm MHIAssertDeviceWake uses channel doorbell 127.
+        ULONG wakeDb = 0x300 + 127 * sizeof(ULONGLONG);
+        script = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*script), 'sBpN');
+        if (!script) {
+            status = STATUS_INSUFFICIENT_RESOURCES;
+        } else {
+            RtlZeroMemory(script, sizeof(*script));
+            script->fileId = NcmQmiBoardIdDefault;
+            NcmMhiRingDoorbell(&window, wakeDb, 1);
+            status = NcmMhiProbeIpcr(&window, contexts, stopFlag, dump->ipcr,
+                                     &controlCursor, wlfwMemory, wire, script,
+                                     driver, dump->qmiTrace);
+            if (NT_SUCCESS(status) && wire && (!stopFlag || !*stopFlag))
+                wire->ceSnapshotStatus = (ULONG)NcmSnapshotCeRegisters(adapter, wire);
+            if (NT_SUCCESS(status) && wire && wire->ceSnapshotStatus == STATUS_SUCCESS &&
+                (!stopFlag || !*stopFlag))
+                wire->dpSnapshotStatus = (ULONG)NcmSnapshotDpRegisters(adapter, wire);
+            if (NT_SUCCESS(status) && wire && wire->ceSnapshotStatus == STATUS_SUCCESS &&
+                wire->dpSnapshotStatus == STATUS_SUCCESS && (!stopFlag || !*stopFlag))
+                wire->tclProbeStatus = (ULONG)NcmProbeDpSourceEmpty(adapter, contexts, wire, 0);
+            if (NT_SUCCESS(status) && wire && wire->ceSnapshotStatus == STATUS_SUCCESS &&
+                wire->dpSnapshotStatus == STATUS_SUCCESS && wire->tclProbeStatus == STATUS_SUCCESS &&
+                (!stopFlag || !*stopFlag))
+                wire->wbmProbeStatus = (ULONG)NcmProbeDpSourceEmpty(adapter, contexts, wire, 1);
+            if (NT_SUCCESS(status) && wire && wire->ceSnapshotStatus == STATUS_SUCCESS &&
+                wire->dpSnapshotStatus == STATUS_SUCCESS && wire->tclProbeStatus == STATUS_SUCCESS &&
+                wire->wbmProbeStatus == STATUS_SUCCESS && (!stopFlag || !*stopFlag))
+                wire->reoCmdProbeStatus = (ULONG)NcmProbeDpSourceEmpty(adapter, contexts, wire, 2);
+            if (NT_SUCCESS(status) && wire && wire->ceSnapshotStatus == STATUS_SUCCESS &&
+                wire->dpSnapshotStatus == STATUS_SUCCESS && wire->tclProbeStatus == STATUS_SUCCESS &&
+                wire->wbmProbeStatus == STATUS_SUCCESS && wire->reoCmdProbeStatus == STATUS_SUCCESS &&
+                (!stopFlag || !*stopFlag)) {
+                wire->dpArenaStatus = (ULONG)NcmMhiDpAllocate(contexts, 0x7b0000);
+                if (wire->dpArenaStatus == STATUS_SUCCESS) {
+                    wire->dpArenaDeviceLow = (ULONG)contexts->dpDevice;
+                    wire->dpArenaDeviceHigh = (ULONG)(contexts->dpDevice >> 32);
+                    wire->dpArenaBytes = contexts->dpBytes;
+                    wire->wbmDstProbeStatus = (ULONG)NcmProbeDpDestinationEmpty(adapter, contexts, wire, 0);
+                    if (wire->wbmDstProbeStatus == STATUS_SUCCESS) {
+                        wire->idleProbeStatus = (ULONG)NcmProbeIdleLinks(adapter, contexts, wire);
+                        if (wire->idleProbeStatus == STATUS_SUCCESS)
+                            wire->reoStatusProbeStatus = (ULONG)NcmProbeDpDestinationEmpty(adapter, contexts, wire, 1);
+                        if (wire->idleProbeStatus == STATUS_SUCCESS &&
+                            wire->reoStatusProbeStatus == STATUS_SUCCESS) {
+                            ULONG ringIndex;
+                            wire->dpExtraStatus = (ULONG)NcmMhiDpExtraAllocate(contexts, 0x121000);
+                            if (wire->dpExtraStatus == STATUS_SUCCESS) {
+                                wire->dpExtraDeviceLow = (ULONG)contexts->dpExtraDevice;
+                                wire->dpExtraBytes = contexts->dpExtraBytes;
+                            }
+                            for (ringIndex = 0; ringIndex < RTL_NUMBER_OF(wire->commonRingStatus); ++ringIndex)
+                                wire->commonRingStatus[ringIndex] = (ULONG)STATUS_NOT_SUPPORTED;
+                            for (ringIndex = 0; ringIndex < RTL_NUMBER_OF(wire->commonRingStatus); ++ringIndex) {
+                                wire->commonRingStatus[ringIndex] =
+                                    (ULONG)NcmProbeCommonRing(adapter, contexts, wire, ringIndex);
+                                if (wire->commonRingStatus[ringIndex] != STATUS_SUCCESS)
+                                    break;
+                            }
+                            if (ringIndex == RTL_NUMBER_OF(wire->commonRingStatus) &&
+                                (!stopFlag || !*stopFlag)) {
+                                wire->cmemProbeStatus = (ULONG)NcmProbeCookiePages(adapter, contexts, wire);
+                                if (wire->cmemProbeStatus == STATUS_SUCCESS)
+                                    wire->cookieConfigStatus = (ULONG)NcmProbeCookieConfig(adapter, wire);
+                                if (wire->cmemProbeStatus == STATUS_SUCCESS &&
+                                    wire->cookieConfigStatus == STATUS_SUCCESS)
+                                    wire->rxPrepareStatus = (ULONG)NcmPrepareRxRing(contexts, wire);
+                            }
+                        }
+                    }
+                } else {
+                    wire->wbmDstProbeStatus = wire->dpArenaStatus;
+                }
+            }
+            if (NT_SUCCESS(status) && wire && wire->ceSnapshotStatus == STATUS_SUCCESS &&
+                (!stopFlag || !*stopFlag))
+                wire->ce0ProbeStatus = (ULONG)NcmProbeCeSourceEmpty(adapter, contexts, wire, 0);
+            if (NT_SUCCESS(status) && wire && wire->ceSnapshotStatus == STATUS_SUCCESS &&
+                wire->ce0ProbeStatus == STATUS_SUCCESS && (!stopFlag || !*stopFlag))
+                wire->ce3ProbeStatus = (ULONG)NcmProbeCeSourceEmpty(adapter, contexts, wire, 3);
+            if (NT_SUCCESS(status) && wire && wire->ce3ProbeStatus == STATUS_SUCCESS &&
+                wire->rxPreparedCount == 256 && (!stopFlag || !*stopFlag))
+                wire->httCeSetupStatus = (ULONG)NcmPrepareHttCe(adapter, contexts);
+            if (NT_SUCCESS(status) && wire && wire->ceSnapshotStatus == STATUS_SUCCESS &&
+                wire->ce0ProbeStatus == STATUS_SUCCESS && wire->ce3ProbeStatus == STATUS_SUCCESS &&
+                (!stopFlag || !*stopFlag))
+                wire->ce1ProbeStatus = (ULONG)NcmProbeCe2Receive(adapter, contexts, wire,
+                                                               stopFlag, &resources->ce2);
+            if (!stopFlag || !*stopFlag)
+                NcmMhiRingDoorbell(&window, wakeDb, 0);
+            dump->ipcr[NcmIpcrStatus] = (ULONG)status;
+        }
+    }
+
+    if (wire) {
+        wire->preResetMhiStatus = NcmWindowRead(&window, NcmMhiStatusRegister);
+        wire->preResetExecEnv = NcmWindowRead(&window, window.bhiOffset + NcmBhiExecEnv);
+        if (contexts->dpExtraArena && contexts->dpExtraBytes >= 0x110000 &&
+            wire->rxPreparedCount == 256) {
+            ULONGLONG bufferOffset = (ULONGLONG)wire->rxBuffersDeviceLow -
+                                     contexts->dpExtraDevice;
+            KeMemoryBarrier();
+            wire->rxConsumerFinal = *(volatile ULONG *)(contexts->dpExtraArena + 0x62004);
+            if (bufferOffset <= contexts->dpExtraBytes &&
+                256 * 2048 <= contexts->dpExtraBytes - bufferOffset) {
+                for (i = 0; i < 256; ++i)
+                    if (*(volatile ULONG *)(contexts->dpExtraArena + (SIZE_T)bufferOffset + i * 2048))
+                        wire->rxBuffersTouched++;
+            }
+        }
+    }
+    if (rddm->token &&
+        (NcmWindowRead(&window, NcmMhiStatusRegister) & NcmMhiStatusSysErrMask))
+        NcmReadRddm(&window, contexts, stopFlag, rddm);
+
+    // Stop the endpoint once more so the common buffers can be released.
+    resetStatus = NcmPulseSocReset(adapter, &before, &after);
+    if (NT_SUCCESS(resetStatus) && !NcmWaitExecEnv(&window, 0, NcmProbeWaitMs))
+        resetStatus = STATUS_IO_TIMEOUT;
+    dump->final[NcmProbeFinalMhiCtrl] = NcmWindowRead(&window, NcmMhiCtrlRegister);
+    dump->final[NcmProbeFinalMhiStatus] = NcmWindowRead(&window, NcmMhiStatusRegister);
+    dump->final[NcmProbeFinalExecEnv] =
+        NcmWindowRead(&window, window.bhiOffset + NcmBhiExecEnv);
+    dump->final[NcmProbeFinalMhiResetWait] =
+        dump->attempts[0][NcmAttemptReadyWait];
+    dump->final[NcmProbeFinalBhieVectorLow] =
+        NcmWindowRead(&window, window.bhiOffset + NcmBhieVectorAddressLow);
+    dump->final[NcmProbeFinalBhieVectorSize] =
+        NcmWindowRead(&window, window.bhiOffset + NcmBhieVectorBytes);
+    dump->final[NcmProbeFinalBhieStatus] =
+        NcmWindowRead(&window, window.bhiOffset + NcmBhieVectorStatus);
+    for (i = 0; i < NcmProbeMhiCoreWords; ++i)
+        dump->mhiCore[i] = NcmWindowRead(&window, NcmMhiCoreOffsets[i]);
+    if (NT_SUCCESS(resetStatus) &&
+        (dump->final[NcmProbeFinalExecEnv] != 0 ||
+         dump->final[NcmProbeFinalMhiStatus] == MAXULONG ||
+         dump->final[NcmProbeFinalMhiCtrl] == MAXULONG ||
+         ((dump->final[NcmProbeFinalMhiStatus] >> NcmMhiStatusStateShift) & 0xffu) ==
+             NcmMhiStateM0))
+        resetStatus = STATUS_DEVICE_NOT_READY;
+    dump->final[NcmProbeFinalResetStatus] = (ULONG)resetStatus;
+    if (NT_SUCCESS(resetStatus)) {
+        // The endpoint is stopped, the firmware can no longer write into the
+        // WLFW memory it asked for.
+        NcmWlfwFreeMemory(wlfwMemory);
+        dump->ipcr[NcmIpcrMemFreeStatus] = 1;
+        if (script && script->m3Block) {
+            MmFreeContiguousMemorySpecifyCache(script->m3Block,
+                                               script->m3Allocated, MmNonCached);
+            script->m3Block = NULL;
+        }
+        NcmMhiContextsFree(contexts);
+        dump->final[NcmProbeFinalBuffersReleased] = 1;
+    } else {
+        // The device may still own these mappings. Retain them until reboot.
+        // The M3 buffer is left allocated on purpose: the firmware may still
+        // read it while the endpoint did not confirm the reset.
+        dma = NULL;
+        retainResources = TRUE;
+        dump->final[NcmProbeFinalBuffersReleased] = 2;
+        dump->ipcr[NcmIpcrMemFreeStatus] = 2;
+        if (NT_SUCCESS(status))
+            status = resetStatus;
+    }
+
+done:
+    dump->final[NcmProbeFinalStatus] = (ULONG)status;
+    if (script) {
+        for (i = 0; i < NcmWlfwFileCount; ++i)
+            NcmReleaseWlfwFile(&script->file[i]);
+        ExFreePoolWithTag(script, 'sBpN');
+    }
+    if (deviceOpen)
+        NcmBhiDeviceClose(&device);
+    if (image)
+        NcmReleaseBootImage(image);
+    if (dma)
+        NcmFreeBootDma(dma);
+    if (resources && !retainResources) {
+        NcmWlfwFreeMemory(wlfwMemory);
+        ExFreePoolWithTag(resources, 'oBpN');
+    }
+    NcmMhiWindowClose(&window);
+    return status;
+}

@@ -28,14 +28,18 @@ static NTSTATUS Write(const NcmBhiIo *io, ULONG offset, ULONG value)
 NTSTATUS NcmBhiTransferSbl(const PCI_COMMON_CONFIG *pci, const NcmBootDma *dma,
                            const NcmBhiIo *io, NcmBhiOwnership *ownership)
 {
-    ULONG value, sequence;
+    ULONG value, sequence, imageBytes;
     ULONGLONG address, start;
+    ULONGLONG timeout;
     NTSTATUS status;
     if (!pci || !dma || !ownership || !io || !io->read || !io->write ||
         !io->timeMs || !io->waitMs || !io->stopping)
         return STATUS_INVALID_PARAMETER;
     if (*ownership != NcmBhiHostOwned)
         return STATUS_INVALID_DEVICE_STATE;
+    imageBytes = io->imageBytes ? io->imageBytes : NcmSblBytes;
+    if (imageBytes != NcmSblBytes && imageBytes != NcmSegmentBytes)
+        return STATUS_INVALID_PARAMETER;
     if ((pci->HeaderType & 0x7f) != 0 || pci->VendorID != 0x17cb ||
         pci->DeviceID != 0x1107 || pci->RevisionID != 1 ||
         pci->u.type0.SubVendorID != 0x105b || pci->u.type0.SubSystemID != 0xe0f7)
@@ -54,12 +58,13 @@ NTSTATUS NcmBhiTransferSbl(const PCI_COMMON_CONFIG *pci, const NcmBootDma *dma,
     if (status == STATUS_SUCCESS)
         status = Write(io, BhiImageLow, (ULONG)address);
     if (status == STATUS_SUCCESS)
-        status = Write(io, BhiImageBytes, NcmSblBytes);
+        status = Write(io, BhiImageBytes, imageBytes);
     if (status == STATUS_SUCCESS)
         status = Read(io, BhiDoorbell, &value);
     if (status != STATUS_SUCCESS)
         return status;
-    sequence = (ULONG)io->timeMs(io->context) & BhiSequenceMask;
+    sequence = (ULONG)(io->sequence ? io->sequence(io->context)
+                                    : io->timeMs(io->context)) & BhiSequenceMask;
     // Use a fresh, nonzero token even with a coarse simulated clock.
     if (!sequence || sequence == (value & BhiSequenceMask))
         sequence = ((value & BhiSequenceMask) % BhiSequenceMask) + 1;
@@ -71,6 +76,7 @@ NTSTATUS NcmBhiTransferSbl(const PCI_COMMON_CONFIG *pci, const NcmBootDma *dma,
         return status;
 
     // RVAs 20FCC1..20FD27: only 0 is pending; only 2 is success.
+    timeout = io->timeoutMs ? io->timeoutMs : BhiTimeoutMs;
     start = io->timeMs(io->context);
     for (;;) {
         status = Read(io, BhiStatus, &value);
@@ -87,7 +93,7 @@ NTSTATUS NcmBhiTransferSbl(const PCI_COMMON_CONFIG *pci, const NcmBootDma *dma,
         default:
             return STATUS_IO_DEVICE_ERROR;
         }
-        if (io->timeMs(io->context) - start >= BhiTimeoutMs)
+        if (io->timeMs(io->context) - start >= timeout)
             return STATUS_IO_TIMEOUT;
         io->waitMs(io->context, 1);
     }

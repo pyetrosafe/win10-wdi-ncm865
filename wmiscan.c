@@ -1,0 +1,104 @@
+#include "wmiscan.h"
+
+static uint32_t NcmScanLe32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+int NcmWmiRegAllows(const uint8_t *frame, uint32_t bytes, uint32_t freq,
+                    uint32_t *power)
+{
+    uint32_t payload, trailer, pos, end;
+    if (!frame || !power || bytes < 76 || freq < 10 ||
+        (NcmScanLe32(frame + 8) & 0xffffff) != 0x3a001 ||
+        NcmScanLe32(frame + 12) != 0x02610038 ||
+        NcmScanLe32(frame + 16) != 0 || NcmScanLe32(frame + 20) != 0)
+        return -1;
+    payload = NcmScanLe32(frame) >> 16;
+    if (payload < 4 || payload > bytes - 8)
+        return -1;
+    trailer = (frame[1] & 2) ? frame[4] : 0;
+    if (trailer > payload - 4)
+        return -1;
+    pos = 12;
+    end = 8 + payload - trailer;
+    while (pos < end) {
+        uint32_t h, len, arrayEnd;
+        if (end - pos < 4) return -1;
+        h = NcmScanLe32(frame + pos);
+        len = h & 0xffff;
+        pos += 4;
+        if (len > end - pos) return -1;
+        arrayEnd = pos + len;
+        if ((h >> 16) == 0x12) {
+            while (pos < arrayEnd) {
+                uint32_t nested, n, range, bw, flags;
+                if (arrayEnd - pos < 4) return -1;
+                nested = NcmScanLe32(frame + pos);
+                n = nested & 0xffff;
+                pos += 4;
+                if (n > arrayEnd - pos) return -1;
+                if ((nested >> 16) == 0x260 && n == 12) {
+                    range = NcmScanLe32(frame + pos);
+                    bw = NcmScanLe32(frame + pos + 4);
+                    flags = NcmScanLe32(frame + pos + 8);
+                    if (!(flags & 1) && (bw & 0xffff) >= 20 &&
+                        freq - 10 >= (range & 0xffff) && freq + 10 <= (range >> 16)) {
+                        *power = (bw >> 16) & 0xff;
+                        return 0;
+                    }
+                }
+                pos += n;
+            }
+        }
+        pos = arrayEnd;
+    }
+    return -1;
+}
+
+int NcmWmiBuildScanList(uint32_t *out, uint32_t words, uint32_t pdev,
+                        const uint32_t power[NcmScanChannels])
+{
+    uint32_t i, *chan;
+    if (!out || words < NcmScanListWords || !power || !pdev || pdev > 0xffff)
+        return -1;
+    for (i = 0; i < NcmScanChannels; ++i)
+        if (power[i] > 255) return -1;
+    for (i = 0; i < NcmScanListWords; ++i) out[i] = 0;
+    out[0] = 0x004f000c;
+    out[1] = NcmScanChannels;
+    out[3] = pdev;
+    // Linux v6.12 uses ath12k_wmi_tlv_cmd_hdr for this array.
+    out[4] = 0x00120000 | (NcmScanChannels * 28 - 4);
+    for (i = 0; i < NcmScanChannels; ++i) {
+        chan = out + 5 + i * 7;
+        chan[0] = 0x00500018;
+        chan[1] = chan[2] = 2412 + i * 5;
+        chan[4] = 0x81; /* passive, 11g */
+        chan[5] = (power[i] << 8) | (power[i] << 16);
+    }
+    return 0;
+}
+
+int NcmWmiBuildPassiveScan(uint32_t *out, uint32_t words)
+{
+    uint32_t i;
+    if (!out || words < NcmScanStartWords)
+        return -1;
+    for (i = 0; i < NcmScanStartWords; ++i) out[i] = 0;
+    out[0] = 0x004d009c;
+    out[1] = 0xa000; out[2] = 1; out[4] = 1; out[5] = 0x5b;
+    out[6] = 50; out[7] = 150; out[8] = 50; out[9] = 500;
+    out[13] = 20000; out[14] = 5;
+    out[15] = 1; /* passive: no probe requests */
+    out[17] = NcmScanChannels; out[18] = 1;
+    out[37] = 40; out[38] = 30;
+    out[40] = 0x00100000 | (NcmScanChannels * 4);
+    for (i = 0; i < NcmScanChannels; ++i)
+        out[41 + i] = 2412 + i * 5;
+    out[52] = 0x00130000; /* no SSIDs */
+    out[53] = 0x00130008; out[54] = 0xffffffff; out[55] = 0x0000ffff;
+    out[56] = 0x00110000; /* no extra IEs */
+    return 0;
+}

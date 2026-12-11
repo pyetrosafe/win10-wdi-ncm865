@@ -1,0 +1,72 @@
+#include "wmipeer.h"
+
+static uint32_t Le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static int ValidMac(const uint8_t *mac)
+{
+    uint32_t i, any = 0;
+    if (!mac || (mac[0] & 1)) return 0;
+    for (i = 0; i < 6; ++i) any |= mac[i];
+    return any != 0;
+}
+static int FramePayload(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
+                        uint32_t need)
+{
+    uint32_t payload, trailer;
+    if (!frame || !endpoint || bytes < 8 || frame[0] != endpoint)
+        return 0;
+    payload = Le32(frame) >> 16;
+    if (payload > bytes - 8) return 0;
+    trailer = (frame[1] & 2) ? frame[4] : 0;
+    return trailer <= payload && payload - trailer >= need;
+}
+static uint32_t MacLow(const uint8_t *m)
+{
+    return (uint32_t)m[0] | ((uint32_t)m[1] << 8) |
+           ((uint32_t)m[2] << 16) | ((uint32_t)m[3] << 24);
+}
+static uint32_t MacHigh(const uint8_t *m)
+{
+    return (uint32_t)m[4] | ((uint32_t)m[5] << 8);
+}
+int NcmWmiBuildPeerCreate(uint32_t *out, uint32_t words, const uint8_t mac[6])
+{
+    if (!out || words < NcmPeerCreateWords || !ValidMac(mac)) return -1;
+    out[0] = 0x00610010; out[1] = 0; out[2] = MacLow(mac);
+    out[3] = MacHigh(mac); out[4] = 0;
+    return 0;
+}
+int NcmWmiBuildPeerDelete(uint32_t *out, uint32_t words, const uint8_t mac[6])
+{
+    if (!out || words < NcmPeerDeleteWords || !ValidMac(mac)) return -1;
+    out[0] = 0x0062000c; out[1] = 0; out[2] = MacLow(mac); out[3] = MacHigh(mac);
+    return 0;
+}
+int NcmHttMatchPeerMap(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
+                       const uint8_t mac[6], uint32_t *peerId)
+{
+    uint32_t info, type;
+    if (!peerId || !ValidMac(mac) || !FramePayload(frame, bytes, endpoint, 12))
+        return -1;
+    info = Le32(frame + 8); type = info & 0xff;
+    if ((type != 3 && type != 0x1e && type != 0x2b) ||
+        ((info >> 8) & 0xff) != 0 || Le32(frame + 12) != MacLow(mac) ||
+        (Le32(frame + 16) & 0xffff) != MacHigh(mac))
+        return -1;
+    *peerId = info >> 16;
+    return 0;
+}
+int NcmWmiMatchPeerDelete(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
+                          const uint8_t mac[6])
+{
+    if (!ValidMac(mac) || !FramePayload(frame, bytes, endpoint, 20) ||
+        (Le32(frame + 8) & 0xffffff) != 0x6007 ||
+        Le32(frame + 12) != 0x01c3000c || Le32(frame + 16) != 0 ||
+        Le32(frame + 20) != MacLow(mac) ||
+        (Le32(frame + 24) & 0xffff) != MacHigh(mac))
+        return -1;
+    return 0;
+}

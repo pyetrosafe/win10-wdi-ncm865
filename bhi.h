@@ -12,6 +12,15 @@ typedef struct {
     ULONGLONG (*timeMs)(void *context); // Monotonic elapsed time.
     void (*waitMs)(void *context, ULONG ms); // Interruptible by stop/remove.
     BOOLEAN (*stopping)(void *context);
+    // Optional: 30-bit doorbell token source. Qualcomm uses the low 30 bits
+    // of the interrupt time. When NULL, the elapsed millisecond clock is used.
+    ULONGLONG (*sequence)(void *context);
+    // Optional: transfer timeout in milliseconds. Zero selects the 15.5 s
+    // bound observed in qcwlan64.sys MHIDownloadSBL.
+    ULONG timeoutMs;
+    // Optional SBL size for controllers that use the entire first segment.
+    // A nondefault size must fit the first DMA segment prepared by the caller.
+    ULONG imageBytes;
 } NcmBhiIo;
 
 typedef enum {

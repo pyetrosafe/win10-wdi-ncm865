@@ -1,6 +1,7 @@
 #pragma once
 #pragma warning(push)
 #pragma warning(disable:4324) // WDK network structures have explicit alignment.
+#pragma warning(disable:4201) // WDK network structures use anonymous unions.
 #include <ndis.h>
 #pragma warning(pop)
 
@@ -21,3 +22,7 @@ NcmLocateBar0(NDIS_HANDLE adapter, PPHYSICAL_ADDRESS start, PULONGLONG length);
 
 _IRQL_requires_(PASSIVE_LEVEL)
 NTSTATUS NcmQueryResetTypes(NDIS_HANDLE adapter, PULONG supported);
+
+// Reads the full common PCI configuration header (identity, revision, BAR0).
+_IRQL_requires_(PASSIVE_LEVEL)
+NDIS_STATUS NcmReadPciConfig(NDIS_HANDLE adapter, PCI_COMMON_CONFIG *config);

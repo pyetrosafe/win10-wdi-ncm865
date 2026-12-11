@@ -1,0 +1,25 @@
+#ifndef NCM_WMI_BEACON_H
+#define NCM_WMI_BEACON_H
+#include <stdint.h>
+#include "rsn.h"
+
+typedef struct {
+    uint8_t bssid[6];
+    uint8_t ssid[32];
+    uint8_t ssidBytes;
+    uint8_t hasRsn;
+    uint16_t beaconInterval;
+    uint16_t capabilities;
+    uint32_t channel;
+    uint32_t frequency;
+    int32_t rssi;
+    uint8_t rsnValid;
+    NcmRsnInfo rsn;
+} NcmBeacon;
+
+/* Decode a complete HTC/WMI management RX event, without retaining pointers. */
+int NcmWmiParseBeacon(const uint8_t *frame, uint32_t bytes, NcmBeacon *out);
+/* Also returns the validated frame offset and its unpadded byte count. */
+int NcmWmiParseBeaconEx(const uint8_t *frame, uint32_t bytes, NcmBeacon *out,
+                        uint32_t *packetOffset, uint32_t *packetBytes);
+#endif
