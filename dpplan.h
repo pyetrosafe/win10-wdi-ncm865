@@ -1,0 +1,65 @@
+#ifndef NCM_DP_PLAN_H
+#define NCM_DP_PLAN_H
+
+#include <stdint.h>
+
+/* Address inventory only. No DMA allocation or register writes are done. */
+typedef enum {
+    NcmDpWbmIdle,
+    NcmDpSwRelease,
+    NcmDpTclData,
+    NcmDpTxCompletion,
+    NcmDpReoReinject,
+    NcmDpRxRelease,
+    NcmDpReoException,
+    NcmDpReoCommand,
+    NcmDpReoStatus,
+    NcmDpReoDestination
+} NcmDpRingType;
+
+typedef struct {
+    uint32_t r0;
+    uint32_t r2;
+    uint32_t ringId;
+    uint32_t isDestination;
+    uint32_t completionRing;
+} NcmDpRingLocation;
+
+int NcmDpLocateRing(NcmDpRingLocation *out, NcmDpRingType type, uint32_t index);
+
+typedef struct {
+    NcmDpRingLocation location;
+    uint32_t entries;
+    uint32_t entryBytes;
+    uint32_t ringBytes;
+} NcmDpRingSpec;
+
+/* Common SRNG geometry from Linux v6.12 for WCN7850, not hardware setup. */
+int NcmDpCommonRingSpec(NcmDpRingSpec *out, NcmDpRingType type, uint32_t index);
+
+/* Pure arena arithmetic: does not allocate, map, or publish device memory. */
+typedef struct {
+    uint64_t deviceBase;
+    uint32_t bytes;
+    uint32_t used;
+} NcmDpArenaPlan;
+
+int NcmDpReserve(NcmDpArenaPlan *arena, uint32_t bytes, uint32_t alignment,
+                 uint32_t *offset, uint64_t *deviceAddress);
+
+typedef struct {
+    uint32_t addressLow;
+    uint32_t addressInfo;
+} NcmDpLinkAddress;
+
+/* Encode one WBM idle link address; this does not publish the entry. */
+int NcmDpEncodeLinkAddress(NcmDpLinkAddress *out, uint64_t address,
+                           uint32_t cookie, uint32_t returnManager);
+
+/* Construct a single-bank idle ring with one slot left empty. */
+int NcmDpBuildIdleEntries(NcmDpLinkAddress *entries, uint32_t ringEntries,
+                          uint64_t bankAddress, uint32_t bankBytes,
+                          uint32_t bankId, uint32_t returnManager,
+                          uint32_t *entriesWritten);
+
+#endif

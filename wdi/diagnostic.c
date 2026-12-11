@@ -1,12 +1,15 @@
 #include "../mhi.h"
 #include "../bootimage.h"
 #include "../bootdma.h"
+#include "../bhiio.h"
+#include "../mhiboot.h"
 #include <dot11wdi.h>
 
 typedef struct {
     NDIS_HANDLE handle;
     NDIS_WDI_OPEN_ADAPTER_COMPLETE_HANDLER openComplete;
     EX_RUNDOWN_REF hardwareAccess;
+    volatile LONG removed;
 } NcmAdapter;
 
 static NDIS_HANDLE driverHandle;
@@ -51,6 +54,205 @@ static VOID NcmRunRequestedReset(HANDLE key, NDIS_HANDLE adapter)
     ZwSetValueKey(key, &resultName, 0, REG_BINARY, result, sizeof(result));
 }
 
+// One-shot SBL (first 256 KiB of wlanfw20.mbn) publication to the real NCM865.
+// The buffers are released only after the endpoint acknowledged the transfer
+// (BHI status == 2) or after a SoC global reset that stopped the endpoint.
+static VOID NcmRunRequestedSblTransfer(HANDLE key, NcmAdapter *adapter,
+                                       PDEVICE_OBJECT pdo)
+{
+    UNICODE_STRING request = RTL_CONSTANT_STRING(L"Ncm865SblTransferOnce");
+    UNICODE_STRING resultName = RTL_CONSTANT_STRING(L"Ncm865SblTransferResult");
+    struct {
+        KEY_VALUE_PARTIAL_INFORMATION value;
+        ULONG padding;
+    } input;
+    ULONG size;
+    PVOID image = NULL;
+    ULONG bytes = 0;
+    NcmBootDma *dma = NULL;
+    NcmBhiDevice device;
+    NcmBhiIo io;
+    NcmBhiOwnership ownership = NcmBhiHostOwned;
+    PCI_COMMON_CONFIG pci;
+    NTSTATUS status, resetStatus = (NTSTATUS)0xC0000000L; // STATUS_NOT_SET-like marker.
+    ULONG before = MAXULONG, after = MAXULONG, peek = MAXULONG;
+    ULONG doorbell = MAXULONG, environment = MAXULONG;
+    ULONG result[16] = {0};
+
+    if (!NT_SUCCESS(ZwQueryValueKey(key, &request, KeyValuePartialInformation,
+                                    &input, sizeof(input), &size)) ||
+        input.value.Type != REG_DWORD || input.value.DataLength != sizeof(ULONG) ||
+        *(UNALIGNED ULONG *)input.value.Data != 1)
+        return;
+    if (!NT_SUCCESS(ZwDeleteValueKey(key, &request)) || !NT_SUCCESS(ZwFlushKey(key)))
+        return;
+
+    status = NcmReadPciConfig(adapter->handle, &pci);
+    result[0] = (ULONG)status;
+    if (!NT_SUCCESS(status))
+        goto done;
+    status = NcmLoadBootImage(owner, &image, &bytes);
+    result[1] = (ULONG)status;
+    result[2] = bytes;
+    if (!NT_SUCCESS(status))
+        goto done;
+    status = NcmPrepareBootDma(pdo, image, bytes, &dma);
+    result[3] = (ULONG)status;
+    if (!NT_SUCCESS(status))
+        goto done;
+    status = NcmBhiDeviceOpen(adapter->handle, &adapter->removed, &device);
+    result[4] = (ULONG)status;
+    if (!NT_SUCCESS(status))
+        goto done;
+
+    NcmBhiDeviceFillIo(&device, &io);
+    status = NcmBhiTransferSbl(&pci, dma, &io, &ownership);
+    result[5] = (ULONG)status;
+    result[6] = (ULONG)ownership;
+    (void)NcmBhiDevicePeek(&device, 0x2c, &peek);
+    (void)NcmBhiDevicePeek(&device, 0x18, &doorbell);
+    (void)NcmBhiDevicePeek(&device, 0x28, &environment);
+    result[7] = peek;
+    result[12] = doorbell;
+    result[13] = environment;
+    NcmBhiDeviceClose(&device);
+
+    if (ownership == NcmBhiPublished) {
+        // The endpoint may still own the buffer; stop it before releasing.
+        resetStatus = NcmPulseSocReset(adapter->handle, &before, &after);
+        result[8] = (ULONG)resetStatus;
+        result[9] = before;
+        result[10] = after;
+    }
+    {
+        NcmTransferState afterState;
+        if (NcmReadTransferState(adapter->handle, &afterState) == NDIS_STATUS_SUCCESS) {
+            result[14] = afterState.mhiStatus;
+            result[15] = afterState.executionEnvironment;
+        }
+    }
+done:
+    if (image)
+        NcmReleaseBootImage(image);
+    if (dma && (ownership != NcmBhiPublished || NT_SUCCESS(resetStatus))) {
+        NcmFreeBootDma(dma);
+        result[11] = 1; // Buffers released.
+    } else if (dma) {
+        result[11] = 2; // Retained: endpoint ownership is unproven.
+    }
+    ZwSetValueKey(key, &resultName, 0, REG_BINARY, result, sizeof(result));
+}
+
+typedef struct {
+    ULONG registrationStatus;
+    ULONG interruptType;
+    ULONG messageCount;
+    volatile LONG interrupts;
+} NcmProbeInterrupts;
+
+static MINIPORT_MESSAGE_INTERRUPT NcmProbeMessageIsr;
+
+static BOOLEAN NcmProbeMessageIsr(NDIS_HANDLE context, ULONG message,
+                                   PBOOLEAN queueDpc, PULONG targetProcessors)
+{
+    NcmProbeInterrupts *probe = context;
+    UNREFERENCED_PARAMETER(message);
+    *queueDpc = FALSE;
+    *targetProcessors = 0;
+    InterlockedIncrement(&probe->interrupts);
+    return TRUE;
+}
+
+// One-shot boot probe: SBL, BHIe firmware and READY -> M0. The result
+// keeps every register snapshot so a failure can be diagnosed without a
+// debugger attached to the endpoint.
+static VOID NcmWriteBootProbe(HANDLE key, NcmAdapter *adapter,
+                              PDEVICE_OBJECT pdo, ULONG profile)
+{
+    UNICODE_STRING resultName = RTL_CONSTANT_STRING(L"Ncm865BootProbeResult");
+    UNICODE_STRING msiName = RTL_CONSTANT_STRING(L"Ncm865ProbeMsiResult");
+    UNICODE_STRING rddmName = RTL_CONSTANT_STRING(L"Ncm865RddmResult");
+    UNICODE_STRING wireName = RTL_CONSTANT_STRING(L"Ncm865QmiWireResult");
+    NDIS_MINIPORT_INTERRUPT_CHARACTERISTICS irq = {0};
+    NDIS_HANDLE interrupt = NULL;
+    NcmProbeInterrupts *interrupts;
+    NcmProbeDump *dump;
+    NcmRddmEvidence *rddm;
+    NcmQmiWireEvidence *wire;
+
+    dump = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*dump), 'dBpN');
+    if (!dump)
+        return;
+    rddm = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*rddm), 'rBpN');
+    if (!rddm) {
+        ExFreePoolWithTag(dump, 'dBpN');
+        return;
+    }
+    wire = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*wire), 'wBpN');
+    if (!wire) {
+        ExFreePoolWithTag(rddm, 'rBpN');
+        ExFreePoolWithTag(dump, 'dBpN');
+        return;
+    }
+    interrupts = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*interrupts), 'iBpN');
+    if (!interrupts) {
+        ExFreePoolWithTag(wire, 'wBpN');
+        ExFreePoolWithTag(rddm, 'rBpN');
+        ExFreePoolWithTag(dump, 'dBpN');
+        return;
+    }
+    irq.Header.Type = NDIS_OBJECT_TYPE_MINIPORT_INTERRUPT;
+    irq.Header.Revision = NDIS_MINIPORT_INTERRUPT_REVISION_1;
+    irq.Header.Size = NDIS_SIZEOF_MINIPORT_INTERRUPT_CHARACTERISTICS_REVISION_1;
+    irq.MsiSupported = TRUE;
+    irq.MessageInterruptHandler = NcmProbeMessageIsr;
+    interrupts->registrationStatus = NdisMRegisterInterruptEx(
+        adapter->handle, interrupts, &irq, &interrupt);
+    if (interrupts->registrationStatus == NDIS_STATUS_SUCCESS) {
+        interrupts->interruptType = irq.InterruptType;
+        if (irq.MessageInfoTable)
+            interrupts->messageCount = irq.MessageInfoTable->MessageCount;
+    }
+    if (interrupts->interruptType == NDIS_CONNECT_MESSAGE_BASED && interrupts->messageCount) {
+        (void)NcmRunBootProbe(adapter->handle, pdo, owner, &adapter->removed, dump,
+                              rddm, wire);
+    } else {
+        dump->final[NcmProbeFinalStatus] = (ULONG)STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+    if (interrupt)
+        NdisMDeregisterInterruptEx(interrupt);
+    ZwSetValueKey(key, &msiName, 0, REG_BINARY, interrupts, sizeof(*interrupts));
+    ExFreePoolWithTag(interrupts, 'iBpN');
+    ZwSetValueKey(key, &rddmName, 0, REG_BINARY, rddm, sizeof(*rddm));
+    ExFreePoolWithTag(rddm, 'rBpN');
+    ZwSetValueKey(key, &wireName, 0, REG_BINARY, wire, sizeof(*wire));
+    ExFreePoolWithTag(wire, 'wBpN');
+    dump->final[NcmProbeFinalProfile] = profile;
+    ZwSetValueKey(key, &resultName, 0, REG_BINARY, dump, sizeof(*dump));
+    ExFreePoolWithTag(dump, 'dBpN');
+}
+
+static VOID NcmRunRequestedBootProbe(HANDLE key, NcmAdapter *adapter,
+                                     PDEVICE_OBJECT pdo)
+{
+    UNICODE_STRING request = RTL_CONSTANT_STRING(L"Ncm865BootProbeOnce");
+    struct {
+        KEY_VALUE_PARTIAL_INFORMATION value;
+        ULONG padding;
+    } input;
+    ULONG size;
+
+    if (!NT_SUCCESS(ZwQueryValueKey(key, &request, KeyValuePartialInformation,
+                                    &input, sizeof(input), &size)) ||
+        input.value.Type != REG_DWORD || input.value.DataLength != sizeof(ULONG) ||
+        *(UNALIGNED ULONG *)input.value.Data != 1)
+        return;
+    if (!NT_SUCCESS(ZwDeleteValueKey(key, &request)) || !NT_SUCCESS(ZwFlushKey(key)))
+        return;
+
+    NcmWriteBootProbe(key, adapter, pdo, 0xFFFFFFFF);
+}
+
 NDIS_STATUS
 NcmAllocate(NDIS_HANDLE handle, NDIS_HANDLE driver,
             PNDIS_MINIPORT_INIT_PARAMETERS init, PNDIS_WDI_INIT_PARAMETERS wdi,
@@ -63,6 +265,7 @@ NcmAllocate(NDIS_HANDLE handle, NDIS_HANDLE driver,
                                                 'DmcN', NormalPoolPriority);
     if (!adapter)
         return NDIS_STATUS_RESOURCES;
+    RtlZeroMemory(adapter, sizeof(*adapter));
     adapter->handle = handle;
     adapter->openComplete = wdi->OpenAdapterCompleteHandler;
     ExInitializeRundownProtection(&adapter->hardwareAccess);
@@ -75,8 +278,10 @@ VOID
 NcmPnp(NDIS_HANDLE context, PNET_DEVICE_PNP_EVENT event)
 {
     NcmAdapter *adapter = context;
-    if (event->DevicePnPEvent == NdisDevicePnPEventSurpriseRemoved)
+    if (event->DevicePnPEvent == NdisDevicePnPEventSurpriseRemoved) {
+        InterlockedExchange(&adapter->removed, 1);
         ExWaitForRundownProtectionRelease(&adapter->hardwareAccess);
+    }
 }
 
 VOID
@@ -149,6 +354,8 @@ NcmProbe(PVOID context, NDIS_HANDLE workItem)
                 ZwSetValueKey(key, &fwName, 0, REG_BINARY, preparation, sizeof(preparation));
                 if (NT_SUCCESS(status))
                     NcmRunRequestedReset(key, adapter->handle);
+                NcmRunRequestedSblTransfer(key, adapter, pdo);
+                NcmRunRequestedBootProbe(key, adapter, pdo);
             }
             ZwClose(key);
         }

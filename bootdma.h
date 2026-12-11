@@ -17,4 +17,12 @@ VOID NcmFreeBootDma(NcmBootDma *dma);
 // BHI uses the first NcmSblBytes of the image; BHIe uses the vector byte size.
 ULONGLONG NcmBootDmaSblAddress(const NcmBootDma *dma);
 ULONGLONG NcmBootDmaVectorAddress(const NcmBootDma *dma);
+ULONGLONG NcmBootDmaLastSegmentAddress(const NcmBootDma *dma);
 ULONG NcmBootDmaVectorBytes(const NcmBootDma *dma);
+
+// Read-only views of the staged content, used by the probe evidence dump.
+// They prove what the endpoint will actually read. FALSE when the index is
+// out of range.
+BOOLEAN NcmBootDmaVectorEntry(const NcmBootDma *dma, ULONG index,
+                              ULONGLONG *deviceAddress, ULONGLONG *length);
+const void *NcmBootDmaSegmentData(const NcmBootDma *dma, ULONG index);

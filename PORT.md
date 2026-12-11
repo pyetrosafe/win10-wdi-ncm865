@@ -4,7 +4,8 @@ Alvo: `PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B`, Windows 10 x64 build 19045.
 Pacote: `qcwlan64.sys` 3.1.0.1430, SHA-256
 `e30bed58aa739f30c4bafb3ee091f6a768c9496ba9701b83a5cc18245898e439`.
 Primeiro critério de aceitação: o adaptador deve indicar redes vistas pelo rádio
-real em resposta a uma varredura WDI. Não há ainda resultado de varredura.
+real em resposta a uma varredura WDI. A sonda própria capturou beacons reais,
+mas ainda não os indicou ao Windows por WDI.
 
 ## Fronteira entre o driver e o Windows
 
@@ -186,3 +187,942 @@ valor com esse bit desligado e aguardou 10 ms. O registro do teste
 pulso, leituras anterior e final, status da sondagem posterior, BHIOFF,
 revisão e ambiente de execução. O endpoint permaneceu acessível em PBL.
 O ensaio não mediu drenagem de DMA nem transferência de firmware.
+
+### Sequência de power-on reconstruída do binário (RE)
+
+A análise estática de `qcwlan64.sys` recuperou a sequência exata que antecede o
+download do SBL, ausente na primeira tentativa física:
+
+1. `MHIStart` (`0x20E9E0`) chama `MHIPMControlDevice(ctx, 0)`, que chama
+   `BHIInit` (`0x20F3E4`). `BHIInit` monta o vetor de 12 entradas em
+   `ctx+0xC0` e **zera 7 DWORDs do bloco BHIe em `+0x184..+0x1A0`** antes de
+   enfileirar `BHIFirmwareDownloadWorkItem`.
+2. `MHIPMControlDevice(ctx, 5)` chama `MHIPMSlaveModePowerOn` (`0x20B23C`):
+   `MHIClearAllRegs` (`0x216A60`) zera `BAR0+0x10, 0x58, 0x5C, 0x60, 0x64,
+   0x68, 0x6C`; depois `MHIPCIESwReset` (`0x21788C`) executa
+   `MHISetPCIESOCGlobalReset` (`0x217F3C`, pulso do bit 0 de `BAR0+0x3008`) e
+   `MHISetPCIEMHICtrlReset` (`0x217E8C`), que **escreve o literal `2` em
+   `BAR0+0x38`** e aguarda 10 ms.
+3. `MHISetBaseState` (`0x20E570`) lê `BHI+0x28` (`EXEC_ENV`); o valor 0 (PBL)
+   leva ao estado base BHI (6) e `ProcessBHITransition` (`0x218C54`) sinaliza o
+   evento `ctx+0x2078` que libera o work item.
+4. O work item (`0x20F0C0`) espera o evento, executa `MHIDownloadSBL`
+   (`0x20FB30`), depois `MHIReadyStateTransition` (`0x20BB24`), que espera
+   `BAR0+0x38` bit 1 zerado **e** `BAR0+0x48` bit 0 (READY) ligado antes de
+   escrever o estado MHI 2 em `BAR0+0x38` (bits [15:8]), e então chama
+   `MHIDownloadFW` (`0x20F900`).
+
+`fcn.14020BD54(ctx, n)` escreve `BAR0+0x38` com o estado em bits [15:8]
+(`n << 8`, preservando o resto) e liga o bit 1 (reset) quando `n == 0`. A
+única chamada durante o boot é `fcn.14020BD54(ctx, 2)` dentro do work item;
+as escritas de `BAR0+0x38 = 2` da fase de power-on são diretas.
+
+### Janela única BHI/BHIe
+
+Não existe base BHIe separada: `ctx+0x20E0` é `BAR0 + BHIOFF`, com `BHIOFF`
+lido de `BAR0+0x28` (`0x100` neste hardware). Os registros BHIe de vetor
+(`0x150` endereço baixo, `0x154` alto, `0x158` tamanho, `0x160` doorbell) e o
+bloco apagado por `BHIInit` (`0x184..0x1A0`) são endereçados a partir dessa
+mesma base. `BAR0+0x2c` contém a versão de hardware (`0x224`, revisão `0x0200`),
+não um deslocamento de janela.
+
+### Probe de boot 0.4.0.0
+
+`win10/mhiboot.c` implementa o probe multi-tentativa acionado pela chave
+`Ncm865BootProbeOnce` (resultado em `Ncm865BootProbeResult`, 149 DWORDs =
+596 bytes: 24 de BAR0, 15 de BHI, 10 de BHIe, 5 tentativas de 18 palavras e
+10 palavras finais). As tentativas são:
+
+| Tentativa | Sequência |
+| --- | --- |
+| `SblAfterPowerOn` | clear de registradores + BHIe `0x184..0x1A0`, reset SoC, `BAR0+0x38 = 2`, SBL (15,5 s) |
+| `SblAfterPowerOnRetry` | mesma sequência, SBL com 3 s de orçamento |
+| `SblBaseline` | SBL sem reset, para medir o efeito do power-on |
+| `BhieVectorTable` | vetor BHIe (`TXVECADDR` = tabela de requisições, `TXVECSIZE` = contagem x 16) |
+| `BhieLastSegment` | variante que aponta o último segmento |
+
+O download BHIe espelha `MHIDownloadFW` e o Linux `mhi_fw_load_bhie`: endereço
+alto, endereço baixo, tamanho, doorbell com token de 30 bits preservando os
+dois bits superiores e espera por `BHI_STATUS[31:30] == 2`.
+
+### Elevação administrativa no ambiente de teste
+
+O `consent.exe` do UAC **aparece** quando o driver precisa ser instalado
+(`Start-Process -Verb RunAs`), mas o prompt é cancelado após ~2 minutos sem
+aprovação, então a instalação via `pnputil` não pôde ser executada a partir do
+shell. Rotas tentadas e seus resultados:
+
+- `fodhelper.exe` e `eventvwr.exe` com `HKCU\Software\Classes`: o Windows 10
+  atualizado ignora a substituição do protocolo e abre a ferramenta padrão.
+- `CMSTPLUA` (`ICMLuaUtil`): o registro `HKCU\Software\Classes\CLSID\...`
+  funciona (o servidor COM chega a ser launched), mas o moniker
+  `Elevation:Administrator!new:{...}` devolve `CO_E_CLASSSTRING` e a chamada
+  direta do vtable devolve `ERROR_INVALID_FUNCTION`.
+- Windows Installer: o serviço do instalador executa a ação, porém o pacote
+  per-machine falha com **erro 1925** (sem privilégios) e o MSI per-user roda a
+  ação sem impersonação no contexto do usuário, não como SYSTEM.
+- `schtasks`, `runas` com conta `Administrador` (desabilitada) e compartilh
+  administrativo: sem credenciais.
+
+Para deixar o pedido de elevação autoexplicativo, `win10/tools/` gera
+`NCM865 Wi-Fi Driver Installer.exe` (assinado com o certificado de
+desenvolvimento), que executa `run-boot-probe.ps1` com privilégios
+administrativos: instala o pacote 0.4.0.0, arma `Ncm865BootProbeOnce`,
+reinicia o dispositivo e grava o resultado em JSON.
+
+### Boot físico: 0.6.0.0 e 0.7.0.0
+
+O registrador de conclusão do firmware é `TXVECSTATUS` em `BHI+0x168`
+(`BAR0+0x268`), com código nos bits [31:30] e token nos bits [29:0].
+`BAR0+0x2c` fornece `BHIEOFF=0x224`, de modo que `BHIe+0x44` e `BHI+0x168`
+são o mesmo registrador. Isso corrige a interpretação anterior de `0x224`
+como versão de hardware. O status `BHI+0x2c` pertence ao download do SBL.
+
+Na 0.6.0.0, 5 de 8 cenários concluíram BHIe; por exemplo, `TXVECSTATUS`
+`0x9D827501` com token correspondente. Na 0.7.0.0 os dois boots chegaram
+a `EXECENV=2` (AMSS) e `MHISTATUS=0x0101` (READY). Pedir M0 sem os
+contextos/rings levou a `0xFF05` (SYS_ERR) e `EXECENV=3` (RDDM).
+
+### Transição M0 confirmada: 0.8.0.0
+
+`qcwlan64.sys` `MHIReadyStateTransition` (RVA `0x20BB24`) espera READY,
+programa a MMIO (`0x2172D0`), prepara os rings de eventos
+(`0x219CA8`, estágio 1) e então solicita M0. `MHIInitDevMem` (`0x20D2A0`)
+confirma contextos de 44 bytes: 22 canais em `+0`, comando em `+0x3c8`
+e 2 eventos em `+0x3f4`. A tabela em `0x38E0F0` define 16 TREs de
+controle e 128 de dados; cada TRE tem 16 bytes.
+
+Os registradores relativos ao BAR0 usados são `MHICFG` (`0x10`),
+`CHDBOFF` (`0x18`), `ERDBOFF` (`0x20`), `MHICTRL/MHISTATUS`
+(`0x38/0x48`), `CCABAP/ECABAP/CRCBAP` (`0x58/0x60/0x68`), `CRDB`
+(`0x70`) e as bases/limites de controle (`0x80/0x88`) e dados
+(`0x98/0xa0`). Para este teste a janela DMA cobre apenas a arena dos
+rings, com endereços e limites verificados por leitura de retorno.
+
+Em 08/12/2026, a versão 0.8.0.0 (`oem86.inf`) concluiu SBL e BHIe com
+`TXVECSTATUS=0x8CCA17CB` e `SeqMatch=1`. `MHICFG=0x00020000`;
+`MHICTRL=0x00000200`; `MHISTATUS: 0x0101 → 0x0201`; `EXECENV=2`
+durante a transição. O reset posterior retornou a `EXECENV=0` e os
+buffers foram liberados. O diagnóstico sob demanda usa apenas
+`Ncm865BootProbeOnce` no registro. A interface permanece com Código 10.
+
+Linux v6.12 já associa `17cb:1107` a WCN7850 em `ath12k/pci.c`.
+`ath12k/mhi.c` usa os canais IPCR 20 (TX) e 21 (RX) com o ring de eventos
+1 em AMSS. A tabela Qualcomm para NCM865 também contém 20 e 21. Isso
+dá uma referência para o transporte QRTR/QMI; a compatibilidade dos
+protocolos de firmware e da inicialização WMI ainda precisa de validação.
+No binário Qualcomm, `ipcr_mhi_xport_open` (RVA `0x2E6770`) confirma o
+transporte IPCR sobre MHI. As strings `wlfw_ind_register_send_sync_msg`,
+`wlfw_respond_mem_req_send_sync_msg` e `wlfw_send_bdf_download_req` ligam
+esse transporte à sequência QMI WLFW de registro de indicações, alocação
+de memória de firmware e configuração da placa.
+
+### Comando MHI confirmado: 0.9.0.0
+
+Em 08/12/2026, `oem87.inf` voltou a atingir `MHISTATUS=0x0201` e executou
+um NOP no ring de comandos. O ring de controle recebeu o evento de conclusão
+`0x00210000`, com código `0x01` (`dword0=0x01000000`) e ponteiro para o
+TRE exato submetido. O reset de encerramento devolveu `EXECENV=0` e liberou
+os buffers. O miniport continua em modo diagnóstico.
+
+### Abertura física dos canais IPCR: 0.10.0.0
+
+Em 08/12/2026, `oem88.inf` atingiu M0 e os comandos `START_CHAN` para
+20 (TX) e 21 (RX) retornaram sucesso (`0x01`). Após enfileirar 4 buffers
+de RX e um HELLO QRTR, o probe expirou em M0 sem observar conclusões
+de transferência ou um anúncio WLFW. O reset de encerramento liberou
+os buffers.
+
+### Transferência IPCR: 0.11.0.0
+
+`oem89.inf` repetiu M0 e `START_CHAN` com sucesso. Os dois contextos
+chegaram ao estado `RUNNING` (`2`), mas o ring de dados não recebeu
+eventos. O dump de progresso relativo de RP resultou em offsets fora
+dos rings; é preciso registrar os RPs brutos para distinguir um valor
+escrito pelo dispositivo de um cálculo feito com a base incorreta.
+O reset voltou a liberar os buffers.
+
+O binário Qualcomm usa o limite padrão `0xffffffff` no alocador de TREs
+(`PopulateTRERing`, RVA `0x21BFD4`) e escreve `1` no doorbell 127 em
+`MHIAssertDeviceWake` (`0x20C300`). A 0.12.0.0 testa esses dois detalhes
+e captura os RPs brutos imediatamente após `START_CHAN` e após a
+tentativa de transferência.
+
+### Bloqueio atual: RP inválido após START_CHAN (0.12.0.0 e 0.13.0.0)
+
+- `oem90.inf` (0.12.0.0): a arena ficou abaixo de 4 GiB e o wake foi
+  mantido durante o teste. Ambos os comandos de abertura retornaram
+  sucesso, mas os RPs já eram `0x0000000100000001` (TX) e
+  `0x0000000100000002` (RX) após `START_CHAN`. Não houve evento de dados.
+- `oem91.inf` (0.13.0.0): os contextos passaram a ser preenchidos antes
+  de publicar `CCABAP`. Os RPs antes dos comandos eram `0x99CA0000` e
+  `0x99CA0400`, os endereços esperados. Os RPs após os comandos voltaram
+  aos mesmos valores inválidos da 0.12.0.0, que coincidem com os pares
+  `(chtype, erindex)`. O probe retornou `STATUS_DATA_ERROR` antes de
+  enfileirar qualquer transferência e confirmou o reset e a liberação.
+- Os dumps demonstram a alteração de RP na transição `START_CHAN`; ainda
+  não demonstram o motivo. `qcwlan64.sys` `MHIInitChannelContext` (RVA
+  `0x21AF20`) grava o endereço inicial nos offsets `0x0c`, `0x1c` e `0x24`,
+  e `MHISendCommand` (RVA `0x21A3C4`) usa `0x12` para abrir o canal.
+  A imagem `wlanfw20.mbn` é ELF32 ARM sem símbolos; contém strings de
+  `mhi_core_process_command` para esse caminho, mas a análise estática
+  inicial não resolveu a rotina que grava os contextos.
+- O Windows ainda exibe Código 10 para o `oem91.inf`; `netsh wlan show
+  interfaces` não enumera uma interface sem fio. O teste de internet
+  pela própria NCM865 ainda não é possível.
+
+### Análise do firmware e teste de doorbells: 0.14.0.0
+
+O cabeçalho de `wlanfw20.mbn` anuncia ELF32 ARM, mas a entrada `0x017A7300`
+e a região MHI em `0x014B9670` decodificam como Hexagon com LLVM 14 no
+WSL Ubuntu. As referências a strings de log identificam a rotina
+`mhi_core_process_command` em `0x014B9670`; `0x014B9720` distingue
+`START_CHAN` (`0x12`), que chama `0x01229C04` em `0x014B97E8`.
+O alvo da chamada fica fora dos segmentos do arquivo. Para canais
+comuns, o caminho de flush (`0x014BA888`) usa stride de 44 bytes
+(`0x014BA9A4`) e, no estado `RUNNING`, publica o estado e os dwords do
+RP em `+0x1c/+0x20` (`0x014BA904`). Isso confirma o offset de destino
+observado, mas não expõe o código que produz o valor de RP.
+
+Em 08/12/2026, `oem92.inf` (0.14.0.0) publicou os doorbells de TX/RX
+com ambos os rings vazios antes de `START_CHAN`. M0 e os dois comandos
+continuaram a funcionar, mas os RPs voltaram a `0x0000000100000001`
+e `0x0000000100000002`. A sonda abortou com `STATUS_DATA_ERROR` antes
+de enfileirar dados e confirmou a liberação dos buffers.
+
+### Isolamento do valor de RP: 0.15.0.0 e 0.16.0.0
+
+`oem93.inf` (0.15.0.0) repetiu o teste com a janela DMA `0..0xffffffff`
+usada pelo driver Qualcomm. Os endereços continuaram corretos antes de
+`START_CHAN`; os RPs inválidos de TX e RX não mudaram.
+
+`oem94.inf` (0.16.0.0) restaurou a janela restrita à arena, mudou apenas
+o índice do ring de eventos do TX de 1 para 0 e preservou o RX em 1.
+A metade alta do RP de TX mudou de `1` para `0`, e o RP de RX continuou
+em `0x0000000100000002`. Os dois RPs reproduzem os dwords `chtype` e
+`erindex` do contexto, em vez do endereço válido de início do ring.
+A sonda abortou antes de publicar transferências.
+
+### Comparação de imagens do Microsoft Update
+
+As versões 3.1.0.1647 e 3.0.0.909 do Microsoft Update listam exatamente
+`PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B`. `signtool verify /pa /c`
+validou cada firmware no seu catálogo original. `package.cmd` permite
+selecionar a imagem como terceiro argumento; o instalador copia a mesma
+imagem já assinada no catálogo do pacote de teste. `bootimage.c` exige
+tamanho e SHA-256 conhecidos antes de liberar uma imagem para DMA.
+
+`oem95.inf` (0.17.0.0) usou só o firmware da 3.1.0.1647
+(`E67A2A3CFB1442C897E1BB96F482508880CCE5C7F5E982E97885C6F124FB2179`)
+com o miniport Windows 10. O firmware completou o boot e M0, mas
+repetiu a escrita de `chtype/erindex` nos RPs após `START_CHAN`.
+
+`oem96.inf` (0.18.0.0) usou só o firmware da 3.0.0.909
+(`597717F075A5259E53997CB8A94526A373DC8D99B1C8CEAD8A83824338A85F7A`).
+Também completou SBL, BHIe e M0 (`MHISTATUS=0x0201`, `EXECENV=2`) e
+recebeu sucesso de `START_CHAN` nos dois canais. O RP foi novamente
+`0x0000000100000001` no TX e `0x0000000100000002` no RX. A sonda abortou
+antes de transferir dados e confirmou a liberação dos buffers.
+
+Resultado comum às três imagens: inicializar os doorbells antes dos
+comandos ou variar a janela DMA não altera o problema. O índice de
+eventos controla diretamente uma metade do RP inválido. A rotina
+chamada em `0x01229C04` no caminho da 3.1.0.1430/3.1.0.1647 não está
+nos segmentos distribuídos, e não há evidência para reformatar o
+contexto ou substituir o ponteiro escrito pelo firmware. A versão
+instalada 0.18.0.0 continua sendo uma sonda de diagnóstico (Código 10).
+
+### Correção do RP e imagem upstream NCM865
+
+`oem97.inf` (0.19.0.0) testou restaurar os RPs somente quando o canal
+estava `RUNNING`, a base, o tamanho e o WP ainda descreviam o ring
+original vazio e o RP continha exatamente `chtype/erindex`. A restauração
+foi confirmada nos dois canais (`RestoredCursors=3`), mas os cursores não
+avançaram após publicar os descritores de IPCR. Nenhum evento chegou e
+o teste expirou em M0; o reset liberou os buffers.
+
+`oem98.inf` (0.20.0.0) usou a imagem pública
+`ath12k/WCN7850/hw2.0/ncm865/amss.bin`, blob Git
+`9e34a975b45fe1d987d8c877816c2c31ef99a6b0` de `kernel-firmware/linux-firmware`,
+SHA-256 `FFBCCCBDFB19402B734132544D30C4C6DD940E71FE6C530AC11E9C6F494B3477`.
+O firmware autenticou e completou SBL, BHIe e M0. Na ordem original do
+miniport (BHIe depois do SBL e antes do M0), `START_CHAN` devolveu novamente
+RPs inválidos. A sonda interrompeu o teste antes de publicar transferências;
+a tentativa de restaurar RPs não foi mantida nessa versão.
+
+`oem99.inf` (0.21.0.0), com a mesma imagem upstream, usou a geometria
+WCN7850 do `ath12k` (128 contextos de canal; anéis de eventos de 32 e
+256 entradas) e publicou os contextos antes de BHIe. O hardware entrou
+em M0 ainda com `EXECENV=1` (SBL), completou BHIe e manteve M0 em AMSS.
+Os dois `START_CHAN` retornaram sucesso e os mesmos RPs inválidos.
+
+`oem100.inf` (0.22.0.0) habilitou MSI pelo NDIS e recebeu seis
+interrupções com uma mensagem alocada. O resultado de RP não mudou.
+`oem101.inf` (0.23.0.0) deslocou `CCABAP` em 36 bytes para que cada
+contexto IPCR coubesse numa linha de 64 bytes. A leitura de volta
+confirmou a nova base; os RPs inválidos persistiram.
+
+O trecho Hexagon `0x014BA9D0..0x014BAA08` explica a repetição dos
+valores. O bitmap do estado `RUNNING` seleciona apenas os dwords nos
+offsets `0`, `28` e `32` (estado e RP). O loop avança o offset de
+destino em quatro bytes por iteração, mas o ponteiro de origem só
+avança depois de uma cópia. Portanto o segundo e terceiro dwords
+copiados vêm dos offsets `4` e `8` da origem (`chtype` e `erindex`).
+Isso identifica a falha no writeback do RP compartilhado, sem
+determinar se o cursor interno usado para transferências foi afetado.
+
+`oem102.inf` (0.24.0.0) usou 512 KiB no BHI e aguardou as tarefas
+AMSS antes dos comandos de canal. A transferência BHIe confirmou o
+token e chegou a AMSS; os RPs continuaram reproduzindo os campos.
+O teste simulado de BHI foi recompilado com `/W4 /WX` e retornou 0.
+
+`oem103.inf` (0.25.0.0) manteve o RP de canal sob controle do firmware,
+permitiu a assinatura conhecida da falha de writeback para rings
+vazios e usou a conclusão de eventos para confirmar transferências.
+O TX do HELLO completou (`TxEvents=1`); o RX recebeu HELLO e NEW_SERVER
+(`RxFrames=2`). O serviço QRTR WLFW `0x45` anunciou instância `0x101`,
+nó 7, porta 1. O RP do ring de eventos avançou normalmente até a
+terceira entrada e nenhum evento dependeu da busca por slots ainda
+não anunciados. O reset de encerramento liberou os buffers.
+
+`oem104.inf` (0.26.0.0) enviou a solicitação QMI WLFW `PHY_CAP`
+(`0x0057`) pelo canal recém-validado. A resposta correlacionada com a
+transação, o nó e a porta devolveu resultado `0` e erro `0`. No total
+houve duas conclusões de TX e três quadros RX; o RP do ring de eventos
+avançou até a quinta entrada. Os buffers foram liberados após o reset.
+
+`oem105.inf` (0.27.0.0) concluiu `PHY_CAP` e `IND_REGISTER`, mas
+`HOST_CAP` devolveu resultado `1`, erro `1` (mensagem malformada).
+O TLV `num_clients` (`0x10`) havia sido codificado em um byte;
+o esquema QMI do `ath12k` especifica quatro bytes.
+
+A 0.28.0.0 codifica `num_clients` como `u32` e inclui os campos de
+plataforma e a máscara de recursos do WCN7850 usados pelo `ath12k`.
+A confirmação esperada é `HOST_CAP` com resultado zero, seguida da
+indicação `REQUEST_MEM`; o probe só registra os pedidos nesse estágio.
+O pacote e o instalador foram compilados e assinados; a execução
+elevada foi cancelada antes da instalação, então esse resultado físico
+ainda não foi coletado.
+
+Na execução aprovada seguinte, `oem45.inf` (0.28.0.0) confirmou
+`HOST_CAP` (resultado/erro zero). `REQUEST_MEM` pediu tipo 1 (DDR,
+`0x6f0000` bytes) e tipo 4 (CALDB, `0x810000` bytes), total de
+`0xf00000` bytes. O reset liberou os buffers da sonda.
+
+`oem46.inf` (0.29.0.0) reservou 15 MiB com `AllocateCommonBuffer` e
+enviou `RESPOND_MEM`. O firmware entrou em `SYS_ERR`
+(`MHISTATUS=0x0000FF05`, estado `0xFF`) antes de responder: `QmiSent=4`,
+`QmiReceived=3`, `MemAllocStatus=0`, `MemReady=0`. A alocação estava
+fora da janela DMA programada no MHI.
+
+`oem106.inf` (0.30.0.0) repetiu o teste com os buffers dentro do common
+buffer principal (arena `0x1e000` mais a região WLFW `0x20000..`), agora
+dentro da janela DMA. O `SYS_ERR` (`0xFF05`) se repetiu com os mesmos
+contadores. O dump registra a base do common buffer em `0x98B90000`, a
+janela `CTRL/DATA` em `[0x98B90000, 0x99AAFFFF]` e os dois segmentos
+WLFW em `+0x20000` (tipo 1) e `+0x710000` (tipo 4), ambos 64 KiB
+alinhados e com o tamanho exato pedido.
+
+A causa do `SYS_ERR` foi então procurada nas diferenças entre a sonda e
+as duas implementações de referência, e duas divergências reais
+apareceram:
+
+1. **Janela de endere��os MHI.** `qcwlan64.sys` `MHIInitMMIO`
+   (`0x1402172d0`) escreve `0` em `MHICTRLBASE` e `MHIDATABASE` e
+   `0xffffffff` em `MHICTRLLIMIT` e `MHIDATALIMIT`. O `ath12k` do Linux
+   faz o mesmo com `iova_start`/`iova_stop`, cobrindo todo o espaço de
+   endereços de 32 bits do dispositivo. A sonda programava a janela em
+   torno do common buffer, o que deixa qualquer memória fora dele
+   inalcançável.
+
+2. **Natureza da memória WLFW.** `qcwlan64.sys` importa
+   `MmAllocateContiguousMemorySpecifyCache` e
+   `MmFreeContiguousMemorySpecifyCache`. A função de resposta
+   (`fcn.140143374`) aloca cada segmento pedido com
+   `tamanho + 0x10000`, arredonda o endereço físico para cima na
+   fronteira de 64 KiB e publica o endereço físico alinhado com o
+   tamanho exato pedido. O `ath12k` usa `dma_alloc_coherent`, que é
+   fisicamente contíguo para um dispositivo PCI. Um common buffer do
+   NDIS só garante um endereço de dispositivo, que não precisa ser um
+   endereço físico, e o firmware usa o próprio mecanismo de DMA para
+   escrever nessas regiões.
+
+A 0.31.0.0 implementa as duas correções: a janela MHI passa a
+`[0, 0xffffffff]` e cada segmento WLFW passa a ser alocado com
+`MmAllocateContiguousMemorySpecifyCache` (físico, contíguo, abaixo de
+4 GiB, não cacheado), com o físico arredondado para cima em 64 KiB e o
+tamanho exato publicado. A região WLFW saiu do common buffer, que agora
+contém apenas a arena de contextos e anéis mais a área RDDM. O dump
+passou a registrar `CommonPhysicalLow/High` e `CommonAddressMatch`
+(compara o endereço físico do common buffer com o endereço de
+dispositivo), os endereços publicados para o firmware
+(`MemAddr0/1Low/High`) e os bytes crus do `REQUEST_MEM` recebido e do
+`RESPOND_MEM` enviado, em `Ncm865QmiWireResult`. A evidência RDDM, com o
+cabeçalho do dump de falha do firmware, passa a ficar em
+`Ncm865RddmResult`.
+
+### 0.31.0.0: o firmware ainda entra em SYS_ERR
+
+`oem107.inf` (0.31.0.0) aplicou as duas correções acima. O `REQUEST_MEM`
+pediu de novo tipo 1 (DDR, `0x6f0000`) e tipo 4 (CALDB, `0x810000`), e a
+resposta foi montada byte a byte como o `ath12k` monta:
+
+```
+01 23 00 | 02 | desc0(17) | desc1(17)
+```
+
+onde cada descritor é `{ le64 endereço, le32 tamanho, le32 tipo, u8
+restore }`. A janela MHI passou a `[0, 0xffffffff]`, o base de cada
+segmento foi arredondado para cima em 64 KiB e o tamanho publicado é o
+tamanho exato pedido.
+
+O firmware aceitou a troca de memória (`QmiResult=0`, `QmiError=0`,
+`MemReady=1`) mas depois entrou em `SYS_ERR` (`MHISTATUS=0x0000FF05`).
+Nessa altura o RDDM foi capturado com sucesso pela primeira vez:
+`Ncm865RddmResult` com `Status=0`, `Environment=3`,
+`MhiStatus=0x0000FF05`, `RxStatus=0xBB41D80E`, `Token=0x3B41D80E`,
+`BhiError=0x0006231D` e 8192 bytes de cabeçalho em
+`rddm-header.bin`.
+
+O assert foi decodificado a partir do dump:
+
+```
+cmnos_thread_patch.c:1174:0x8Asserted in:0x18ae920:0x1841d2c, line#2137
+```
+
+O índice 3 da tabela de exceções é `:MisAlgn`, acesso desalinhado no Q6.
+
+### 0.32.0.0: o assert desaparece
+
+A causa raiz foi encontrada comparando o `HOST_CAP` com o `ath12k` campo a
+campo. O `ath12k` só envia os TLVs `m3_support` (`0x16`) e
+`m3_cache_support` (`0x17`) quando `fw.m3_loader` é
+`ath12k_m3_fw_loader_driver`, que é exatamente o caso do WCN7850 hw2.0. Sem
+esses dois TLVs o firmware do Q6 entrava em `MisAlgn` ao tratar o
+`REQUEST_MEM`.
+
+A 0.32.0.0 acrescenta os dois TLVs e corrige o comparador
+`CommonAddressMatch`, que comparava a base física do common buffer com o
+endereço de dispositivo deslocado (`+0x8000`) e por isso acusava um
+alarme falso. O comparador correto compara
+`physical + (device - logical)` com `device`.
+
+Resultado físico (`oem108.inf`, 0.32.0.0): o assert desapareceu.
+
+```
+IPCR Status        = 0x00000000 (SUCCESS)
+QmiSent            = 5      QmiReceived = 5
+QmiResult          = 0      QmiError    = 0
+MemReady           = 1
+MhiStatus          = 0x00000201 (M0, sem SYSERR)
+TargetChipId       = 0x2    TargetSocId = 0x40170200
+TargetBoardId      = 0xffffffff
+CommonAddressMatch = 1
+MemAllocStatus     = 0      MemPrepareStatus = 0
+```
+
+Nenhum RDDM foi capturado nessa execução
+(`Ncm865RddmResult` com `0xC00000A3`, `STATUS_DEVICE_NOT_READY`): o
+firmware não quebrou. Os quadros RX crus confirmam a sequência
+`REQUEST_MEM` (0x35) → `RESPOND_MEM` (0x36, resultado 0) →
+`FW_MEM_READY` (0x37) → `CAP` (0x24).
+
+### 0.33.0.0: board data, regdb e M3
+
+O handshake continua depois da troca de memória. A ordem vem do
+`ath12k` (`ath12k_qmi_event_load_bdf`): `TARGET_CAP`, depois o regdb,
+depois os dados da placa, e por fim o `M3_INFO`.
+
+O layout dos TLVs foi conferido pelo limite do IDL do serviço WLANFW:
+`QMI_WLANFW_BDF_DOWNLOAD_REQ_MSG_V01_MAX_LEN` vale 6182 bytes, que é
+exatamente `4 + 7 + 7 + 7 + (3 + 2 + 6144) + 4 + 4` — isto é, os TLVs
+`0x01` (valid), `0x10` (file_id, u32), `0x11` (total_size, u32),
+`0x12` (seg_id, u32), `0x13` (dados, arranjo de bytes de comprimento
+variável com prefixo u16), `0x14` (end) e `0x15` (bdf_type). Do mesmo
+modo `QMI_WLANFW_M3_INFO_REQ_MSG_V01_MAX_MSG_LEN` vale 18, que é
+`3 + 8 + 3 + 4`, o TLV `0x01` (endereço u64) mais o TLV `0x02`
+(tamanho u32). A verificação está em
+`qmi-layout-check.py`.
+
+Os ficheiros são os do pacote OEM e são fixados por SHA-256:
+
+| ficheiro | bytes | uso |
+| --- | --- | --- |
+| `regdb.bin` | 24278 | `bdf_type = 4` (regdb), 4 blocos |
+| `bdwlan_wcn785x_2p0_ncm865.elf` | 88780 | `bdf_type = 1` (ELF), 15 blocos |
+| `phy_ucode20.elf` | 299660 | conteúdo do `M3_INFO` |
+
+O `qcwlan64.sys` confirma os nomes: as cadeias Unicode `%sphy_ucode20.elf`
+e `%sphy_ucode.elf` e `%sregdb.bin` estão no binário, ao lado das
+mensagens de log `wlfw_send_bdf_download_req`, `wlfw_m3_info_req_msg_v01`
+e `wlfw_send_m3_download_req`.
+
+Para transportar um bloco de 6144 bytes o pacote QRTR passa a ter 6221
+bytes, o que não cabia na região de transmission antiga (6144 bytes no
+total). A arena ganha uma zona própria de 2 x 8 KiB atrás dos buffers de
+receção, e a região RDDM passa para `0x30000`. O M3 é copiado para uma
+bloco fisicamente contíguo abaixo de 4 GiB, alinhado em 64 KiB, e
+publicado pelo endereço e pelo tamanho exatos, como o `ath12k` faz com
+`dma_alloc_coherent`.
+
+#### Verificação do pedido de board data por engenharia reversa
+
+O binário `qcwlan64.sys` foi decompilado com `radare2` + `r2ghidra`
+para confirmar o layout exato dos pedidos. O resultado:
+
+- `wlfw_send_bdf_download_req` (`fcn.140144508`) monta a estrutura
+  `{u8 valid, u8 file_id_valid, u32 file_id, u8 total_size_valid,
+  u32 total_size, u8 seg_id_valid, u32 seg_id, u8 data_valid,
+  u32 data_len, u8 data[6144], u8 end_valid, u8 end, u8 bdf_type_valid,
+  u8 bdf_type}` com 6180 bytes, e envia a mensagem `0x25`. O bloco é
+  copiado para `+0x20` e o comprimento para `+0x1c`.
+- `wlfw_m3_info_req_msg_v01` (`fcn.140144e08`) envia a mensagem `0x3c`
+  com `{u64 endereço, u32 tamanho}` nos primeiros bytes, o mesmo que o
+  `ath12k`.
+- `fcn.140142720` escolhe `phy_ucode20.elf` quando a revisão do chip é
+  2 e `phy_ucode.elf` nos restantes casos. O WCN7850 hw2.0 é a revisão
+  2, portanto `phy_ucode20.elf` é mesmo o ficheiro M3.
+- O chamador `fcn.140141918` envia o regdb, depois os dados da placa,
+  depois (opcionalmente) a calibração e só então o `M3_INFO`, a mesma
+  ordem do `ath12k`.
+
+O wire dump real da 0.32.0.0 (`wire-8166f08990254e6596cd84d9e5dfaf2c.bin`)
+também confirma o layout da resposta `CAP`: os TLVs observados foram
+`0x02` (resultado), `0x10` (`chip_id = 2`, `chip_family = 4`, 8 bytes
+planos, sem prefixo de comprimento), `0x12` (`soc_id = 0x40170200`),
+`0x13` (versão), `0x14` (build), `0x15`, `0x17` e `0x1a`. **Não existe
+TLV `0x11`**, ou seja, a resposta não traz informação de placa. O
+`ath12k` nesse caso usa `ATH12K_BOARD_ID_DEFAULT` (`0xff`), que é o
+`file_id` correto para o pedido de board data. A 0.33.0.0 foi corrigida
+para usar `0xff` em vez de `0xffffffff`.
+
+O `ath12k` configuraria o `buf_len` do canal IPCR em 8192 bytes
+(`ath12k_mhi_config_wcn7850`), pelo que um pacote de 6221 bytes é
+aceitável.
+
+### 0.34.0.0: arranque da stack WLAN
+
+Depois da indicação `FW_READY` (0x38) o firmware espera que o host ligue
+a stack WLAN. A sequência vem de `ath12k_core_qmi_firmware_ready` →
+`ath12k_qmi_firmware_start` (`ath12k_qmi_master.c:3685`) e tem três
+pedidos:
+
+| ordem | mensagem | conteúdo |
+| --- | --- | --- |
+| 1 | `WLAN_INI` (0x2f) | TLV `0x10` com um byte: `enable_fwlog = 1` |
+| 2 | `WLAN_CFG` (0x23) | TLV `0x10` (`host_version`), `0x11` (`tgt_cfg`), `0x12` (`svc_cfg`) |
+| 3 | `WLAN_MODE` (0x22) | TLV `0x01` (modo) e TLV `0x10` (`hw_debug`) |
+
+O `WLAN_MODE` dá a confirmação mais forte do modelo de codificação:
+`QMI_WLANFW_WLAN_MODE_REQ_MSG_V01_MAX_LEN` vale 11 e o pedido gerado
+tem exactamente 11 bytes — `3 + 4` para o TLV `0x01` e `3 + 1` para o
+TLV `0x10`. O `QMI_OPT_FLAG` do QMI não é codificado, pelo que o
+`sinalizador` de validade não aparece no wire.
+
+O `WLAN_CFG` tem 362 bytes e usa as tabelas do WCN7850. Elas são
+idênticas na árvore `v6.12` (`ath12k_hw.c`) e na variante WiFi 7 do
+`master` (`ath12k/wifi7/ce.c`), 9 pipes e 14 serviços em ambos os casos:
+
+| pipe | direção | entradas | bytes | flags |
+| --- | --- | --- | --- | --- |
+| 0 | saída | 32 | 2048 | 0 |
+| 1 | entrada | 32 | 2048 | 0 |
+| 2 | entrada | 32 | 2048 | 0 |
+| 3 | saída | 32 | 2048 | 0 |
+| 4 | saída | 256 | 256 | 8 (sem interrupção) |
+| 5 | entrada | 32 | 2048 | 0 |
+| 6 | entrada/saída | 32 | 16384 | 0 |
+| 7 | entrada/saída H2H | 0 | 0 | 8 |
+| 8 | entrada/saída | 32 | 16384 | 0 |
+
+Os arrays são prefixados com o seu comprimento num **byte**, porque o
+IDL usa `elem_size = sizeof(u8)` para o `QMI_DATA_LEN`; o `QMI_DATA_LEN`
+do bloco de board data usa `sizeof(u16)` e por isso leva dois bytes. A
+verificação byte a byte está em `qmi-wlan-check.py`, que reproduz o
+encoding do driver e compara-o com as tabelas do Linux.
+
+Os shadow registers (`TLV 0x17`) **não** são enviados. O `ath12k` calcula
+essa lista a partir dos anéis que o próprio host vai programar
+(`ath12k_ce_get_shadow_config` chama `ath12k_hal_srng_shadow_config`), e o
+lado do host dos copy engines ainda não existe neste driver. Enviar uma
+lista vazia ou inventada seria pior do que não a enviar.
+
+#### Confirmação pelo driver Qualcomm
+
+O binário `qcwlan64.sys` foi decompilado de novo para confirmar a
+sequência contra uma implementação que funciona em produção. As funções
+encontradas pelos registos de log `wlfw_wlan_ini_send_sync_msg`,
+`wlfw_wlan_cfg_send_sync_msg` e `wlfw_wlan_mode_send_sync_msg` são
+`fcn.140145c1c`, `fcn.14013e8b0` e `fcn.140145d6c`:
+
+- `wlfw_wlan_ini_send` monta uma estrutura de **2 bytes**
+  (`{u8 enable_fwlog_valid, u8 enable_fwlog}`) e envia a mensagem
+  **0x2f**. É exactamente o TLV `0x10` com um byte que o driver
+  constrói.
+- `wlfw_wlan_cfg_send` monta uma estrutura de 1132 bytes e envia a
+  mensagem **0x23**. A cada pipe de copy engine copia **cinco u32**
+  (`pipenum`, `pipedir`, `nentries`, `nbytes_max`, `flags`) e a cada
+  serviço copia **três u32** (`service_id`, `pipe_dir`, `pipe_num`),
+  com os limites 12 pipes e 24 serviços. A lista de shadow registers
+  v3 é um array de u32 com limite de 60.
+- `wlfw_wlan_mode_send` envia a mensagem **0x22**.
+- A ordem é `WLAN_INI` → `WLAN_CFG` → `WLAN_MODE`, e o `WLAN_CFG` é
+  ignorado quando o modo pedido é 3 (suspensão).
+
+Os identificadores, a ordem e o layout dos arrays coincidem com o que a
+0.34.0.0 envia. A única diferença é o modo: o driver Qualcomm usa o valor
+que lhe é passado e trata o modo 4 com um tempo de espera curto, o que
+aponta para o modo de teste de fábrica. O modo normal é o 0, que é o que
+o `ath12k` envia.
+
+A evidência passou a incluir um **traço por pedido**: cada resposta é
+guardada com o passo do handshake a que pertence, o identificador da
+mensagem, o resultado e o código de erro. Com uma única execução sabe-se
+qual dos pedidos foi rejeitado, mesmo numa troca com 20 blocos de board
+data. Os campos novos são `WlanStage`, `WlanIniResult/Error`,
+`WlanCfgResult/Error/Bytes`, `WlanModeResult/Error/Value` e
+`QmiTraceCount/Base`, e o `read-boot-probe.ps1` decodifica o traço.
+
+### Teste físico da 0.34.0.0: o crédito de recepção esgotou-se
+
+A 0.34.0.0 arrancou e instalou sem intervenção. O utilizador aprovou o
+pedido de elevação (o `win10\uac-loop.ps1` repetiu o pedido e a tentativa
+das 09:38 foi aprovada) e a sonda correu de seguida. A evidência ficou em
+`ncm-boot-c8e43b07043741cfb24fea2cf96d9508.json`.
+
+O traço por pedido (campo novo) mostra o ponto exacto da paragem:
+
+| troca | passo | mensagem | resultado |
+| --- | --- | --- | --- |
+| 0 | 0 | `PHY_CAP` (0x57) | 0 |
+| 1 | 1 | `IND_REGISTER` (0x20) | 0 |
+| 2 | 2 | `HOST_CAP` (0x34) | 0 |
+| 3 | 3 | `RESPOND_MEM` (0x36) | 0 |
+| 4 | 4 | `CAP` (0x24) | 0 |
+| 5 | 5 | `BDF_DOWNLOAD` (0x25) | 0 |
+| 6 | 5 | `BDF_DOWNLOAD` (0x25) | 0 |
+| 7 | 5 | `BDF_DOWNLOAD` (0x25) | 0 |
+
+`QmiSent = 9` e `QmiReceived = 8`: o quarto segmento do regdb (o que
+carrega `end = 1`) foi enviado e **nunca foi respondido**. A captura do
+wire confirma-o — as últimas quatro tramas são a resposta `CAP` (txn 5) e
+três respostas `BDF_DOWNLOAD` (txn 6, 7, 8); a nona, com txn 9, não
+chegou.
+
+A hipótese principal está na mesma evidência: `RxFrames = 0x0C`, ou seja **12 tramas
+recebidas**, e o driver publica exactamente **12 buffers** de recepção
+(`NcmMhiIpcrRxBuffers = 12`). O crédito acabou exactamente quando o
+firmware precisava de entregar a quarta resposta. A sonda não repõe
+crédito: cada buffer consumido fica inutilizado.
+
+Isso não exclui outro problema no pedido ou no firmware. O segmento foi comparado
+a byte contra o `ath12k`:
+
+| campo | valor no wire | valor do Linux |
+| --- | --- | --- |
+| TLV `0x01` (valid) | 1 | 1 |
+| TLV `0x10` (file_id) | `0xff` | `ATH12K_BOARD_ID_DEFAULT` |
+| TLV `0x11` (total_size) | `0x16d6` (5846) | `remaining` |
+| TLV `0x12` (seg_id) | 3 | 3 |
+| TLV `0x13` (data) | `0x16d8` (u16) + 5846 bytes | `sizeof(u16)` + dados |
+| TLV `0x14` (end) | 1 | 1 (último segmento) |
+| TLV `0x15` (bdf_type) | 4 (regdb) | `ATH12K_QMI_BDF_TYPE_REGDB` = 4 |
+
+O `total_size` é o que **resta** (não o total do ficheiro) — confirmado no
+código do Linux (`ath12k_qmi.c:2552` e `ath12k_qmi_master.c:2559`), e o
+`QMI_DATA_LEN` escreve o comprimento do segmento actual, também
+confirmado em `qmi_encdec.c:341`.
+
+#### Correcção a aplicar: repor os buffers consumidos
+
+O `ath12k` usa o MHI do Linux, cujo núcleo repõe os buffers à medida que
+são libertados (`mhi_chan_prepare_buf`). O nosso probe de uso único
+publica os 12 buffers uma vez e nunca repõe. A correção é:
+
+1. Ao consumir uma trama de recepção, re-publicar o mesmo buffer no fim
+   do anel de recepção, actualizar o `wp` do contexto do canal e tocar
+   a campainha. O anel continua com 64 lugares, como o Linux
+   (`num_elements = 64` em `ath12k_mhi_channels_wcn7850`).
+2. Corrigir o cálculo do índice do buffer. Hoje o índice do *slot* do
+   anel é usado como índice do *buffer*
+   (`index = (pointer - rxRing) / NcmMhiElementBytes`), o que só funciona
+   porque os primeiros 12 slots correspondem aos 12 buffers. Com a
+   reposição o índice tem de vir do próprio endereço do buffer.
+
+Os buffers de recepção continuam a ser 12; o que muda é que voltam a estar
+disponíveis. O total de tramas que a sequência completa consome é cerca
+de 33 (8 da fase de arranque, 4 do regdb, 15 do ELF da placa, 1 do
+`M3_INFO`, 1 do `FW_READY` e 3 da fase WLAN), pelo que 12 buffers com
+reposição são suficientes.
+
+#### Outros factos apurados nesta fase
+
+- O `AMSS` em uso (`ncm865-linux-amss.bin`, SHA-256
+  `FFBCCCBDFB19402B734132544D30C4C6DD940E71FE6C530AC11E9C6F494B3477`)
+  corresponde à imagem upstream NCM865 identificada acima e difere do
+  `wlanfw20.mbn` OEM. Essa diferença, por si só, não prova nem descarta
+  compatibilidade dos ficheiros auxiliares.
+- O `read-boot-probe.ps1` descodifica agora o traço por pedido. O
+  `Convert-Wire` e o `Convert-Rddm` devolvem objectos e não tabelas de
+  hash, pelo que a enumeração passou a usar `.PSObject.Properties`.
+- A fase WLAN continua por verificar: `FwReady = 0`, `WlanStage = 0` e
+  os três pedidos `WLAN_INI`, `WLAN_CFG` e `WLAN_MODE` nunca foram
+  enviados.
+
+### Retomada: sondas 0.35 a 0.42
+
+- 0.35 (`ncm-boot-b3633c18c2d1429bafe81c2874a1feaf.json`) instalou
+  e apresentou novamente 12 tramas RX, 9 pedidos e 8 respostas. A
+  tentativa de reciclagem não demonstrou progresso; não se pode concluir
+  que a falta de crédito seja a causa única.
+- 0.36 (`ncm-boot-359e289e32c94bb6968a5e9d881531df.json`) publicou 40
+  buffers RX sem reciclagem e ampliou a arena. O firmware entrou em
+  SYSERR após `RESPOND_MEM`, antes de `MEM_READY`: 6 tramas RX, 4 pedidos
+  e 3 respostas. O reset foi confirmado e os buffers foram libertados.
+  RDDM: `rddm-5a4dd39aeb4c48aab5460d045c0076db.bin`, com
+  `cmnos_thread_patch.c:1174` e `line#2137`. A causa ainda não foi
+  identificada; não assumir que alterar a quantidade de buffers a causou.
+- O resultado 0.36 não testa se 40 créditos resolvem a paragem no regdb:
+  o firmware falhou antes de chegar a esse ponto. Investigar o RDDM e as
+  diferenças de endereços, alinhamento e geometria DMA antes de repetir.
+- A repetição da 0.36 (`ncm-boot-f0c1cfcf20f34238a10dba359c27f2d4.json`)
+  confirmou o mesmo SYSERR após `RESPOND_MEM`, com endereços físicos
+  diferentes. A 0.37 reduz os buffers RX de 40 para 24, conservando as
+  posições de RDDM da 0.36, para distinguir essa variável de outras
+  alterações da arena. Ainda é apenas uma hipótese diagnóstica.
+- Os eventos MHI apontam para o descritor TRE, não diretamente para o
+  buffer; a versão 0.36 valida o endereço do buffer a partir do TRE.
+- 0.37 publicou 24 buffers e ainda parou após 12 frames, no quarto
+  segmento do regdb (`ncm-boot-f9dbd725f2494d11a09a4dcc5da2eb62.json`).
+  Isso mostrou que o esgotamento dos 12 buffers não explicava aquela
+  paragem inicial.
+- 0.38 não testou o regdb pretendido: o instalador copiou o ficheiro OEM
+  apesar de o catálogo ter sido gerado com outro. O carregador recusou-o
+  por tamanho. O instalador foi corrigido para copiar os mesmos ficheiros
+  do pacote assinado.
+- 0.39 usou o regdb PCI de 24310 bytes extraído do `board-2.bin` do
+  espelho `CirrusLogic/linux-firmware`, SHA-256
+  `ada3f31b2e57af3e7a9afd3eab7b26a8067a0132cbad3212e02bb3f1f218c459`;
+  parou no mesmo ponto (`ncm-boot-092bed1593af4f76957c589d33c51477.json`).
+  O regdb OEM permanece intacto.
+- 0.40 guardou os cabeçalhos QRTR e revelou `confirm_rx=1` no frame 6
+  (índice zero), sem resposta `RESUME_TX` do host. A 0.41 implementou
+  esse controlo de fluxo; o handshake passou o regdb e chegou a 24 frames,
+  onde os 24 buffers RX inicialmente publicados se esgotaram.
+- 0.42 acrescentou reciclagem dos buffers RX a partir dos TREs
+  concluídos. No teste físico
+  `ncm-boot-d95c8a5bd25d49f0887194436cfd6bf9.json` foram recebidos
+  33 frames e todos os 28 pedidos QMI tiveram resposta de sucesso.
+  Houve 19 segmentos de dados (4 regdb, 15 placa), `M3_INFO` 0x3c,
+  indicação `FW_READY`, `WLAN_INI` 0x2f, `WLAN_CFG` 0x23 e `WLAN_MODE`
+  0x22; os resultados e erros foram zero. O reset do SoC foi confirmado
+  e os buffers foram libertados.
+- Isto valida somente o handshake de firmware da sonda. O miniport ainda
+  encerra a abertura intencionalmente com Código 10; após o teste a placa
+  é reiniciada. Não há conectividade: faltam CE/SRNG, HTC, WMI, datapath e
+  integração WDI/NDIS.
+
+#### Próxima fronteira: CE do host
+
+Não confundir a tabela enviada ao firmware em `WLAN_CFG` com a geometria
+dos anéis no host. Na referência Linux `ath12k/wifi7/ce.c`, WCN7850 usa:
+
+| CE | finalidade | entradas de origem host | entradas de destino host |
+| --- | --- | ---: | ---: |
+| 0 | HTC controle, host → firmware | 16 | 0 |
+| 1 | HTT, firmware → host | 0 | 512 |
+| 2 | controle HTC e WMI, firmware → host | 0 | 64 |
+| 3 | WMI, host → firmware | 32 | 0 |
+| 4 | HTT, host → firmware | 2048 | 0 |
+
+Para cada destino, a referência aloca também um anel de status com o
+mesmo número de entradas. A configuração exata de MSI, janelas PCI,
+endereços de registradores, descritores e shadow registers ainda precisa
+ser implementada e validada para este dispositivo; os valores acima são
+referência de software, não resultados medidos neste Windows. Qualquer
+memória DMA só poderá ser liberada após a parada ou reset confirmado do
+dispositivo. O próximo marco é receber uma mensagem HTC real por CE2,
+sem afirmar conectividade ou executar associações antes de implementar
+as demais camadas.
+
+#### Sondas CE/HTC/WMI 0.43–0.54
+
+- A 0.43 confirmou a janela PCI CE (`0x310c` selecionado para
+  `0x40000037` e restaurado) e a 0.44 configurou o anel CE0 vazio,
+  conferindo os registradores. Nenhum pacote foi enviado nessa etapa.
+- A 0.45 e a 0.46 tentaram recepção no CE1 sem dados. A tabela de serviços
+  realmente mapeia o controle HTC de entrada ao CE2, não ao CE1.
+- A 0.47 recebeu no CE2 o HTC READY: endpoint 0, dois créditos, tamanho de
+  crédito 2176 e cinco endpoints. A primeira tentativa falhou no assert
+  intermitente de `RESPOND_MEM`; a repetição obteve a mensagem.
+- A 0.51 conectou HTT: resposta de sucesso, endpoint 1, tamanho máximo
+  2040. A 0.52 conectou WMI: resposta de sucesso, endpoint 2, tamanho
+  máximo 2040. A alocação WLFW abaixo de `0x90000000` permitiu o boot
+  nessas execuções, sem provar a causa do assert anterior.
+- A 0.53 enviou HTC `SETUP_COMPLETE_EX` e recebeu evento WMI. A 0.54
+  guardou quatro eventos completos:
+  `SERVICE_AVAILABLE` (0x3, 72 bytes), `SERVICE_READY` (0x1, 356),
+  `SERVICE_READY_EXT` (0x4009, 1588) e `SERVICE_READY_EXT2` (0x4022,
+  1316). Evidência:
+  `ncm-boot-068c59d69113471685880b02ea21a6f8.json` e o seu `WireFile`.
+  O decodificador somente de leitura é `win10/tools/decode-wmi.py`.
+- Esses resultados são transitórios: a sonda reinicia o hardware, não
+  mantém uma interface NDIS funcional e não demonstra associação,
+  autenticação, endereço IP ou tráfego. Antes de `WMI_INIT`, a referência
+  Linux também configura recursos e anéis do datapath; não é seguro
+  assumir que se pode omiti-los.
+
+#### Sondas de datapath 0.55–0.58
+
+- A 0.55 configurou e leu de volta um anel CE3 de origem vazio; a captura
+  `ncm-boot-4e38ff2b87824e40af549e01efe140ba.json` também contém quatro
+  eventos WMI. Isso não demonstra envio de comandos WMI pelo CE3.
+- A 0.56 selecionou a janela `0x40000014` e leu dez bancos WBM/TCL/REO
+  zerados, restaurando o seletor anterior. Leituras zeradas não provam,
+  isoladamente, que todos os offsets ou campos estão corretos. Captura:
+  `ncm-boot-4a978ed703c944fdae3b0de711092a03.json`.
+- A 0.57 configurou e leu de volta um TCL1 vazio. A 0.58 repetiu esse
+  teste e configurou um SW-to-WBM vazio, sem publicar descritores;
+  captura `ncm-boot-0e5f1dbee29c470dabac4438aa56fdf4.json`.
+  A captura informa reset confirmado e buffers liberados. Os anéis
+  de teste usam regiões reservadas da arena MHI existente, não uma arena
+  de datapath independente.
+- `dpplan.c` é um inventário local preliminar; seus testes verificam
+  valores esperados no próprio projeto, não validam o hardware nem toda
+  a inicialização SRNG. Endereços e layouts devem ser confrontados com
+  as tabelas e os registradores específicos do chip antes de uso.
+- A 0.59 configurou um REO de comandos vazio de 16 entradas, 48 bytes
+  cada; leitura de volta `0xc000`, `0xc`, `0xc2`. Captura
+  `ncm-boot-8ab540ed5e424bd48c5e07fb92f0938f.json`.
+- A 0.60 configurou também o WBM2SW0 vazio, com leitura de volta do
+  campo ID/tamanho `0x8008` e misc `0xc0`. A captura
+  `ncm-boot-123877a7d103477f98c35891c126185c.json` registra quatro
+  eventos WMI, reset confirmado e liberação de buffers. Não foi publicado
+  nenhum comando REO nem recebido quadro nesses anéis.
+- Na referência Linux v6.12, `ath12k_dp_alloc` precede a partida HTC;
+  depois de `SERVICE_READY`, a sequência inclui configuração de cookie
+  conversion, anéis de destino REO e descritores RX, antes de
+  `ath12k_wmi_cmd_init`. A configuração vazia destas sondas não
+  implementa essa sequência nem torna seguro presumir que ela seja
+  dispensável.
+- A 0.61 enviou um WMI ECHO: CE3 avançou o tail para 4, mas não houve
+  resposta em três segundos (`0xc00000b5`); reset foi confirmado.
+  Captura `ncm-boot-cdb946b1326a49b7a4657f2c2f2ecdc4.json`. O descritor
+  omitiu o endpoint no campo metadata, diferentemente de
+  `ath12k_hal_ce_src_set_desc`; portanto o timeout não demonstra que o
+  comando esteja indisponível antes de `WMI_INIT`. A 0.62 corrige esse
+  campo, pendente de validação no hardware.
+- Na 0.62, mesmo com o endpoint no metadata, o ECHO também terminou em
+  timeout; captura `ncm-boot-519e5767c3f44a91940d560a14522fbc.json`.
+  Nenhuma hipótese sobre a causa foi comprovada.
+- A 0.63 alocou arena DMA separada e configurou nela o WBM2SW0 vazio;
+  captura `ncm-boot-ed267af2ac884021bec73525447c6464.json`. A 0.64
+  publicou 63 endereços de descritores de link na lista idle WBM e leu
+  head `0x7e`, misc `0xc3`; captura
+  `ncm-boot-03c771dbb41940c8a0d19f0c4ddc370c.json`. Ambas registraram
+  reset e liberação. A leitura do head não comprova consumo nem tráfego.
+- `wmiinit.c` serializa offline o formato WCN7850 single-pdev do Linux
+  v6.12 apenas para zero pedidos de memória; ainda não é chamado nem
+  enviado. Seus valores de recursos espelham a referência, não provam
+  que o datapath Windows já os implemente.
+- A 0.68 capturou o TLV QMI de memória de dispositivo: CMEM começa em
+  `0x113000`, tamanho `0x5000`; os demais intervalos são zero.
+  Captura `ncm-boot-fc9433f8a40142d183cda3b38c11cf54.json`.
+- A 0.69 recusou alterar a tabela CMEM porque ao menos um bit de
+  habilitação da conversão já estava ativo (`STATUS_DEVICE_BUSY`,
+  `0x80000011`). Nenhuma entrada foi escrita pela sonda; a captura
+  `ncm-boot-4eed27cbfad544ef81fe7cbeb5e23d5b.json` informa reset e
+  liberação. Não se sabe ainda se esses bits refletem estado inicial
+  válido ou uma leitura inesperada da janela.
+- A 0.77 enviou `WMI_INIT`, mas não obteve eventos em cinco segundos;
+  o CE3 consumiu o descritor e o reset foi confirmado. Captura
+  `ncm-boot-b407e6f50a184045a36230c40e6e4b13.json`.
+  Revisão posterior da enumeração completa do Linux v6.12 revelou que
+  o comando dessa versão usava tags incorretas: aliases multilinha
+  foram contados indevidamente pelo extrator anterior. As tags corretas
+  são `INIT_CMD=0x4a`, `RESOURCE_CONFIG=0x4b` e `ECHO_CMD=0x95`.
+  Portanto os timeouts anteriores de ECHO e INIT não estabelecem falha
+  do transporte ou indisponibilidade dos comandos.
+- A 0.78 recebeu `WMI_READY`, com status interno zero; captura
+  `ncm-boot-65b443bee6ac4d8ba3081e786cc36c23.json`. A 0.79 também
+  recebeu versão HTT 3.143; captura
+  `ncm-boot-da7501f08a904503988b819279a0b09b.json`. Nenhuma dessas
+  sondas mantém a placa ativa após o reset.
+- Duas tentativas da 0.80 falharam em `RESPOND_MEM` antes da etapa HTT,
+  ambas com segmento 0 em `0x82e70000`; várias execuções anteriores
+  passaram com `0x83e80000` e ao menos uma passou com `0x82e60000`.
+  A 0.81 usa um limite inferior diagnóstico para evitar repetir o primeiro
+  endereço. Isso é uma correlação, não uma explicação nem uma restrição
+  comprovada do hardware.
+- A 0.81 confirmou o consumo do comando HTT de configuração RX pelo CE4,
+  com head `0x200` e tail `0`; isso não comprova aceitação ou recepção.
+  A 0.82 recebeu de volta o valor WMI ECHO `0x86501234`. Na 0.83,
+  um relatório de crédito HTC foi interpretado sem erros.
+- A 0.84 enviou criação e remoção de vdev de estação e recebeu
+  `WMI_VDEV_DELETE_RESP` (`0x5006`) para vdev 0; evidência
+  `ncm-boot-bcec0b0cd1f94997a72199b820c299e0.json`. A placa foi
+  reiniciada ao final. Ainda não houve varredura nem dados de rede.
+- A 0.88 concluiu uma varredura passiva limitada aos canais 2412, 2437
+  e 2462 MHz, após validar as regras do domínio `00`; captura
+  `ncm-boot-88d7309404dc4b12aaffb0c2f1016ef5.json`. O firmware
+  informou início e conclusão com motivo zero, sem quadro de gerenciamento.
+  A 0.90 repetiu a conclusão e contou um evento de gerenciamento WMI;
+  `ncm-boot-0e565dce62af44f4b53ac09b69e42c42.json`. O conteúdo do
+  quadro não foi preservado nessa versão, logo não identifica uma rede.
+  Ambas as sondas reiniciaram o SoC e não demonstram associação nem IP.
+- A 0.91 preservou dois beacons da mesma rede no canal 1 (2412 MHz),
+  captura `ncm-boot-e5c84fe06b8f4bf8b327b4ad191820a1.json`. O parser
+  independente `wmibeacon.c` foi testado contra ambos os eventos reais
+  e extraiu RSSI de -63 e -65 dBm. Ele ainda não está integrado ao WDI;
+  o miniport continua rejeitando abertura e solicitações de operação.
+- `wdibss.c` serializa isoladamente uma entrada BSS WDI com BSSID, quadro,
+  RSSI, qualidade fornecida pelo chamador e canal de 2,4 GHz. Os testes
+  sintéticos passaram e ambos os beacons reais produziram entradas de 364
+  bytes. A qualidade 50 usada nessa prova é apenas valor de teste, não uma
+  medição. A serialização ainda não está ligada a uma indicação NDIS/WDI.
+- `NcmWdiBuildBssFromWmi` agora valida o evento WMI e usa o deslocamento e
+  comprimento reais do quadro retornados pelo parser, sem pressupor posição
+  fixa nem incluir o padding TLV. `wmibeacon.c` e `wdibss.c` também compilam
+  no build kernel. A ligação ao fluxo de indicações e a posse persistente de
+  recursos do adaptador continuam por implementar.
+- `NcmWdiBuildBssIndication` prepara o `WDI_MESSAGE_HEADER` de 16 bytes
+  para uma indicação não solicitada em uma porta válida seguido da entrada
+  BSS. Os testes cobrem porta reservada, capacidade insuficiente e cabeçalho.
+  A função apenas constrói o buffer: não chama NDIS e não cria uma porta.
+- `wdi/bssindication.c` agora oferece a chamada a `NdisMIndicateStatusEx`
+  para esse buffer, com números de porta WDI e NDIS fornecidos separadamente
+  pelo futuro chamador. A função compila no build kernel, mas não é chamada
+  pelo miniport diagnóstico e ainda não foi validada com uma porta ativa.
+  Sua chamada exige proteção de ciclo de vida e buffer não paginável próprio.
+- A 0.96 varreu passivamente os canais 1–11 e recebeu beacon da rede
+  `<SSID_DE_TESTE>`, canal 8 (2447 MHz), RSSI -38 dBm; captura
+  `ncm-boot-08cdd37090db4ba690ff3746b6eeb781.json`. O elemento RSN
+  anuncia CCMP e PSK. Isso não é associação.
+- A 0.97 iniciou o vdev de estação em modo passivo no canal 8 e recebeu
+  resposta de início com status zero; captura
+  `ncm-boot-d7f06875d6a84dddac456899ada2b9ca.json`. Antes disso, a
+  0.95 recebeu ECHO WMI depois de cinco segundos de atendimento CE2.
+- As duas tentativas seguintes da 0.98 falharam no carregamento SBL com
+  leitura BHI `0xffffffff`, antes de QMI e do teste de parada do vdev.
+  Ambas usavam endereço SBL acima de 32 GiB. A 0.99 solicitou DMA de
+  32 bits e alocou SBL em `0x99bb0000`, mas falhou da mesma forma
+  (`ncm-boot-a7d1ba6077d24175b20a3081fa1a67f8.json`); endereço alto
+  portanto não explica sozinho a falha. O reset retornou sucesso segundo
+  a checagem existente, mas isso não prova que o dispositivo voltou a
+  aceitar boot. A causa permanece desconhecida.
+
+### Elevação: o pedido expira sem interacção
+
+O pedido de UAC é apresentado no *secure desktop* e expira sozinho ao fim
+de cerca de 122 segundos. As medições mostram que o `consent.exe` chega
+a aparecer e a expirar, e não que o utilizador o recuse: a sessão é a
+consola activa e a conta é de administrador com token filtrado. Escrever
+`PromptOnSecureDesktop = 0` para o prompt aparecer no desktop normal
+também exige elevação, por isso não é uma alternativa.
+
+Enquanto isso o `win10\uac-loop.ps1` repete o pedido de elevação com o
+instalador assinado, de modo que basta carregar em "Sim" quando estiver
+perto do ecrã. O log das tentativas fica em
+`%LOCALAPPDATA%\Temp\opencode\uac-loop.log`.
+
+

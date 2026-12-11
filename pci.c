@@ -41,6 +41,19 @@ NTSTATUS NcmQueryResetTypes(NDIS_HANDLE adapter, PULONG supported)
     return status;
 }
 
+_IRQL_requires_(PASSIVE_LEVEL)
+NDIS_STATUS NcmReadPciConfig(NDIS_HANDLE adapter, PCI_COMMON_CONFIG *config)
+{
+    ULONG bytesRead;
+
+    RtlZeroMemory(config, sizeof(*config));
+    bytesRead = NdisMGetBusData(adapter, PCI_WHICHSPACE_CONFIG, 0,
+                                config, sizeof(*config));
+    if (bytesRead < PCI_COMMON_HDR_LENGTH)
+        return NDIS_STATUS_ADAPTER_NOT_FOUND;
+    return NDIS_STATUS_SUCCESS;
+}
+
 NDIS_STATUS
 NcmDecodeBar0(const PCI_COMMON_CONFIG *config, PULONGLONG busAddress)
 {

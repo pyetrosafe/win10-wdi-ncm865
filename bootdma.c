@@ -12,6 +12,7 @@ C_ASSERT(NcmMaxSegments * sizeof(NcmFirmwareVectorEntry) <= NcmSegmentBytes);
 typedef struct {
     PVOID base;
     PHYSICAL_ADDRESS logical;
+    ULONGLONG address;
     ULONG bytes;
 } NcmCommonBuffer;
 
@@ -21,7 +22,11 @@ struct NcmBootDma {
     ULONG allocated;
     ULONGLONG sblAddress;
     ULONGLONG vectorAddress;
+    ULONGLONG lastSegmentAddress;
     ULONG vectorBytes;
+    PVOID vectorCpu;
+    PVOID segmentCpu[NcmMaxSegments];
+    ULONG segmentCount;
 };
 
 static NTSTATUS NcmAllocateSegment(NcmBootDma *dma, ULONG bytes,
@@ -43,10 +48,15 @@ static NTSTATUS NcmAllocateSegment(NcmBootDma *dma, ULONG bytes,
     offset = (ULONG)((0ULL - base) & (NcmDmaAlignment - 1));
     if (base > UINT64_MAX - offset - (bytes - 1))
         return STATUS_INTEGER_OVERFLOW;
+    // Keep boot vectors and all referenced image bytes in the 32-bit DMA
+    // aperture. Reject an adapter that does not honor the requested width.
+    if (base + offset + bytes - 1 > UINT32_MAX)
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
     // Both views refer to the same byte. Only the device view needs 16 KiB
     // alignment; common buffers and this offset preserve vector CPU alignment.
     segment->cpuAddress = (PUCHAR)buffer->base + offset;
     segment->deviceAddress = base + offset;
+    buffer->address = base + offset;
     segment->capacity = bytes;
     return STATUS_SUCCESS;
 }
@@ -92,7 +102,10 @@ NTSTATUS NcmPrepareBootDma(PDEVICE_OBJECT pdo, const void *image, SIZE_T bytes,
     device.Master = TRUE;
     device.ScatterGather = TRUE;
     device.Dma32BitAddresses = TRUE;
-    device.Dma64BitAddresses = TRUE;
+    // Recent SBL transfers above 32 GiB failed while lower addresses worked.
+    // Request a 32-bit adapter as a conservative diagnostic, not as proof
+    // that 32 GiB is the device's actual hardware limit.
+    device.Dma64BitAddresses = FALSE;
     device.InterfaceType = PCIBus;
     device.MaximumLength = NcmSegmentBytes + NcmDmaAlignment - 1;
     dma->adapter = IoGetDmaAdapter(pdo, &device, &mapRegisters);
@@ -118,7 +131,12 @@ NTSTATUS NcmPrepareBootDma(PDEVICE_OBJECT pdo, const void *image, SIZE_T bytes,
     }
     dma->sblAddress = segments[0].deviceAddress;
     dma->vectorAddress = vector.deviceAddress;
+    dma->lastSegmentAddress = segments[count - 1].deviceAddress;
     dma->vectorBytes = (ULONG)staged;
+    dma->vectorCpu = vector.cpuAddress;
+    dma->segmentCount = (ULONG)count;
+    for (i = 0; i < count; ++i)
+        dma->segmentCpu[i] = segments[i].cpuAddress;
     *out = dma;
     return STATUS_SUCCESS;
 
@@ -137,7 +155,35 @@ ULONGLONG NcmBootDmaVectorAddress(const NcmBootDma *dma)
     return dma->vectorAddress;
 }
 
+ULONGLONG NcmBootDmaLastSegmentAddress(const NcmBootDma *dma)
+{
+    return dma->lastSegmentAddress;
+}
+
 ULONG NcmBootDmaVectorBytes(const NcmBootDma *dma)
 {
     return dma->vectorBytes;
+}
+
+BOOLEAN NcmBootDmaVectorEntry(const NcmBootDma *dma, ULONG index,
+                              ULONGLONG *deviceAddress, ULONGLONG *length)
+{
+    ULONG count;
+    const NcmFirmwareVectorEntry *entry;
+    if (!dma || !dma->vectorCpu || !deviceAddress || !length)
+        return FALSE;
+    count = dma->vectorBytes / (ULONG)sizeof(NcmFirmwareVectorEntry);
+    if (index >= count)
+        return FALSE;
+    entry = &((const NcmFirmwareVectorEntry *)dma->vectorCpu)[index];
+    *deviceAddress = entry->deviceAddress;
+    *length = entry->length;
+    return TRUE;
+}
+
+const void *NcmBootDmaSegmentData(const NcmBootDma *dma, ULONG index)
+{
+    if (!dma || index >= dma->segmentCount)
+        return NULL;
+    return dma->segmentCpu[index];
 }

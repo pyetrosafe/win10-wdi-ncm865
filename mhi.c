@@ -22,18 +22,17 @@ NDIS_STATUS NcmReadTransferState(NDIS_HANDLE adapter, NcmTransferState *state)
     if (!bar)
         return NDIS_STATUS_RESOURCES;
     result.bhiOffset = READ_REGISTER_ULONG((PULONG)(bar + 0x28));
-    result.bhieOffset = READ_REGISTER_ULONG((PULONG)(bar + 0x2c));
-    if (!result.bhiOffset || !result.bhieOffset ||
-        ((result.bhiOffset | result.bhieOffset) & 3) ||
-        result.bhiOffset > mapped - 0x30 || result.bhieOffset > mapped - 0x48) {
+    result.bhieVectorLow = READ_REGISTER_ULONG((PULONG)(bar + 0x2c));
+    if (!result.bhiOffset || ((result.bhiOffset) & 3) ||
+        result.bhiOffset > mapped - 0x30) {
         status = NDIS_STATUS_DEVICE_FAILED;
     } else {
         result.mhiStatus = READ_REGISTER_ULONG((PULONG)(bar + 0x48));
         result.executionEnvironment = READ_REGISTER_ULONG((PULONG)(bar + result.bhiOffset + 0x28));
         result.bhiStatus = READ_REGISTER_ULONG((PULONG)(bar + result.bhiOffset + 0x2c));
-        result.bhieTxStatus = READ_REGISTER_ULONG((PULONG)(bar + result.bhieOffset + 0x44));
+        result.bhieVectorDoorbell = READ_REGISTER_ULONG((PULONG)(bar + result.bhiOffset + 0x160));
         if (result.mhiStatus == MAXULONG || result.executionEnvironment == MAXULONG ||
-            result.bhiStatus == MAXULONG || result.bhieTxStatus == MAXULONG)
+            result.bhiStatus == MAXULONG || result.bhieVectorDoorbell == MAXULONG)
             status = NDIS_STATUS_DEVICE_FAILED;
         else
             *state = result;

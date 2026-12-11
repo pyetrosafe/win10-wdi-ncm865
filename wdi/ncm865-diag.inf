@@ -3,7 +3,7 @@ Signature   = "$Windows NT$"
 Class       = Net
 ClassGuid   = {4d36e972-e325-11ce-bfc1-08002be10318}
 Provider    = %Provider%
-DriverVer   = 12/08/2026,0.2.3.0
+DriverVer   = 12/10/2026,0.99.4.0
 CatalogFile = ncm865-diag.cat
 PnpLockdown = 1
 
@@ -26,6 +26,13 @@ AddReg             = Interfaces
 HKR,Ndi\Interfaces,UpperRange,0,"ndis5"
 HKR,Ndi\Interfaces,LowerRange,0,"wlan,ethernet"
 
+[Probe.NT.HW]
+AddReg = ProbeMsi
+
+[ProbeMsi]
+HKR,"Interrupt Management\MessageSignaledInterruptProperties",MSISupported,0x00010001,1
+HKR,"Interrupt Management\MessageSignaledInterruptProperties",MessageNumberLimit,0x00010001,1
+
 [Probe.NT.Services]
 AddService = ncm865diag,0x2,ProbeService
 
@@ -42,6 +49,9 @@ DriverFiles = 13
 [DriverFiles]
 ncm865-diag.sys
 wlanfw20.mbn
+regdb.bin
+bdwlan_wcn785x_2p0_ncm865.elf
+phy_ucode20.elf
 
 [SourceDisksNames]
 1 = %Media%
@@ -49,6 +59,9 @@ wlanfw20.mbn
 [SourceDisksFiles]
 ncm865-diag.sys = 1
 wlanfw20.mbn = 1
+regdb.bin = 1
+bdwlan_wcn785x_2p0_ncm865.elf = 1
+phy_ucode20.elf = 1
 
 [Strings]
 Provider = "NCM865 local development"

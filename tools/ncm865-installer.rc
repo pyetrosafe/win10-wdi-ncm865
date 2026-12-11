@@ -1,0 +1,31 @@
+#include <windows.h>
+
+#define NCM_VERSION 0,4,0,0
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION NCM_VERSION
+PRODUCTVERSION NCM_VERSION
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0x0L
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "NCM865 Project"
+            VALUE "FileDescription",  "NCM865 Wi-Fi Driver Installer"
+            VALUE "FileVersion",      "0.4.0.0"
+            VALUE "InternalName",     "ncm865-installer"
+            VALUE "OriginalFilename", "NCM865 Wi-Fi Driver Installer.exe"
+            VALUE "ProductName",      "NCM865 Wi-Fi Driver for Windows 10"
+            VALUE "ProductVersion",   "0.4.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
