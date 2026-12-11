@@ -107,3 +107,8 @@ desktop.ini
 *~
 *.swp
 *.swo
+
+# ==========================================
+# Intligência Artificial - Temporários
+# ==========================================
+.scripts/agent-cooldowns.json
