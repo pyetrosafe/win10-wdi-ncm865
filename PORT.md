@@ -1,3 +1,23 @@
+## Estado Executivo Atual (Handoff)
+
+- **Versão Atual Testada:** `v0.99.4` — boot completo BHI/BHIe, 28 trocas QMI, WMI/HTT ativos, datapath configurado, scan passivo real e ciclo `vdev` (`start -> stop -> delete`) com reset limpo.
+- **O que já está validado:**
+  - Identificação PCI/BAR0 e leitura de registradores BHI/MHI em hardware real.
+  - Preparação nativa de `wlanfw20.mbn` via common buffers DMA e pulso de reset global do SoC.
+  - Boot completo BHI/BHIe e conclusão das 28 trocas QMI.
+  - Canais WMI/HTT ativos e datapath configurado.
+  - Scan passivo real com detecção de redes e ciclo `vdev` (`start -> stop -> delete`) com reset limpo.
+- **Próximo Passo Imediato:**
+  - Criar peer da rede alvo.
+  - Implementar autenticação/associação WPA2-PSK (CCMP).
+  - Ativar data path TX/RX.
+  - Expor a porta WDI de forma persistente sem executar reset ao final da abertura.
+- **Regras Críticas de Segurança e Hardware:**
+  - Manter reset seguro do dispositivo antes de liberar memória DMA (common buffers).
+  - Nunca publicar dados sensíveis no repositório: SSIDs reais, senhas, endereços MAC, Instance IDs ou caminhos locais absolutos de máquina/usuário.
+
+---
+
 # NCM865 no Windows 10: estado do port
 
 Alvo: `PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B`, Windows 10 x64 build 19045.
