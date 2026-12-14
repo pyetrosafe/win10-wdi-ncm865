@@ -4762,6 +4762,7 @@ static NTSTATUS NcmBootResourcesStartQmi(NcmBootResources *resources,
                              dump->qmiTrace, &resources->ipcr, 5000);
     if (NT_SUCCESS(status) && status != STATUS_SUCCESS)
         status = STATUS_DEVICE_NOT_READY;
+    dump->ipcr[NcmIpcrStatus] = (ULONG)status;
     (void)NcmStartupFinishQmi(&resources->startup, status == STATUS_SUCCESS);
     return status;
 }
@@ -4858,6 +4859,8 @@ struct NcmIpcrDiagnosticWorker {
     NcmQmiWireEvidence *wire;
     NcmWmiBeaconSink beaconSink;
     PVOID sinkContext;
+    VOID (*completed)(PVOID);
+    PVOID completedContext;
     KEVENT stopEvent;
     KEVENT resourcesReleased;
     HANDLE thread;
@@ -4893,6 +4896,11 @@ static VOID NcmIpcrDiagnosticThread(PVOID context)
             break;
     }
     worker->status = status;
+    // The completion callback is the final access to caller-owned objects
+    // (for example rundown protection) and runs exactly once, before the
+    // resourcesReleased signal and thread termination, on every exit path.
+    if (worker->completed)
+        worker->completed(worker->completedContext);
     // This is the final access to worker and all borrowed resources. The
     // waiter retains them even if waiting for the thread handle fails.
     KeSetEvent(&worker->resourcesReleased, IO_NO_INCREMENT, FALSE);
@@ -4904,6 +4912,7 @@ NTSTATUS NcmIpcrWorkerStart(NcmBootResources *resources,
                              volatile LONG *stopFlag,
                              NcmProbeDump *dump, NcmQmiWireEvidence *wire,
                              NcmWmiBeaconSink beaconSink, PVOID sinkContext,
+                             VOID (*completed)(PVOID), PVOID completedContext,
                              NcmIpcrDiagnosticWorker **result)
 {
     NcmIpcrDiagnosticWorker *worker;
@@ -4935,6 +4944,8 @@ NTSTATUS NcmIpcrWorkerStart(NcmBootResources *resources,
     worker->wire = wire;
     worker->beaconSink = beaconSink;
     worker->sinkContext = sinkContext;
+    worker->completed = completed;
+    worker->completedContext = completedContext;
     worker->status = STATUS_DEVICE_NOT_READY;
     worker->stats.revision = 1;
     KeInitializeEvent(&worker->stopEvent, NotificationEvent, FALSE);
@@ -5025,7 +5036,8 @@ static NTSTATUS NcmBootResourcesRunIpcrWorker(NcmBootResources *resources,
     NcmIpcrDiagnosticWorker *worker = NULL;
     NTSTATUS status, waitStatus, workerStatus = STATUS_DEVICE_NOT_READY;
     LARGE_INTEGER duration;
-    status = NcmIpcrWorkerStart(resources, stopFlag, dump, wire, NULL, NULL, &worker);
+    status = NcmIpcrWorkerStart(resources, stopFlag, dump, wire, NULL, NULL,
+                                 NULL, NULL, &worker);
     if (status != STATUS_SUCCESS)
         return status;
     duration.QuadPart = -5000LL * 10000;
@@ -5044,7 +5056,8 @@ static NTSTATUS NcmBootResourcesPrepare(NcmBootResources *resources,
                                         PDEVICE_OBJECT pdo,
                                         PDRIVER_OBJECT driver,
                                         volatile LONG *stopFlag,
-                                        PCI_COMMON_CONFIG *pci, PVOID *image)
+                                        PCI_COMMON_CONFIG *pci, PVOID *image,
+                                        BOOLEAN reserveWlfwArena)
 {
     ULONG bytes = 0;
     NTSTATUS status;
@@ -5057,9 +5070,11 @@ static NTSTATUS NcmBootResourcesPrepare(NcmBootResources *resources,
     status = NcmLoadBootImage(driver, image, &bytes);
     if (!NT_SUCCESS(status))
         return status;
-    status = NcmWlfwReserveMemory(&resources->wlfwMemory);
-    if (!NT_SUCCESS(status))
-        return status;
+    if (reserveWlfwArena) {
+        status = NcmWlfwReserveMemory(&resources->wlfwMemory);
+        if (!NT_SUCCESS(status))
+            return status;
+    }
     status = NcmPrepareBootDma(pdo, *image, bytes, &resources->bootDma);
     if (!NT_SUCCESS(status))
         return status;
@@ -5114,13 +5129,22 @@ NTSTATUS NcmBootResourcesBringupQmi(NcmBootResources *resources,
     dump->ipcr[NcmIpcrRxStartStatus] = (ULONG)STATUS_DEVICE_NOT_READY;
     dump->ipcr[NcmIpcrMemAllocStatus] = (ULONG)STATUS_DEVICE_NOT_READY;
     dump->ipcr[NcmIpcrTargetBoardId] = NcmQmiBoardIdDefault;
-    status = NcmBootResourcesPrepare(resources, pdo, driver, stopFlag, &pci, &image);
+    // Allocate the requested WLFW regions separately during RESPOND_MEM.
+    status = NcmBootResourcesPrepare(resources, pdo, driver, stopFlag, &pci, &image, FALSE);
     if (status == STATUS_SUCCESS)
         status = NcmBootResourcesStart(resources, pdo, &pci, stopFlag, dump,
                                        rddm, &controlCursor);
-    if (status == STATUS_SUCCESS)
+    if (status == STATUS_SUCCESS) {
         status = NcmBootResourcesStartQmi(resources, driver, stopFlag, dump,
-                                          wire, &controlCursor);
+                                           wire, &controlCursor);
+        if (status == STATUS_IO_DEVICE_ERROR && rddm->token &&
+            (!stopFlag || !InterlockedCompareExchange(stopFlag, 0, 0)) &&
+            !InterlockedCompareExchange(resources->removed, 0, 0)) {
+            ULONG mhi = NcmWindowRead(&resources->window, NcmMhiStatusRegister);
+            if (mhi != MAXULONG && (mhi & NcmMhiStatusSysErrMask))
+                NcmReadRddm(&resources->window, &resources->contexts, stopFlag, rddm);
+        }
+    }
     if (image)
         NcmReleaseBootImage(image);
     if (NT_SUCCESS(status) && status != STATUS_SUCCESS)
@@ -5314,7 +5338,7 @@ NTSTATUS NcmRunBootProbe(NDIS_HANDLE adapter, PDEVICE_OBJECT pdo,
     dump->final[NcmProbeFinalInitBhiStatus] =
         NcmWindowRead(window, window->bhiOffset + NcmBhiStatus);
 
-    status = NcmBootResourcesPrepare(resources, pdo, driver, stopFlag, &pci, &image);
+    status = NcmBootResourcesPrepare(resources, pdo, driver, stopFlag, &pci, &image, TRUE);
     if (!NT_SUCCESS(status))
         goto done;
 

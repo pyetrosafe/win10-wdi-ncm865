@@ -98,13 +98,14 @@ $wireRaw = Get-ItemPropertyValue -LiteralPath $info.Path -Name 'Ncm865QmiWireRes
 $lifecycleStats = $null
 if ($Lifecycle -and $dump) {
     $metrics = Get-ItemPropertyValue -LiteralPath $info.Path -Name 'Ncm865LifecycleMetrics' -ErrorAction SilentlyContinue
-    if ($metrics -and $metrics.Length -eq 16 -and
+    if ($metrics -and $metrics.Length -eq 20 -and
         [BitConverter]::ToUInt32([byte[]]$metrics, 0) -eq 1) {
         $lifecycleStats = [pscustomobject]@{
             Revision = 1
             Ce2Passes = [BitConverter]::ToUInt32([byte[]]$metrics, 4)
             Ce2Completions = [BitConverter]::ToUInt32([byte[]]$metrics, 8)
             Ce2Reposted = [BitConverter]::ToUInt32([byte[]]$metrics, 12)
+            BssIndicated = [BitConverter]::ToUInt32([byte[]]$metrics, 16)
         }
     }
 }

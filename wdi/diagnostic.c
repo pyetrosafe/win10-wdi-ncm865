@@ -4,7 +4,51 @@
 #include "../bhiio.h"
 #include "../mhiboot.h"
 #include "../rddmassert.h"
+#include "../tal.h"
+#include "../wdicaps.h"
+#include "bssindication.h"
 #include <dot11wdi.h>
+
+// Close-time evidence: scalars only, safe to persist without redaction.
+typedef struct {
+    ULONG workerStatus;
+    ULONG joinStatus;
+    ULONG releaseStatus;
+    NcmIpcrWorkerStats stats;
+} NCM865_CLOSE_METRICS;
+
+typedef struct {
+    ULONG revision;
+    ULONG stage;
+    ULONG status;
+    ULONG mhiStatus;
+    ULONG commandStatus;
+    ULONG ipcrStatus;
+    ULONG qmiStep;
+    ULONG qmiReceived;
+    ULONG rddmStatus;
+    ULONG discardStatus;
+    ULONG qmiSent;
+    ULONG memReady;
+    ULONG assertFound;
+    ULONG assertFunction;
+    ULONG assertCaller;
+    ULONG assertLine;
+} NCM865_OPEN_METRICS;
+
+// One persistent WDI open session. The worker holds its own rundown
+// acquisition (released by its completion callback), so NcmPnp waits for the
+// running service before NcmFree may destroy the adapter. On surprise removal
+// the worker exits by itself and the session memory is intentionally leaked
+// (small, scalars plus evidence buffers) instead of freeing objects the
+// exiting worker may still reference.
+typedef struct NcmOpenSession {
+    NcmBootResources *boot;
+    NcmIpcrDiagnosticWorker *worker;
+    NcmWdiBssSink *sink;
+    NcmProbeDump *dump;
+    NcmQmiWireEvidence *wire;
+} NcmOpenSession;
 
 typedef struct {
     NDIS_HANDLE handle;
@@ -14,6 +58,15 @@ typedef struct {
     volatile LONG removed;
     volatile LONG stopRequested;
     volatile LONG probePending;
+    volatile LONG firstUnsupportedOid;
+    volatile LONG capabilitiesCalls;
+    volatile LONG capabilitiesStatus;
+    volatile LONG talInitStatus;
+    volatile LONG talApiRevision;
+    volatile LONG talStartCalls;
+    NcmOpenSession *volatile session;
+    TAL_TXRX_HANDLE tal;
+    UCHAR mac[6]; /* per-boot locally administered; never persisted */
 } NcmAdapter;
 
 static NDIS_HANDLE driverHandle;
@@ -26,10 +79,12 @@ static MINIPORT_WDI_ALLOCATE_ADAPTER NcmAllocate;
 static MINIPORT_WDI_FREE_ADAPTER NcmFree;
 static MINIPORT_WDI_OPEN_ADAPTER NcmOpen;
 static MINIPORT_WDI_CLOSE_ADAPTER NcmClose;
-static MINIPORT_WDI_TAL_TXRX_INITIALIZE NcmTalInitialize;
-static MINIPORT_WDI_TAL_TXRX_DEINITIALIZE NcmTalDeinitialize;
+/* NcmTalInitialize/NcmTalDeinitialize come from ../tal.h with the exact WDI
+ * handler signatures; no local declaration is needed.
+ */
 static MINIPORT_WDI_ADAPTER_HANG_DIAGNOSE NcmHangDiagnose;
 static NDIS_IO_WORKITEM_FUNCTION NcmProbe;
+static VOID NcmSessionWorkerCompleted(PVOID context);
 
 static VOID NcmRunRequestedReset(HANDLE key, NDIS_HANDLE adapter)
 {
@@ -167,13 +222,18 @@ static BOOLEAN NcmProbeMessageIsr(NDIS_HANDLE context, ULONG message,
     return TRUE;
 }
 
+static BOOLEAN NcmFindRddmAssert(const NcmRddmEvidence *rddm, NcmRddmAssert *found)
+{
+    return !NcmRddmFindAssert(rddm->q6, min(rddm->q6Bytes, (ULONG)sizeof(rddm->q6)), found) ||
+           !NcmRddmFindAssert(rddm->trace, min(rddm->traceBytes, (ULONG)sizeof(rddm->trace)), found);
+}
+
 // Remove all target-origin byte arrays before evidence is persisted. They may
 // contain SSIDs, MAC addresses or other identifiers even in debug/RDDM data.
 static VOID NcmRedactProbeEvidence(NcmQmiWireEvidence *wire, NcmRddmEvidence *rddm)
 {
     NcmRddmAssert found;
-    if (!NcmRddmFindAssert(rddm->q6, min(rddm->q6Bytes, (ULONG)sizeof(rddm->q6)), &found) ||
-        !NcmRddmFindAssert(rddm->trace, min(rddm->traceBytes, (ULONG)sizeof(rddm->trace)), &found)) {
+    if (NcmFindRddmAssert(rddm, &found)) {
         wire->rddmAssertFound = 1;
         wire->rddmAssertFunction = found.function;
         wire->rddmAssertCaller = found.caller;
@@ -222,6 +282,7 @@ static VOID NcmRunLifecycleProbe(NcmAdapter *adapter, PDEVICE_OBJECT pdo,
     NcmIpcrDiagnosticWorker *worker = NULL;
     NTSTATUS status, releaseStatus, queryStatus = STATUS_PENDING;
     NTSTATUS workerStatus = STATUS_DEVICE_NOT_READY;
+    NcmWdiBssSink *sink = NULL;
     LARGE_INTEGER interval;
     ULONG pass;
     BOOLEAN joined = TRUE;
@@ -231,15 +292,37 @@ static VOID NcmRunLifecycleProbe(NcmAdapter *adapter, PDEVICE_OBJECT pdo,
     dump->final[NcmProbeFinalResetStatus] = (ULONG)STATUS_DEVICE_NOT_READY;
     status = NcmBootResourcesCreate(adapter->handle, &adapter->removed, &resources);
     if (status == STATUS_SUCCESS) {
-        status = NcmBootResourcesBringupQmi(resources, pdo, owner,
-                                             &adapter->stopRequested, dump, rddm, wire);
+        // Scratch exists only while the indication may run; the worker is
+        // joined before this function returns, so the frame never outlives it.
+        sink = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*sink), 'sWpN');
+        if (sink) {
+            RtlZeroMemory(sink, sizeof(*sink));
+            sink->scratch = ExAllocatePool2(POOL_FLAG_NON_PAGED, 2048, 'bWpN');
+            sink->scratchBytes = sink->scratch ? 2048 : 0;
+        }
+        status = sink && sink->scratch
+            ? STATUS_SUCCESS : STATUS_INSUFFICIENT_RESOURCES;
+        if (status == STATUS_SUCCESS)
+            status = NcmBootResourcesBringupQmi(resources, pdo, owner,
+                                                 &adapter->stopRequested, dump, rddm, wire);
         dump->final[NcmProbeFinalResetStatus] = (ULONG)STATUS_DEVICE_NOT_READY;
         if (status == STATUS_SUCCESS)
             status = NcmBootResourcesProbeWmi(resources, &adapter->stopRequested,
                                                dump, wire);
-        if (status == STATUS_SUCCESS)
+        if (status == STATUS_SUCCESS) {
+            // NcmOpen transferred the open-task rundown to this work item and
+            // NcmClose is not implemented yet, so adapter->handle stays valid
+            // while this work item runs. Port 0 is the only NDIS port this
+            // miniport exposes; WDI port 0 is the station port created by
+            // NDIS. Any indication failure is diagnostic evidence, not a
+            // reason to stop the service.
+            sink->adapter = adapter->handle;
+            sink->ndisPort = 0;
+            sink->wdiPort = 0;
             status = NcmIpcrWorkerStart(resources, &adapter->stopRequested,
-                                         dump, wire, NULL, NULL, &worker);
+                                         dump, wire, NcmWdiIndicateBeaconSink,
+                                         sink, NULL, NULL, &worker);
+        }
         if (status == STATUS_SUCCESS) {
             joined = FALSE;
             interval.QuadPart = -50LL * 10000;
@@ -278,6 +361,13 @@ static VOID NcmRunLifecycleProbe(NcmAdapter *adapter, PDEVICE_OBJECT pdo,
             releaseStatus == STATUS_SUCCESS ? 1 : 2;
         if (status == STATUS_SUCCESS && releaseStatus != STATUS_SUCCESS)
             status = releaseStatus;
+    }
+    if (stats)
+        stats->bssIndicated = sink ? sink->indicated : 0;
+    if (sink) {
+        if (sink->scratch)
+            ExFreePoolWithTag(sink->scratch, 'bWpN');
+        ExFreePoolWithTag(sink, 'sWpN');
     }
     dump->final[NcmProbeFinalStatus] = (ULONG)status;
 }
@@ -360,8 +450,8 @@ static VOID NcmWriteBootProbe(HANDLE key, NcmAdapter *adapter,
     ExFreePoolWithTag(dump, 'dBpN');
 }
 
-static VOID NcmRunRequestedBootProbe(HANDLE key, NcmAdapter *adapter,
-                                     PDEVICE_OBJECT pdo)
+static BOOLEAN NcmRunRequestedBootProbe(HANDLE key, NcmAdapter *adapter,
+                                        PDEVICE_OBJECT pdo)
 {
     UNICODE_STRING request = RTL_CONSTANT_STRING(L"Ncm865BootProbeOnce");
     struct {
@@ -375,13 +465,236 @@ static VOID NcmRunRequestedBootProbe(HANDLE key, NcmAdapter *adapter,
         input.value.Type != REG_DWORD || input.value.DataLength != sizeof(ULONG) ||
         (*(UNALIGNED ULONG *)input.value.Data != 1 &&
          *(UNALIGNED ULONG *)input.value.Data != 2))
-        return;
+        return FALSE;
     if (!NT_SUCCESS(ZwDeleteValueKey(key, &request)) || !NT_SUCCESS(ZwFlushKey(key)))
-        return;
+        return FALSE;
 
     NcmWriteBootProbe(key, adapter, pdo,
                       *(UNALIGNED ULONG *)input.value.Data == 2
                           ? 0xFFFFFFFE : 0xFFFFFFFF);
+    return TRUE;
+}
+
+// Released by the worker thread as its final resource access, before it
+// signals resourcesReleased; NcmPnp therefore also waits for it.
+static VOID NcmSessionWorkerCompleted(PVOID context)
+{
+    ExReleaseRundownProtection(&((NcmAdapter *)context)->hardwareAccess);
+}
+
+// Destroy a session that never reached the published state (open failed).
+// Worker rundown (if any) has been released; DMA is only freed after a
+// confirmed reset or host-owned proof.
+static NTSTATUS NcmSessionDiscard(NcmOpenSession *session)
+{
+    NTSTATUS status = STATUS_SUCCESS;
+    if (session->worker) {
+        NTSTATUS workerStatus = STATUS_DEVICE_NOT_READY;
+        status = NcmIpcrWorkerStopAndJoin(&session->worker, &workerStatus, NULL);
+        if (status != STATUS_SUCCESS)
+            return status;
+    }
+    if (session->boot) {
+        status = NcmBootResourcesReleaseHostOwned(&session->boot);
+        if (status != STATUS_SUCCESS)
+            status = NcmBootResourcesShutdown(&session->boot, 1);
+    }
+    if (session->sink) {
+        if (session->sink->scratch)
+            ExFreePoolWithTag(session->sink->scratch, 'bWpN');
+        ExFreePoolWithTag(session->sink, 'sWpN');
+    }
+    if (session->dump)
+        ExFreePoolWithTag(session->dump, 'dBpN');
+    if (session->wire)
+        ExFreePoolWithTag(session->wire, 'wBpN');
+    ExFreePoolWithTag(session, 'eSpN');
+    return status;
+}
+
+// Start the persistent service on a healthy endpoint. On success the session
+// is published on the adapter and the worker keeps servicing IPCR/CE2 until
+// NcmClose joins it. QMI/WMI readiness here is still not full WDI readiness:
+// the TAL data path is not implemented, so the adapter remains diagnostic.
+static BOOLEAN NcmOpenStartSession(NcmAdapter *adapter, PDEVICE_OBJECT pdo,
+                                    NDIS_STATUS *openStatus, NCM865_OPEN_METRICS *metrics)
+{
+    NcmOpenSession *session;
+    NcmRddmEvidence *rddm = NULL;
+    NTSTATUS status;
+    metrics->stage = 1; // Allocation
+    *openStatus = NDIS_STATUS_FAILURE;
+    if (InterlockedCompareExchangePointer(&adapter->session, NULL, NULL))
+        return FALSE;
+    session = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*session), 'eSpN');
+    if (!session) {
+        *openStatus = NDIS_STATUS_RESOURCES;
+        return FALSE;
+    }
+    RtlZeroMemory(session, sizeof(*session));
+    session->sink = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*session->sink), 'sWpN');
+    session->dump = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*session->dump), 'dBpN');
+    session->wire = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*session->wire), 'wBpN');
+    rddm = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*rddm), 'rBpN');
+    if (session->sink) {
+        RtlZeroMemory(session->sink, sizeof(*session->sink));
+        session->sink->scratch = ExAllocatePool2(POOL_FLAG_NON_PAGED, 2048, 'bWpN');
+        session->sink->scratchBytes = session->sink->scratch ? 2048 : 0;
+    }
+    if (!session->sink || !session->sink->scratch || !session->dump ||
+        !session->wire || !rddm) {
+        *openStatus = NDIS_STATUS_RESOURCES;
+        if (rddm)
+            ExFreePoolWithTag(rddm, 'rBpN');
+        metrics->discardStatus = (ULONG)NcmSessionDiscard(session);
+        return FALSE;
+    }
+    metrics->stage = 2; // Map hardware resources
+    status = NcmBootResourcesCreate(adapter->handle, &adapter->removed,
+                                    &session->boot);
+    if (status == STATUS_SUCCESS) {
+        NcmRddmAssert found;
+        metrics->stage = 3; // MHI/QMI boot
+        session->dump->mhi[NcmMhiProbeStatus] = (ULONG)STATUS_DEVICE_NOT_READY;
+        session->dump->command[NcmCommandStatus] = (ULONG)STATUS_DEVICE_NOT_READY;
+        session->dump->ipcr[NcmIpcrStatus] = (ULONG)STATUS_DEVICE_NOT_READY;
+        rddm->status = (ULONG)STATUS_DEVICE_NOT_READY;
+        status = NcmBootResourcesBringupQmi(session->boot, pdo, owner,
+                                              &adapter->stopRequested,
+                                              session->dump, rddm, session->wire);
+        metrics->mhiStatus = session->dump->mhi[NcmMhiProbeStatus];
+        metrics->commandStatus = session->dump->command[NcmCommandStatus];
+        metrics->ipcrStatus = session->dump->ipcr[NcmIpcrStatus];
+        metrics->qmiStep = session->dump->ipcr[NcmIpcrQmiStep];
+        metrics->qmiReceived = session->dump->ipcr[NcmIpcrQmiReceived];
+        metrics->rddmStatus = rddm->status;
+        metrics->qmiSent = session->dump->ipcr[NcmIpcrQmiSent];
+        metrics->memReady = session->dump->ipcr[NcmIpcrMemReady];
+        if (rddm->status == STATUS_SUCCESS && NcmFindRddmAssert(rddm, &found)) {
+            metrics->assertFound = 1;
+            metrics->assertFunction = found.function;
+            metrics->assertCaller = found.caller;
+            metrics->assertLine = found.line;
+        }
+    }
+    // The worker never reads rddm; free it right after bring-up.
+    RtlSecureZeroMemory(rddm, sizeof(*rddm));
+    ExFreePoolWithTag(rddm, 'rBpN');
+    rddm = NULL;
+    if (status == STATUS_SUCCESS) {
+        metrics->stage = 4; // CE/WMI/HTT setup
+        status = NcmBootResourcesProbeWmi(session->boot, &adapter->stopRequested,
+                                            session->dump, session->wire);
+    }
+    if (status == STATUS_SUCCESS) {
+        metrics->stage = 5; // Worker startup
+        // Port 0 is the only NDIS port this miniport exposes and WDI port 0
+        // is the station port created by NDIS. Set before the worker can run.
+        session->sink->adapter = adapter->handle;
+        session->sink->ndisPort = 0;
+        session->sink->wdiPort = 0;
+        // Rundown is acquired before the worker can produce indications and
+        // released by its completion callback on every exit path.
+        if (!ExAcquireRundownProtection(&adapter->hardwareAccess))
+            status = STATUS_DEVICE_REMOVED;
+    }
+    if (status == STATUS_SUCCESS) {
+        status = NcmIpcrWorkerStart(session->boot, &adapter->stopRequested,
+                                     session->dump, session->wire,
+                                     NcmWdiIndicateBeaconSink, session->sink,
+                                     NcmSessionWorkerCompleted, adapter,
+                                     &session->worker);
+        if (!NT_SUCCESS(status))
+            ExReleaseRundownProtection(&adapter->hardwareAccess);
+    }
+    if (status != STATUS_SUCCESS) {
+        *openStatus = NT_SUCCESS(status) ? NDIS_STATUS_FAILURE : (NDIS_STATUS)status;
+        metrics->discardStatus = (ULONG)NcmSessionDiscard(session);
+        return FALSE;
+    }
+    // Publish before completing the open: NcmClose may run immediately after
+    // the completion callback returns.
+    metrics->stage = 6; // Publish the session
+    if (InterlockedCompareExchangePointer(&adapter->session, session, NULL)) {
+        metrics->discardStatus = (ULONG)NcmSessionDiscard(session);
+        *openStatus = NDIS_STATUS_FAILURE;
+        return FALSE;
+    }
+    *openStatus = NDIS_STATUS_SUCCESS;
+    return TRUE;
+}
+
+// Synchronized WDI close: join the service worker, then release DMA only
+// after a confirmed reset (or host-owned proof). Failure retains the
+// device-owned allocations per the hardware rules.
+static NTSTATUS NcmCloseSession(NcmAdapter *adapter)
+{
+    NcmOpenSession *session =
+        InterlockedExchangePointer(&adapter->session, NULL);
+    NTSTATUS status;
+    if (!session)
+        return STATUS_SUCCESS;
+    {
+        NCM865_CLOSE_METRICS closeMetrics;
+        NTSTATUS workerStatus = STATUS_DEVICE_NOT_READY;
+        NTSTATUS join = STATUS_SUCCESS, release;
+        NcmIpcrWorkerStats stats = {0};
+        if (session->worker)
+            join = NcmIpcrWorkerStopAndJoin(&session->worker, &workerStatus, &stats);
+        release = STATUS_DEVICE_NOT_READY;
+        if (join == STATUS_SUCCESS) {
+            release = NcmBootResourcesReleaseHostOwned(&session->boot);
+            if (release != STATUS_SUCCESS)
+                release = NcmBootResourcesShutdown(&session->boot, 1);
+        }
+        status = join == STATUS_SUCCESS ? release : join;
+        RtlZeroMemory(&closeMetrics, sizeof(closeMetrics));
+        closeMetrics.workerStatus = (ULONG)workerStatus;
+        closeMetrics.joinStatus = (ULONG)join;
+        closeMetrics.releaseStatus = (ULONG)release;
+        closeMetrics.stats = stats;
+        {
+            PDEVICE_OBJECT pdo = NULL;
+            HANDLE key;
+            NdisMGetDeviceProperty(adapter->handle, &pdo, NULL, NULL, NULL, NULL);
+            if (pdo && NT_SUCCESS(IoOpenDeviceRegistryKey(pdo, PLUGPLAY_REGKEY_DEVICE,
+                                                          KEY_SET_VALUE, &key))) {
+                UNICODE_STRING name = RTL_CONSTANT_STRING(L"Ncm865CloseMetrics");
+                ZwSetValueKey(key, &name, 0, REG_BINARY,
+                              &closeMetrics, sizeof(closeMetrics));
+                {
+                    UNICODE_STRING oidName = RTL_CONSTANT_STRING(L"Ncm865OidMetrics");
+                    ULONG oidMetrics[] = {
+                        3,
+                        (ULONG)InterlockedCompareExchange(&adapter->capabilitiesCalls, 0, 0),
+                        (ULONG)InterlockedCompareExchange(&adapter->capabilitiesStatus, 0, 0),
+                        (ULONG)InterlockedCompareExchange(&adapter->firstUnsupportedOid, 0, 0),
+                        (ULONG)InterlockedCompareExchange(&adapter->talInitStatus, 0, 0),
+                        (ULONG)InterlockedCompareExchange(&adapter->talApiRevision, 0, 0),
+                        (ULONG)InterlockedCompareExchange(&adapter->talStartCalls, 0, 0)
+                    };
+                    ZwSetValueKey(key, &oidName, 0, REG_BINARY, oidMetrics, sizeof(oidMetrics));
+                }
+                ZwClose(key);
+            }
+        }
+    }
+    if (status != STATUS_SUCCESS) {
+        // Keep the owner reachable for a subsequent close attempt.
+        InterlockedCompareExchangePointer(&adapter->session, session, NULL);
+        return status;
+    }
+    if (session->sink) {
+        if (session->sink->scratch)
+            ExFreePoolWithTag(session->sink->scratch, 'bWpN');
+        ExFreePoolWithTag(session->sink, 'sWpN');
+    }
+    if (session->dump)
+        ExFreePoolWithTag(session->dump, 'dBpN');
+    if (session->wire)
+        ExFreePoolWithTag(session->wire, 'wBpN');
+    ExFreePoolWithTag(session, 'eSpN');
+    return STATUS_SUCCESS;
 }
 
 NDIS_STATUS
@@ -398,9 +711,21 @@ NcmAllocate(NDIS_HANDLE handle, NDIS_HANDLE driver,
         return NDIS_STATUS_RESOURCES;
     RtlZeroMemory(adapter, sizeof(*adapter));
     adapter->handle = handle;
+    adapter->talInitStatus = (LONG)STATUS_DEVICE_NOT_READY;
     adapter->openComplete = wdi->OpenAdapterCompleteHandler;
     adapter->closeComplete = wdi->CloseAdapterCompleteHandler;
     ExInitializeRundownProtection(&adapter->hardwareAccess);
+    {
+        /* Locally administered unicast MAC, unique per boot. It is not the
+         * device's burned-in address and is never persisted to the registry.
+         */
+        ULONGLONG seed = KeQueryInterruptTime() ^ KeQueryPerformanceCounter(NULL).QuadPart;
+        adapter->mac[0] = 0x02; /* LAA, unicast */
+        for (ULONG i = 1; i < RTL_NUMBER_OF(adapter->mac); ++i) {
+            seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+            adapter->mac[i] = (UCHAR)(seed >> 33);
+        }
+    }
     attributes->MiniportAdapterContext = adapter;
     attributes->InterfaceType = NdisInterfacePci;
     return NDIS_STATUS_SUCCESS;
@@ -431,6 +756,8 @@ NcmProbe(PVOID context, NDIS_HANDLE workItem)
     NDIS_WDI_OPEN_ADAPTER_COMPLETE_HANDLER complete = adapter->openComplete;
     NDIS_STATUS status = NDIS_STATUS_ADAPTER_REMOVED;
     NcmBootState state = {0};
+    BOOLEAN diagnosticRan = FALSE;
+    BOOLEAN persistentOpened = FALSE;
 
     // NcmOpen acquired rundown before queuing and transferred it to this work
     // item, so surprise-removal rundown also waits for a queued worker.
@@ -496,13 +823,37 @@ NcmProbe(PVOID context, NDIS_HANDLE workItem)
                 if (NT_SUCCESS(status))
                     NcmRunRequestedReset(key, adapter->handle);
                 NcmRunRequestedSblTransfer(key, adapter, pdo);
-                NcmRunRequestedBootProbe(key, adapter, pdo);
+                diagnosticRan = NcmRunRequestedBootProbe(key, adapter, pdo);
             }
             ZwClose(key);
+        }
+        if (!diagnosticRan && status == NDIS_STATUS_SUCCESS &&
+            state.majorVersion == 2 && state.executionEnvironment == 0 && pdo &&
+            !InterlockedCompareExchange(&adapter->removed, 0, 0) &&
+            !InterlockedCompareExchange(&adapter->stopRequested, 0, 0)) {
+            NCM865_OPEN_METRICS metrics = {0};
+            metrics.revision = 3;
+            metrics.mhiStatus = metrics.commandStatus = metrics.ipcrStatus =
+                metrics.rddmStatus = metrics.discardStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+            persistentOpened = NcmOpenStartSession(adapter, pdo, &status, &metrics);
+            metrics.status = (ULONG)status;
+            if (NT_SUCCESS(IoOpenDeviceRegistryKey(pdo, PLUGPLAY_REGKEY_DEVICE,
+                                                   KEY_SET_VALUE, &key))) {
+                UNICODE_STRING name = RTL_CONSTANT_STRING(L"Ncm865OpenMetrics");
+                ZwSetValueKey(key, &name, 0, REG_BINARY, &metrics, sizeof(metrics));
+                ZwClose(key);
+            }
         }
 releaseHardware:
         InterlockedExchange(&adapter->probePending, 0);
         ExReleaseRundownProtection(&adapter->hardwareAccess);
+    }
+    if (persistentOpened) {
+        DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_INFO_LEVEL,
+                   "NCM865: persistent service started; WDI data path pending\n");
+        NdisFreeIoWorkItem(workItem);
+        complete(handle, NDIS_STATUS_SUCCESS);
+        return;
     }
     if (status == NDIS_STATUS_SUCCESS) {
         DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_INFO_LEVEL,
@@ -552,36 +903,104 @@ NcmOpen(NDIS_HANDLE context, PNDIS_MINIPORT_INIT_PARAMETERS init)
 NDIS_STATUS
 NcmClose(NDIS_HANDLE context)
 {
-    UNREFERENCED_PARAMETER(context);
-    return NDIS_STATUS_INVALID_STATE; // Open never completes successfully.
+    NcmAdapter *adapter = context;
+    NTSTATUS status;
+    // Called at PASSIVE_LEVEL by the WDI close task. Join the service worker
+    // (which stops it) and then reset/release with DMA retained on failure.
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return NDIS_STATUS_INVALID_STATE;
+    status = NcmCloseSession(adapter);
+    adapter->closeComplete(adapter->handle, status == STATUS_SUCCESS
+        ? NDIS_STATUS_SUCCESS : (NT_SUCCESS(status) ? NDIS_STATUS_FAILURE : (NDIS_STATUS)status));
+    return NDIS_STATUS_SUCCESS;
+}
+
+static NDIS_STATUS NcmHandleOid(NcmAdapter *adapter, PNDIS_OID_REQUEST request)
+{
+    WDI_MESSAGE_HEADER header;
+    UCHAR caps[NcmWdiCapsBytes];
+    PUCHAR buffer;
+    UINT input, output, *needed, *written, total;
+    uint32_t payload;
+    if (request->RequestType == NdisRequestMethod &&
+        request->DATA.METHOD_INFORMATION.Oid == OID_WDI_GET_ADAPTER_CAPABILITIES) {
+        buffer = request->DATA.METHOD_INFORMATION.InformationBuffer;
+        input = request->DATA.METHOD_INFORMATION.InputBufferLength;
+        output = request->DATA.METHOD_INFORMATION.OutputBufferLength;
+        needed = &request->DATA.METHOD_INFORMATION.BytesNeeded;
+        written = &request->DATA.METHOD_INFORMATION.BytesWritten;
+        request->DATA.METHOD_INFORMATION.BytesRead = 0;
+    } else if (request->RequestType == NdisRequestQueryInformation &&
+               request->DATA.QUERY_INFORMATION.Oid == OID_WDI_GET_ADAPTER_CAPABILITIES) {
+        buffer = request->DATA.QUERY_INFORMATION.InformationBuffer;
+        input = output = request->DATA.QUERY_INFORMATION.InformationBufferLength;
+        needed = &request->DATA.QUERY_INFORMATION.BytesNeeded;
+        written = &request->DATA.QUERY_INFORMATION.BytesWritten;
+    } else {
+        return NDIS_STATUS_NOT_SUPPORTED;
+    }
+    *written = *needed = 0;
+    if (NcmWdiBuildAdapterCapabilities(caps, sizeof(caps), &payload, adapter->mac))
+        return NDIS_STATUS_FAILURE;
+    total = (ULONG)sizeof(header) + payload;
+    if (!buffer || input < sizeof(header) || output < total) {
+        *needed = total;
+        return NDIS_STATUS_BUFFER_TOO_SHORT;
+    }
+    RtlCopyMemory(&header, buffer, sizeof(header));
+    if (header.PortId != WDI_PORT_ID_ADAPTER)
+        return NDIS_STATUS_INVALID_PARAMETER;
+    header.Status = NDIS_STATUS_SUCCESS;
+    RtlCopyMemory(buffer, &header, sizeof(header));
+    RtlCopyMemory(buffer + sizeof(header), caps, payload);
+    *written = total;
+    if (request->RequestType == NdisRequestMethod)
+        request->DATA.METHOD_INFORMATION.BytesRead = sizeof(header);
+    return NDIS_STATUS_SUCCESS;
 }
 
 NDIS_STATUS
 NcmOid(NDIS_HANDLE context, PNDIS_OID_REQUEST request)
 {
-    UNREFERENCED_PARAMETER(context);
-    UNREFERENCED_PARAMETER(request);
-    return NDIS_STATUS_NOT_SUPPORTED;
+    NcmAdapter *adapter = context;
+    NDIS_OID oid = 0;
+    NDIS_STATUS status = NcmHandleOid(adapter, request);
+    switch (request->RequestType) {
+    case NdisRequestMethod:
+        oid = request->DATA.METHOD_INFORMATION.Oid;
+        break;
+    case NdisRequestQueryInformation:
+    case NdisRequestQueryStatistics:
+        oid = request->DATA.QUERY_INFORMATION.Oid;
+        break;
+    case NdisRequestSetInformation:
+        oid = request->DATA.SET_INFORMATION.Oid;
+        break;
+    default:
+        break;
+    }
+    if (oid == OID_WDI_GET_ADAPTER_CAPABILITIES) {
+        InterlockedExchange(&adapter->capabilitiesStatus, (LONG)status);
+        InterlockedIncrement(&adapter->capabilitiesCalls);
+    } else if (oid && status == NDIS_STATUS_NOT_SUPPORTED) {
+        InterlockedCompareExchange(&adapter->firstUnsupportedOid, (LONG)oid, 0);
+    }
+    return status;
 }
 
-NDIS_STATUS
-NcmTalInitialize(NDIS_HANDLE context, NDIS_HANDLE path, PNDIS_WDI_DATA_API api,
-                 PTAL_TXRX_HANDLE tal, PNDIS_MINIPORT_WDI_DATA_HANDLERS handlers,
-                 UINT32 *extraSpace)
-{
-    UNREFERENCED_PARAMETER(context);
-    UNREFERENCED_PARAMETER(path);
-    UNREFERENCED_PARAMETER(api);
-    UNREFERENCED_PARAMETER(handlers);
-    *tal = NULL;
-    *extraSpace = 0;
-    return NDIS_STATUS_NOT_SUPPORTED;
-}
+static MINIPORT_WDI_TAL_TXRX_INITIALIZE NcmInitializeDataPath;
 
-VOID
-NcmTalDeinitialize(TAL_TXRX_HANDLE tal)
+static NDIS_STATUS NcmInitializeDataPath(NDIS_HANDLE context, NDIS_HANDLE path,
+                                        PNDIS_WDI_DATA_API api, PTAL_TXRX_HANDLE tal,
+                                        PNDIS_MINIPORT_WDI_DATA_HANDLERS handlers,
+                                        UINT32 *extraSpace)
 {
-    UNREFERENCED_PARAMETER(tal); // No TAL context was created.
+    NcmAdapter *adapter = context;
+    NDIS_STATUS status = NcmTalInitialize(adapter->handle, path, api, tal,
+                                          handlers, extraSpace, &adapter->talStartCalls);
+    InterlockedExchange(&adapter->talApiRevision, api ? api->Header.Revision : 0);
+    InterlockedExchange(&adapter->talInitStatus, (LONG)status);
+    return status;
 }
 
 NDIS_STATUS
@@ -623,12 +1042,12 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING path)
     wdi.Header.Type = NDIS_OBJECT_TYPE_MINIPORT_WDI_CHARACTERISTICS;
     wdi.Header.Revision = NDIS_MINIPORT_DRIVER_WDI_CHARACTERISTICS_REVISION_1;
     wdi.Header.Size = NDIS_SIZEOF_MINIPORT_WDI_CHARACTERISTICS_REVISION_1;
-    wdi.WdiVersion = WDI_VERSION_LATEST;
+    wdi.WdiVersion = WDI_VERSION_1_0_21; /* capabilities schema matches wdicaps.c */
     wdi.AllocateAdapterHandler = NcmAllocate;
     wdi.FreeAdapterHandler = NcmFree;
     wdi.OpenAdapterHandler = NcmOpen;
     wdi.CloseAdapterHandler = NcmClose;
-    wdi.TalTxRxInitializeHandler = NcmTalInitialize;
+    wdi.TalTxRxInitializeHandler = NcmInitializeDataPath;
     wdi.TalTxRxDeinitializeHandler = NcmTalDeinitialize;
     wdi.HangDiagnoseHandler = NcmHangDiagnose;
     return NdisMRegisterWdiMiniportDriver(driver, path, NULL, &miniport, &wdi,

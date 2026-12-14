@@ -1,10 +1,14 @@
 ## Estado Executivo Atual (Handoff)
 
-- **Versão Atual:** `v0.100.30` — sonda Lifecycle instalada e testada: instalação/reinício 0, QMI 28/28, status/reset 0 e liberação indicada. Adaptador permanece código 10; sem conexão Wi-Fi.
+- **Versão Atual:** `v0.100.46` — instalação/reinício 0, MHI/comando 0, QMI 3 enviados/3 respondidos. A abertura parou ao preparar `RESPOND_MEM` (`0xC000009A`, recursos insuficientes), antes de enviar o pedido. Descarte/reset/liberação 0; PnP código 10 após reativação. Sem sessão WDI ou Wi-Fi.
 - **Pacote v0.100.30:** contadores após join registraram 400 lotes CE2, 14 conclusões e 14 repostagens no worker. Não comprova wrap, concorrência, falha de reset, indicação WDI ou tráfego.
 - **Pacote v0.100.23:** evidência redigida validada: WMI INIT e ECHO pós-init 0; espera CE2 30.184 ms, 46 eventos, status 0 e ECHO confirmado. Start/stop/delete vdev individuais 0; o status agregado `0x103` é atribuído deliberadamente após o caminho de scan, não propagado do ciclo CE2. Não comprova serviço WDI, wrap nem conectividade.
 - **Pacote v0.100.28:** teste físico Lifecycle no mesmo proprietário: DP/CE/HTT, WMI INIT/ECHO, scan e start/stop/delete vdev com status 0; espera CE2 30.172 ms, 43 eventos e ECHO confirmado. Worker IPCR e reset também concluíram no caminho normal; não há WDI persistente, associação ou tráfego.
-- **Pacote v0.100.29:** teste físico Lifecycle concluiu sem erro o caminho que chama o serviço CE2/IPCR no worker após WMI, e reset/liberação indicados; não há contagem de conclusões CE2 do worker, portanto reciclagem nesse período não comprovada. Quadros não são indicados ao WDI.
+- **Pacote v0.100.32:** abertura WDI persistente implementada: sem pedido de diagnóstico, o work item de abertura inicia boot QMI + WMI + worker IPCR/CE2 com indicações BSS, publica a sessão e conclui a abertura com sucesso; fechamento sincronizado faz join, grava métricas escalares em `Ncm865CloseMetrics`, libera DMA só após reset confirmado e completa. Worker libera rundown próprio no fim (remoção esperada). Build, assinatura e Inf2Cat sem erros; UAC cancelado duas vezes, sem teste físico.
+- **Pacote v0.100.39:** banda 2,4 GHz e PHY ERP na resposta de capacidades. Em hardware, join/liberação 0; nenhum OID rejeitado, nenhuma conclusão CE2 nem indicação BSS.
+- **Pacote v0.100.41:** inclui atributos de datapath PCI e registra chamadas de início do TAL. O `WdiWiFi.sys` local só copia esses atributos quando recebidos; `CTxMgr::Initialize` rejeita zero peers. Build, assinatura, Inf2Cat, teste do serializador e parser PowerShell passaram.
+- **Pacote v0.100.43:** além da correção de 45 para 44 bytes no TLV de estação da v0.100.42, serializa pares de autenticação/cifra como dois `UINT32`, conforme as tabelas do `WdiWiFi.sys` local. Teste do serializador, build, assinatura e Inf2Cat passaram.
+- **Comparação v0.100.45/v0.100.46:** com a arena única, a v0.100.45 enviou `RESPOND_MEM` e capturou a asserção de firmware na linha 2137; a alocação separada da v0.100.46 falhou no host antes do envio. A hipótese de efeito da alocação sobre a asserção segue sem teste conclusivo.
 - **Pacote v0.100.27:** teste físico opt-in confirmou caminho normal das APIs de boot QMI e worker no work item de abertura WDI, join e reset/shutdown 0. Espera de 5 s não medida independentemente; cancelamento, falhas e concorrência não exercitados. Abertura continua falhando deliberadamente.
 - **Fonte posterior à 0.100.20, não instalada:** validação da consistência do mapa TX IPCR integrada ao término QMI; `test-ipcrtx.cmd` e build passaram. Não prova posse DMA real nem autoriza retomada.
 - **Teste físico v0.100.19:** caminho normal usou o reciclador IPCR com RP validado; não atingiu 256 eventos, portanto wrap, falhas de reset e remoção concorrente não foram testados. Ainda não há serviço contínuo.
@@ -43,11 +47,9 @@
 - **Cobertura ELF:** na imagem upstream examinada, `0x01294108` e `0x01473000` não pertencem a nenhum intervalo virtual `PT_LOAD`; o wrapper `0x019e1964` possui bytes no arquivo. Isso não determina o conteúdo em execução.
 - **Comparação de DMA:** nas dez evidências recentes consultadas, o indicador de igualdade físico/dispositivo de um common buffer foi 1 tanto em sucessos quanto em falhas; isso não verifica as demais alocações nem prova ausência de tradução.
 - **Novo na v0.100.10:** verificação prévia de limites, alinhamento e sobreposição de regiões WLFW antes de responder QMI; teste offline e build passaram. Não comprova tradução DMA nem corrige o assert conhecido.
-- **Novo na v0.100.11:** contexto WDI guarda `CloseAdapterCompleteHandler` e a leitura de uma conclusão CE2 é compartilhada; build e testes offline passaram. Fechamento e abertura persistente ainda não foram implementados.
 - **Novo na v0.100.12:** posse do boot DMA agrupada com os recursos da sonda; caminho normal testado fisicamente. O caso de falha de reset não foi exercitado.
 - **Novo na v0.100.13:** registro M3 é retido com os recursos se o reset falhar; cancelamento é separado de remoção; comprimento CE2, posse de TX e guarda de reset têm testes offline. O caminho normal foi testado fisicamente, mas falhas de reset, fechamento WDI e TX continuam sem teste físico.
 - **Posse DMA:** a sonda marca recursos antes do boot e os retém enquanto não houver reset confirmado. A guarda também exige operação e espera bem-sucedidas; não estabelece sozinha que o DMA parou.
-- **Fonte posterior não instalada:** `NcmOpen` rejeita uma segunda sonda enquanto outra está pendente e recusa abertura após remoção; build passou. Não implementa abertura ou fechamento persistente.
 - **Novo na v0.100.15:** contexto BHI e sua interface de I/O agrupados aos recursos alocados junto da janela MHI; build passou. A sonda ainda os fecha ao terminar.
 - **Fonte posterior não instalada:** criação do conjunto de recursos e mapeamento MHI agrupados em construtor sem publicação DMA; `build.cmd` passou. Não implementa abertura WDI persistente.
 - **Fonte posterior não instalada:** desmontagem dos recursos centralizada em rotina que conserva alocações se a posse DMA permanecer pendente. Build e teste offline da guarda passaram; rotina não exercitada no hardware.
@@ -66,18 +68,15 @@
   - `build.cmd` compila e liga os dois módulos; todos os 16 testes offline passam.
 - **Novo em `v0.100.1` (offline):** serialização WMI de associação de peer legada e de TX de gerenciamento, validação de conclusão, estado de posse DMA por descritor e parser limitado de candidato WDI. A resposta de associação verifica limites HTC/TLV. As capturas são apagadas antes da persistência; o coletor rejeita formato antigo. Os testes passaram; nenhum comando novo foi enviado ao hardware.
 - **Próximo Passo Imediato:**
-  - Implementar indicação WDI e serviço contínuo, posse TX e fechamento WDI; validar cancelamento, wrap e falhas.
+  - Trabalho pausado a pedido do usuário. Ao retomar, identificar qual restrição da alocação separada retornou `0xC000009A` antes de ensaiar outra configuração.
+  - Validar cancelamento, remoção concorrente, wrap e falhas de reset.
   0. Resolver ou contornar com segurança a falha intermitente em `RESPOND_MEM`
      antes de confiar em novos testes físicos.
   1. Complementar `WMI_PEER_ASSOC_COMPLETE` com capacidades negociadas e encadear peer → assoc → vdev up.
   2. Ligar os quadros de `dot11assoc.c` ao TX WMI, mantendo o DMA até conclusão ou reset, e tratar respostas.
-  3. Implementar o TAL TX/RX WDI e abrir a porta sem reset (hoje `NcmOpen` termina em `NDIS_STATUS_NOT_SUPPORTED`).
+   3. Implementar porta e fluxo de quadros TAL TX/RX sobre a sessão persistente.
   4. Só depois: chaves PTK/GTK, autorização do peer e tráfego.
 - **Bloqueio conhecido:** sem elevação não é possível instalar/rodar o pacote. O Windows 10 não possui `wificx.sys`, logo o driver OEM (build 22000+) não serve e o port WDI 1.x continua obrigatório.
-- **Credenciais:** as credenciais da rede alvo foram usadas apenas em memória nesta sessão; não foram gravadas no repositório nem em arquivos. O driver não precisa da PSK, pois o handshake de 4 vias pertence ao host WDI.
-- **Regras Críticas de Segurança e Hardware:**
-  - Manter reset seguro do dispositivo antes de liberar memória DMA (common buffers).
-  - Nunca publicar dados sensíveis no repositório: SSIDs reais, senhas, endereços MAC, Instance IDs ou caminhos locais absolutos de máquina/usuário.
 
 ---
 
@@ -1770,3 +1769,61 @@ nem testado em hardware.
 **v0.100.30 — instrumentação CE2:** worker conta lotes, conclusões e repostagens, disponibilizando escalares após join; coletor limpa métricas anteriores e aceita somente revisão conhecida. Build, teste CE2, assinatura e Inf2Cat passaram. Não testado fisicamente; não implementa abertura WDI persistente.
 
 **v0.100.30 — teste físico Lifecycle:** instalação/reinício 0, QMI 28/28, status/final/reset 0, liberação indicada; após join, métricas revisão 1 registraram 400 lotes CE2, 14 conclusões e 14 repostagens. Adaptador segue código 10; não comprova wrap, falha de reset, indicação WDI ou conectividade.
+
+**Fonte posterior à v0.100.30 — callback BSS:** worker filtra endpoint e valida beacon/probe response antes de repostar CE2; callback calcula qualidade 0–100 pelo RSSI e usa indicação BSS existente. `build.cmd` e `test-bssindication.cmd` passaram, incluindo sucesso e beacon inválido no mock. Callback ainda não ligado no hardware, sem porta WDI ou abertura persistente.
+
+**v0.100.31 — indicação BSS no worker:** worker Lifecycle recebe `NcmWdiIndicateBeaconSink` com adaptador/porta 0 e scratch de 2048 bytes não paginado, liberado somente após join; contagem `bssIndicated` registrada nas métricas após join e lida pelo coletor (20 bytes, revisão 1). `build.cmd`, `test-bssindication.cmd`, assinatura e Inf2Cat passaram. Indicações em erro não interrompem o serviço; ainda não testado fisicamente, sem abertura WDI persistente.
+
+**v0.100.32 — abertura persistente e fechamento sincronizado:** `NcmOpenStartSession` inicia boot QMI, WMI e worker com sink BSS em porta 0, publica sessão e conclui abertura com sucesso; `NcmClose` faz join do worker, grava `Ncm865CloseMetrics` (escalares) e libera DMA somente após posse host-owned ou reset confirmado, retendo em falha. Worker libera rundown próprio como último acesso (cobre remoção surpresa). `build.cmd`, `test-bssindication.cmd`, `test-resetguard.cmd`, assinatura e Inf2Cat passaram. Não testado no hardware; sem TAL TX/RX, associação ou tráfego; remoção surpresa vaza sessão (documentado, objetos pequenos) em vez de arriscar use-after-free.
+
+**v0.100.33 — TAL TX/RX:** `tal.c`/`tal.h` com contexto próprio, validação de `NDIS_WDI_DATA_API` (tipo/revision/size) e tabela completa de 25 handlers do WDK 19041; `TalTxRxStart` aceita configuração com `MaxOutstandingTransfers=1`; TX/RX de quadros e `TxAbort`/`RxStop` retornam NOT_SUPPORTED (falha fechada) com contadores escalares. `build.cmd` (com `tal.obj`) e assinatura/Inf2Cat sem erros. Não testado em hardware; capabilities OID ainda NOT_SUPPORTED, então a inicialização WDI falha depois do TAL; sem associação ou tráfego.
+
+**v0.100.34 — capacidades do adaptador:** `wdicaps.c` serializa WDI_TLV_INTERFACE_ATTRIBUTES (capacidades 0xF: 51 bytes, MAC LAA por boot) e WDI_TLV_STATION_ATTRIBUTES (0x11: 45 bytes; unicast 0x13: Open+None/CCMP, RSNA+CCMP, RSNA_PSK+CCMP; multicast 0x14: None+CCMP); resposta síncrona no OID com cabeçalho WDI de 12 bytes. `wdi.WdiVersion` fixado em 1.0.21 para casar o schema. `test-wdicaps.cmd` (walk de TLVs e capacidade insuficiente) e `build.cmd`/assinatura/Inf2Cat passaram. Não testado no hardware; features conservadoras, sem associação ou tráfego.
+
+**Bloqueio físico recorrente:** terceira tentativa de teste físico (v0.100.34, `run-persistent-test.ps1`) cancelada no UAC pelo usuário (2026-12-14 ~05:3x). Nenhum teste da v0.100.32–34 executado no hardware; as versões permanecem apenas build/offline. Próximo teste físico requer aprovação explícita do UAC com o comando registrado no handoff.
+
+**v0.100.35 — correções do OID de capacidades:** usa sizeof(WDI_MESSAGE_HEADER), preserva a transação, aceita OID método, informa tamanho integral, inclui TLV de versão e corrige pares multicast; teste offline verificou sentinelas em todos os tamanhos curtos. Build, assinatura e Inf2Cat passaram; sem resultado físico.
+
+**v0.100.35 — teste físico:** instalação/reinício 0, código PnP 10, ProblemStatus 0xC0000001 e CloseMetrics ausentes. Leitura inicial BHI válida; fase da falha não identificada.
+
+**v0.100.36 — diagnóstico de abertura:** métricas escalares registram etapa e status; coletor lê antes da desativação e preserva falhas de fechamento. Build, assinatura, Inf2Cat e parser PowerShell passaram.
+
+**v0.100.36 — teste físico:** instalação/reinício 0; etapa 6 status 0, worker/join/liberação 0, 1 lote CE2, zero conclusões/repostagens/BSS. PnP 10 após abertura e reativação, 22 após desativar. Sem conectividade.
+
+**v0.100.37 — diagnóstico de OIDs:** contagem/status de capacidades e primeiro OID não suportado, publicados no fechamento e lidos pelo coletor; build, assinatura, Inf2Cat e parser PowerShell passaram.
+
+**v0.100.37 — teste físico:** etapa 6/status 0, worker/join/liberação 0; PnP 10. Zero chamadas de capacidades e nenhum OID rejeitado registrado; etapa de falha ainda não demonstrada.
+
+**v0.100.38 — TAL:** alocação recebe handle NDIS do adaptador, API com prefixo compatível aceita, tabela de saída limitada à revisão anunciada e métricas TAL coletadas no fechamento. Build, assinatura e Inf2Cat passaram.
+
+**v0.100.38 — teste físico:** instalação/reinício 0, abertura etapa 6/status 0, fechamento/join/liberação 0, TAL revisão 2/status 0. Uma consulta de capacidades retornou 0 no miniport; nenhum OID rejeitado registrado. PnP 10 / 0xC0000001, sem conectividade.
+
+**v0.100.39 — capacidades de rádio:** adicionadas banda 2,4 GHz (canais 1–11, 20 MHz) e PHY ERP; teste do serializador, build, assinatura e Inf2Cat passaram. Teste físico pendente.
+
+**v0.100.40 — taxas ERP e fechamento:** taxas marcadas TX/RX com limite de 54 Mb/s. Descarte/fechamento não avançam após join falho; fechamento reporta falha de join ou liberação e conserva a sessão. Teste do serializador, build, assinatura e Inf2Cat passaram. Sem validação física da versão ou do caminho de falha.
+
+**v0.100.39 — teste físico:** instalação/reinício 0, abertura etapa 6/status 0, TAL revisão 2/status 0, uma resposta de capacidades com status 0 e nenhum OID rejeitado. Worker/join/liberação 0, um lote CE2, zero conclusões, repostagens ou BSS. PnP código 10; sem conectividade.
+
+**v0.100.40 — teste físico:** instalação/reinício 0, abertura etapa 6/status 0, TAL revisão 2/status 0, uma resposta de capacidades com status 0, nenhum OID rejeitado e join/liberação 0. PnP 10; não exercitou falha de join nem de reset.
+
+**v0.100.41 — datapath:** análise estática de WdiWiFi.sys 10.0.19041.5794 com PDB correspondente: SetFirmwareCapabilitiesProperties (RVA 0x29BA0) copia os parâmetros somente quando o bloco está presente; StartDataPath (0x27AA8) passa MaxNumPeers ao agendador e CTxMgr::Initialize (0x114EC) rejeita zero peers. OnJobStepCompleted (0x3F840) processa capacidades e configuração antes do início do datapath. Acrescentados os TLVs 0xB8/0xB9 e o contador TalStartCalls. Build, assinatura, Inf2Cat e testes offline passaram. O ponto efetivo da falha ainda precisa de evidência física.
+
+**v0.100.41 — teste físico:** instalação/reinício 0, PnP 10, abertura etapa 3 (MHI/QMI) status 0xC0000185; sem sessão publicada, métricas de fechamento ou OID. Não validou os atributos de datapath.
+
+**v0.100.42 — comprimento WDI:** metadados de WdiWiFi.sys 10.0.19041.5794 (RVA 0xCBE78) especificam 44 bytes para WDI_TLV_STATION_CAPABILITIES em WDI 1.0.21; ParseSimpleContainer (0xC2204) exige igualdade de comprimento. Removido byte adicional de disconnected standby. Teste do serializador, build, assinatura e Inf2Cat passaram.
+
+**v0.100.43 — formato dos algoritmos:** metadados em WdiWiFi.sys 10.0.19041.5794 (RVA 0xCBE48) definem entradas de 8 bytes (dois UINT32) para TLVs 0x13 e 0x14; o parser exige múltiplo desse tamanho. Corrigidos os dois serializadores; verificados individualmente os três pares em cada lista. Tabelas locais também confirmaram comprimentos de banda, PHY e datapath. Build, assinatura e Inf2Cat passaram; teste físico pendente.
+
+**v0.100.42 — teste físico:** instalação/reinício 0, PnP 10; MHI/QMI etapa 3/status 0xC0000185, sem métricas de fechamento ou OID. Não exercitou o parser WDI.
+
+**v0.100.44 — evidência de abertura:** preserva o formato antigo no coletor e publica somente status de MHI/comando/IPCR/RDDM/descarte e progresso QMI. Inclui as correções WDI da v0.100.43, que não foi instalada separadamente. Build, assinatura, Inf2Cat e parser PowerShell passaram.
+
+**v0.100.44 — teste físico:** instalação/reinício 0, PnP 10; MHI e comando 0, QMI com três respostas e próximo passo 4 (TargetCap ainda depende de MEM_READY), status agregado 0xC0000185. Descarte/reset/liberação 0. IpcrStatus ficou no sentinela porque o caminho persistente não preenchia esse campo; RDDM ainda não era lido após falha de QMI.
+
+**v0.100.45 — diagnóstico pós-QMI:** grava o status IPCR real, contadores QMI e MEM_READY. Em erro de sistema e com receptor RDDM armado, lê a área antes do reset e extrai apenas a asserção numérica, sem persistir bytes de firmware. Build, assinatura, Inf2Cat, parser PowerShell e test-rddmassert.cmd passaram.
+
+**v0.100.45 — teste físico:** instalação/reinício 0; MHI/comando 0, IPCR 0xC0000185, QMI 4 enviados/3 recebidos e MEM_READY=0. RDDM status 0, assert função 0x018AE920, chamador 0x01841D2C, linha 2137, consistente com o evento antes registrado. Descarte/reset/liberação 0; PnP 10. Sem conectividade.
+
+**v0.100.46 — comparação WLFW:** abertura persistente usa o ramo existente de alocação contígua por segmento durante RESPOND_MEM; a sonda independente mantém a arena. Imagem do firmware e formato QMI mantidos; teste de limites DMA, build, assinatura e Inf2Cat passaram. Hipótese de efeito da alocação ainda sem teste físico.
+
+**v0.100.46 — último teste antes da pausa:** instalação/reinício 0, MHI/comando 0; QMI etapa 3, três pedidos enviados e três respostas. A preparação de RESPOND_MEM retornou 0xC000009A antes de publicar a resposta; MEM_READY=0, sem captura RDDM ou métricas de OID/fechamento. Descarte 0; código PnP 10 após reativação. Firmware e regdb idênticos aos da v0.100.45. Testes offline de limites DMA, guarda de reset e serializador WDI passaram; sem associação, IP ou tráfego pela NCM865. Nenhum novo teste físico após este resultado.

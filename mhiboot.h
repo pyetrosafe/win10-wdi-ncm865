@@ -604,14 +604,19 @@ typedef struct NcmIpcrWorkerStats {
     ULONG ce2Passes;
     ULONG ce2Completions;
     ULONG ce2Reposted;
+    ULONG bssIndicated;
 } NcmIpcrWorkerStats;
 // Serialized PASSIVE_LEVEL caller must keep resources and all supplied
 // buffers/flags alive until StopAndJoin returns. QMI-ready is not WDI-ready.
 // On join failure the worker is retained and must not be freed by the caller.
+// The optional completion callback runs on the worker thread as its final
+// resource access, exactly once, before the thread terminates; it runs even
+// when nobody joins, so it can release caller-held rundown protection.
 _IRQL_requires_(PASSIVE_LEVEL)
 NTSTATUS NcmIpcrWorkerStart(NcmBootResources *resources, volatile LONG *stopFlag,
                             NcmProbeDump *dump, NcmQmiWireEvidence *wire,
                             NcmWmiBeaconSink beaconSink, PVOID sinkContext,
+                            VOID (*completed)(PVOID), PVOID completedContext,
                             NcmIpcrDiagnosticWorker **result);
 // Nonblocking: STATUS_PENDING means running; STATUS_SUCCESS means *workerStatus
 // is the completed thread's result. Caller serializes this with StopAndJoin.
