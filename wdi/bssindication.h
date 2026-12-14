@@ -15,3 +15,18 @@ NDIS_STATUS NcmIndicateWmiBss(NDIS_HANDLE adapter, NDIS_PORT_NUMBER ndisPort,
                              WDI_PORT_ID wdiPort, const UCHAR *frame,
                              ULONG frameBytes, ULONG linkQuality,
                              UCHAR *scratch, ULONG scratchBytes);
+
+// Context must remain valid and exclusively owned by the worker until joined;
+// adapter and port must have live rundown protection for each callback.
+typedef struct NcmWdiBssSink {
+    NDIS_HANDLE adapter;
+    NDIS_PORT_NUMBER ndisPort;
+    WDI_PORT_ID wdiPort;
+    UCHAR *scratch;
+    ULONG scratchBytes;
+    NDIS_STATUS lastStatus;
+    ULONG indicated;
+} NcmWdiBssSink;
+
+_IRQL_requires_max_(DISPATCH_LEVEL)
+void NcmWdiIndicateBeaconSink(void *context, const UCHAR *frame, ULONG bytes);

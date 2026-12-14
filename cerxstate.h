@@ -19,9 +19,15 @@ int NcmCeRxAdopt(NcmCeRxState *state, uint32_t consumed);
 
 /* Read the next completed buffer without modifying the state. head is the
  * hardware status head in dwords. Returns 1 for available, 0 for empty,
- * and -1 for invalid input or invalid bookkeeping. */
+ * and -1 for invalid input, invalid bookkeeping, or a head beyond the 30
+ * outstanding descriptors. An error requires stopping ring processing; it
+ * does not establish that DMA has stopped. */
 int NcmCeRxPeek(const NcmCeRxState *state, uint32_t head,
                 uint32_t *bufferIndex);
+
+/* Decode the completion length before exposing a buffer view. Errors do not
+ * return ownership of the buffer or establish that DMA has stopped. */
+int NcmCeRxCompletionLength(uint32_t statusWord, uint32_t *bytes);
 
 /* Return one consumed buffer to the source ring. The caller must clear the
  * old status, publish the returned consumer, write the descriptor at the

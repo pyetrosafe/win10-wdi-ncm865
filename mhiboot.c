@@ -14,6 +14,8 @@
 #include "wmivdev.h"
 #include "wmiscan.h"
 #include "cerxstate.h"
+#include "resetguard.h"
+#include "ipcrtx.h"
 #include "wmibeacon.h"
 #include "wmipeer.h"
 
@@ -1190,6 +1192,46 @@ static int NcmSendWmiProbe(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
     return 0;
 }
 
+// Inspect one completion without returning the buffer to the device. The
+// caller must serialize the ring and finish using the view before recycling.
+static int NcmCe2Next(NcmMhiContexts *contexts, volatile ULONG *statusWords,
+                      NcmCeRxState *rx, ULONG head, uint32_t *bufferIndex,
+                      PUCHAR *frame, ULONG *bytes)
+{
+    int available = NcmCeRxPeek(rx, head, bufferIndex);
+    uint32_t length;
+    if (available != 1)
+        return available;
+    if (NcmCeRxCompletionLength(statusWords[rx->consumer * 4], &length))
+        return -1;
+    *bytes = length;
+    *frame = contexts->arena + 0x45000 + *bufferIndex * 2048;
+    return 1;
+}
+
+// Repost one completed CE2 buffer. The caller must serialize service and must
+// have finished reading the frame. Failure does not revoke device DMA access.
+static int NcmCe2Recycle(NcmMhiContexts *contexts, PUCHAR map,
+                         volatile ULONG *statusWords, NcmCeRxState *rx,
+                         ULONG bufferIndex)
+{
+    ULONG *descs = (ULONG *)(contexts->arena + 0x42000);
+    ULONG oldConsumer = rx->consumer;
+    uint32_t slot;
+    ULONGLONG addr;
+    if (NcmCeRxAdvance(rx, bufferIndex, &slot))
+        return -1;
+    statusWords[oldConsumer * 4] &= 0xffffu;
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x904), rx->consumer * 4);
+    addr = contexts->device + 0x45000 + bufferIndex * 2048;
+    descs[slot * 2] = (ULONG)addr;
+    descs[slot * 2 + 1] = (ULONG)(addr >> 32);
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x900), rx->producer * 2);
+    return 0;
+}
+
 // Passive scan of 2.4-GHz channels 1-11, gated by the captured world
 // regulatory rules. This test does not request probe transmissions.
 static ULONG NcmProbePassiveScan(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
@@ -1253,16 +1295,10 @@ static ULONG NcmProbePassiveScan(NcmMhiContexts *contexts, NcmQmiWireEvidence *w
             break;
         }
         while (next != head / 4) {
-            uint32_t bufferIndex, descriptorSlot;
+            uint32_t bufferIndex;
             PUCHAR frame;
-            ULONGLONG addr;
-            if (NcmCeRxPeek(rxState, head, &bufferIndex) != 1) {
-                wire->scanProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
-                break;
-            }
-            frame = contexts->arena + 0x45000 + bufferIndex * 2048;
-            bytes = statusWords[next * 4] >> 16;
-            if (bytes < 8 || bytes > 2048) {
+            if (NcmCe2Next(contexts, statusWords, rxState, head,
+                           &bufferIndex, &frame, &bytes) != 1) {
                 wire->scanProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
                 break;
             }
@@ -1312,19 +1348,11 @@ static ULONG NcmProbePassiveScan(NcmMhiContexts *contexts, NcmQmiWireEvidence *w
                 if (event & 0x40)
                     wire->scanProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
             }
-            if (NcmCeRxAdvance(rxState, bufferIndex, &descriptorSlot)) {
+            if (NcmCe2Recycle(contexts, map, statusWords, rxState, bufferIndex)) {
                 wire->scanProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
                 break;
             }
-            statusWords[next * 4] &= 0xffffu;
             next = rxState->consumer;
-            KeMemoryBarrier();
-            WRITE_REGISTER_ULONG((PULONG)(map + 0x904), next * 4);
-            addr = contexts->device + 0x45000 + bufferIndex * 2048;
-            rxDescriptors[descriptorSlot * 2] = (ULONG)addr;
-            rxDescriptors[descriptorSlot * 2 + 1] = (ULONG)(addr >> 32);
-            KeMemoryBarrier();
-            WRITE_REGISTER_ULONG((PULONG)(map + 0x900), rxState->producer * 2);
             wire->scanBuffersRecycled++;
             if (wire->scanProbeStatus != (ULONG)STATUS_IO_TIMEOUT)
                 break;
@@ -1344,14 +1372,19 @@ static ULONG NcmProbePassiveScan(NcmMhiContexts *contexts, NcmQmiWireEvidence *w
     return sent;
 }
 
+static NTSTATUS NcmBootResourcesServiceIpcr(NcmBootResources *resources,
+                                            volatile LONG *stopFlag,
+                                            NcmProbeDump *dump,
+                                            NcmQmiWireEvidence *wire);
+
 // Keep CE2 serviced, then confirm WMI is responsive with an ECHO.
 // This is still a bounded diagnostic: it does not make adapter open succeed.
 static VOID NcmProbeCe2Hold(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
                             PUCHAR map, volatile ULONG *remoteWords,
                             volatile ULONG *statusWords, NcmCeRxState *rx,
-                            volatile LONG *stopFlag)
+                            volatile LONG *stopFlag,
+                            NcmBootResources *resources, NcmProbeDump *dump)
 {
-    ULONG *descs = (ULONG *)(contexts->arena + 0x42000);
     ULONG endpoint = (NcmReadLe32(wire->wmiConnectResponse + 12) >> 8) & 0xffu;
     ULONGLONG start = KeQueryInterruptTime(), elapsed;
     const uint32_t echo[] = {0x00950004, 0x86504321};
@@ -1373,12 +1406,17 @@ static VOID NcmProbeCe2Hold(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
     for (;;) {
         ULONG head;
         int available;
-        uint32_t bufferIndex, slot;
+        NTSTATUS serviceStatus;
+        uint32_t bufferIndex;
         PUCHAR frame;
-        ULONG bytes, oldConsumer;
-        ULONGLONG addr;
+        ULONG bytes;
         if (stopFlag && *stopFlag) {
             wire->ce2HoldStatus = (ULONG)STATUS_CANCELLED;
+            break;
+        }
+        serviceStatus = NcmBootResourcesServiceIpcr(resources, stopFlag, dump, wire);
+        if (serviceStatus != STATUS_SUCCESS) {
+            wire->ce2HoldStatus = (ULONG)serviceStatus;
             break;
         }
         elapsed = KeQueryInterruptTime() - start;
@@ -1387,7 +1425,7 @@ static VOID NcmProbeCe2Hold(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
             wire->vdevDeleteProbeStatus = STATUS_SUCCESS;
             break;
         }
-        if (elapsed >= 15000ULL * 10000) {
+        if (elapsed >= 40000ULL * 10000) {
             if (!wire->ce2HoldEchoReceived)
                 wire->ce2HoldEchoStatus = (ULONG)STATUS_IO_TIMEOUT;
             if (startSent && !wire->vdevStartReceived)
@@ -1398,7 +1436,7 @@ static VOID NcmProbeCe2Hold(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
                 wire->vdevDeleteProbeStatus = (ULONG)STATUS_IO_TIMEOUT;
             break;
         }
-        if (!echoSent && elapsed >= 5000ULL * 10000 && wire->wmiCreditsAvailable) {
+        if (!echoSent && elapsed >= 30000ULL * 10000 && wire->wmiCreditsAvailable) {
             if (NcmSendWmiProbe(contexts, wire, map, endpoint, 5, 0x55c00,
                                 0x1d001, echo, RTL_NUMBER_OF(echo))) {
                 wire->ce2HoldEchoStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
@@ -1455,7 +1493,8 @@ static VOID NcmProbeCe2Hold(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
         if (deleteSent)
             wire->vdevDeleteTxTail = *(volatile ULONG *)(contexts->arena + 0x57000);
         head = remoteWords[1];
-        available = NcmCeRxPeek(rx, head, &bufferIndex);
+        available = NcmCe2Next(contexts, statusWords, rx, head,
+                               &bufferIndex, &frame, &bytes);
         if (available < 0) {
             wire->ce2HoldStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
             break;
@@ -1464,13 +1503,6 @@ static VOID NcmProbeCe2Hold(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
             NcmDelayMs(1);
             continue;
         }
-        oldConsumer = rx->consumer;
-        bytes = statusWords[oldConsumer * 4] >> 16;
-        if (bytes < 8 || bytes > 2048) {
-            wire->ce2HoldStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
-            break;
-        }
-        frame = contexts->arena + 0x45000 + bufferIndex * 2048;
         NcmTrackWmiCredits(wire, frame, bytes);
         if (wire->wmiCreditParseErrors) {
             wire->ce2HoldStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
@@ -1510,18 +1542,10 @@ static VOID NcmProbeCe2Hold(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
             NcmReadLe32(frame + 12) == 0x01c20004 &&
             NcmReadLe32(frame + 16) == 0)
             wire->vdevDeleteReceived = 1;
-        if (NcmCeRxAdvance(rx, bufferIndex, &slot)) {
+        if (NcmCe2Recycle(contexts, map, statusWords, rx, bufferIndex)) {
             wire->ce2HoldStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
             break;
         }
-        statusWords[oldConsumer * 4] &= 0xffffu;
-        KeMemoryBarrier();
-        WRITE_REGISTER_ULONG((PULONG)(map + 0x904), rx->consumer * 4);
-        addr = contexts->device + 0x45000 + bufferIndex * 2048;
-        descs[slot * 2] = (ULONG)addr;
-        descs[slot * 2 + 1] = (ULONG)(addr >> 32);
-        KeMemoryBarrier();
-        WRITE_REGISTER_ULONG((PULONG)(map + 0x900), rx->producer * 2);
     }
     wire->ce2HoldMs = (ULONG)((KeQueryInterruptTime() - start) / 10000);
     wire->ce2HoldConsumer = rx->consumer;
@@ -1533,7 +1557,8 @@ static VOID NcmProbeCe2Hold(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
 static VOID NcmProbeStationVdev(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
                                 PUCHAR map, volatile ULONG *remoteWords,
                                 volatile ULONG *statusWords, ULONG *nextCursor,
-                                volatile LONG *stopFlag, NcmCeRxState *rxState)
+                                volatile LONG *stopFlag, NcmCeRxState *rxState,
+                                NcmBootResources *resources, NcmProbeDump *dump)
 {
     enum { BufferOffset = 0x45000, BufferBytes = 2048, Posted = 30,
            CreateOff = 0x55500, DeleteOff = 0x55600 };
@@ -1545,7 +1570,8 @@ static VOID NcmProbeStationVdev(NcmMhiContexts *contexts, NcmQmiWireEvidence *wi
     UCHAR *mac;
 
     wire->vdevProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
-    if (wire->wmiPostEchoStatus != STATUS_SUCCESS || wire->wmiPostEchoTail != 8 ||
+    if (wire->wmiInitProbeStatus != STATUS_SUCCESS ||
+        wire->wmiPostEchoStatus != STATUS_SUCCESS || wire->wmiPostEchoTail != 8 ||
         !wire->wmiCreditsAvailable || wire->wmiCreditParseErrors ||
         wire->wmiInitFrameBytes < 52 ||
         NcmWmiFindSinglePdev(wire->wmiEvents[2], wire->wmiEventLengths[2], &pdev))
@@ -1622,7 +1648,7 @@ static VOID NcmProbeStationVdev(NcmMhiContexts *contexts, NcmQmiWireEvidence *wi
                 // rather than using the earlier linear receive cursor.
                 if (scanSent == 2 && wire->scanProbeStatus == STATUS_SUCCESS)
                     NcmProbeCe2Hold(contexts, wire, map, remoteWords, statusWords,
-                                    rxState, stopFlag);
+                                    rxState, stopFlag, resources, dump);
                 wire->vdevProbeStatus = STATUS_PENDING;
                 break;
             }
@@ -1977,7 +2003,8 @@ static VOID NcmCaptureHttEvents(NcmMhiContexts *contexts, NcmQmiWireEvidence *wi
 
 static NTSTATUS NcmProbeCe2Receive(NDIS_HANDLE adapter, NcmMhiContexts *contexts,
                                    NcmQmiWireEvidence *wire, volatile LONG *stopFlag,
-                                   NcmCeRxState *rxState)
+                                   NcmCeRxState *rxState,
+                                   NcmBootResources *resources, NcmProbeDump *dump)
 {
     enum {
         DstOffset = 0x42000, StatusOffset = 0x43000,
@@ -2298,7 +2325,8 @@ static NTSTATUS NcmProbeCe2Receive(NDIS_HANDLE adapter, NcmMhiContexts *contexts
                                                         (!stopFlag || !*stopFlag))
                                                         NcmProbeStationVdev(contexts, wire, map,
                                                                             remoteWords, statusWords,
-                                                                            &next, stopFlag, rxState);
+                                                                            &next, stopFlag, rxState,
+                                                                            resources, dump);
                                                     // Legacy ECHO branch is disabled in
                                                     // this version so it cannot consume
                                                     // an additional WMI credit.
@@ -2479,11 +2507,14 @@ static ULONG NcmMhiWaitResetDone(NcmMhiWindow *window)
 }
 
 // Polls BHI EXECENV until it reaches the target environment.
-static ULONG NcmWaitExecEnv(NcmMhiWindow *window, ULONG target, ULONG timeoutMs)
+static ULONG NcmWaitExecEnv(NcmMhiWindow *window, ULONG target, ULONG timeoutMs,
+                            volatile LONG *removed)
 {
     ULONG value, waited;
 
     for (waited = 0; waited < timeoutMs; ++waited) {
+        if (removed && InterlockedCompareExchange(removed, 0, 0))
+            return MAXULONG;
         value = NcmWindowRead(window, window->bhiOffset + NcmBhiExecEnv);
         if (value == MAXULONG)
             return MAXULONG;
@@ -3692,7 +3723,8 @@ static VOID NcmMhiRingDoorbell(NcmMhiWindow *window, ULONG offset, ULONGLONG wp)
 static NTSTATUS NcmMhiSendQmi(NcmMhiWindow *window, NcmMhiContexts *contexts,
                               NcmMhiChanContext *txContext, ULONG chanDb,
                               NcmMhiTre *tx, ULONG *evidence, USHORT msg,
-                              const UCHAR *tlvs, ULONG tlvBytes, ULONG *txNext)
+                              const UCHAR *tlvs, ULONG tlvBytes, ULONG *txNext,
+                              UCHAR *qmiSlotBuffer, BOOLEAN *txOutstanding)
 {
     ULONG index = evidence[NcmIpcrQmiSent];
     ULONG slot = *txNext;
@@ -3705,13 +3737,18 @@ static NTSTATUS NcmMhiSendQmi(NcmMhiWindow *window, NcmMhiContexts *contexts,
     const UCHAR qmi[] = {0, (UCHAR)transaction, 0, (UCHAR)msg, (UCHAR)(msg >> 8),
                          (UCHAR)tlvBytes, (UCHAR)(tlvBytes >> 8)};
     ULONG packetOffset = NcmMhiIpcrTxLargeOffset +
-                         (transaction % NcmMhiIpcrTxLargeBuffers) * NcmMhiIpcrTxLargeBytes;
+                          (transaction % NcmMhiIpcrTxLargeBuffers) * NcmMhiIpcrTxLargeBytes;
+    ULONG bufferIndex = transaction % NcmMhiIpcrTxLargeBuffers;
     UCHAR *packet = contexts->arena + packetOffset;
     ULONGLONG wp = contexts->device + NcmMhiIpcrTxRingOffset +
                    (slot + 1) * NcmMhiElementBytes;
 
     if (slot >= NcmMhiIpcrRingBytes / NcmMhiElementBytes - 1)
         return STATUS_INSUFFICIENT_RESOURCES;
+    // A firmware QMI reply is not a completion of the MHI transfer. Do not
+    // overwrite this DMA buffer until its transfer completion was observed.
+    if (!NcmIpcrQmiBufferAvailable(qmiSlotBuffer, slot, bufferIndex))
+        return STATUS_DEVICE_BUSY;
     RtlCopyMemory(packet, qrtr, sizeof(qrtr));
     RtlCopyMemory(packet + sizeof(qrtr), qmi, sizeof(qmi));
     if (tlvBytes)
@@ -3719,9 +3756,14 @@ static NTSTATUS NcmMhiSendQmi(NcmMhiWindow *window, NcmMhiContexts *contexts,
     tx[slot].pointer = contexts->device + packetOffset;
     tx[slot].dword0 = sizeof(qrtr) + ((payloadBytes + 3) & ~3u);
     tx[slot].dword1 = (2u << 16) | (1u << 9);
-    txContext->wp = wp;
     evidence[NcmIpcrQmiSent] = transaction;
     *txNext = slot + 1;
+    qmiSlotBuffer[slot] = (UCHAR)(bufferIndex + 1);
+    txOutstanding[slot] = TRUE;
+    // The endpoint may observe WP independently of the doorbell. Publish the
+    // packet, TRE and host ownership before making the new WP visible.
+    KeMemoryBarrier();
+    txContext->wp = wp;
     NcmMhiRingDoorbell(window, chanDb + NcmMhiIpcrTx * sizeof(ULONGLONG), wp);
     return STATUS_SUCCESS;
 }
@@ -3731,7 +3773,7 @@ static NTSTATUS NcmMhiSendQmi(NcmMhiWindow *window, NcmMhiContexts *contexts,
 static NTSTATUS NcmMhiSendResume(NcmMhiWindow *window, NcmMhiContexts *contexts,
                                 NcmMhiChanContext *txContext, ULONG chanDb,
                                 NcmMhiTre *tx, ULONG *txNext,
-                                const UCHAR *received)
+                                const UCHAR *received, BOOLEAN *txOutstanding)
 {
     ULONG slot = *txNext;
     ULONG srcNode = NcmReadLe32(received + 8);
@@ -3753,8 +3795,10 @@ static NTSTATUS NcmMhiSendResume(NcmMhiWindow *window, NcmMhiContexts *contexts,
     tx[slot].dword1 = (2u << 16) | (1u << 9);
     wp = contexts->device + NcmMhiIpcrTxRingOffset +
          (slot + 1) * NcmMhiElementBytes;
-    txContext->wp = wp;
     *txNext = slot + 1;
+    txOutstanding[slot] = TRUE;
+    KeMemoryBarrier();
+    txContext->wp = wp;
     NcmMhiRingDoorbell(window, chanDb + NcmMhiIpcrTx * sizeof(ULONGLONG), wp);
     return STATUS_SUCCESS;
 }
@@ -3825,11 +3869,285 @@ static ULONG NcmQmiStepOfRequest(NcmQmiScript *script, ULONG answered)
     return script->stepOf[answered - 1];
 }
 
+// Owner-backed diagnostic state. It is not sufficient to resume service
+// without the remaining channel state and serialized lifetime management.
+typedef struct {
+    ULONG consumed;
+    ULONG reportedConsumed;
+    NcmIpcrEventRing eventRing;
+    ULONG txNext;
+    ULONG rxNext;
+    BOOLEAN rxOutstanding[NcmMhiIpcrRingBytes / NcmMhiElementBytes];
+    BOOLEAN txOutstanding[NcmMhiIpcrRingBytes / NcmMhiElementBytes];
+    UCHAR qmiSlotBuffer[NcmMhiIpcrRingBytes / NcmMhiElementBytes];
+    BOOLEAN captured;
+} NcmIpcrRuntime;
+
+// A service pass must fail closed before using its rings when cancellation or
+// a fatal MHI condition is visible. This check does not serialize teardown.
+static NTSTATUS NcmMhiServiceCheck(NcmMhiWindow *window, volatile LONG *stopFlag,
+                                   ULONG *mhiStatus)
+{
+    if (!window || !mhiStatus)
+        return STATUS_INVALID_PARAMETER;
+    *mhiStatus = MAXULONG;
+    if (stopFlag && InterlockedCompareExchange(stopFlag, 0, 0))
+        return STATUS_CANCELLED;
+    *mhiStatus = NcmWindowRead(window, NcmMhiStatusRegister);
+    if (*mhiStatus == MAXULONG)
+        return STATUS_DEVICE_NOT_CONNECTED;
+    if (*mhiStatus & NcmMhiStatusSysErrMask)
+        return STATUS_IO_DEVICE_ERROR;
+    return STATUS_SUCCESS;
+}
+
+// Caller has fully processed an RP-reported event and exclusively owns the
+// ring. A successful return publishes exactly one slot; it does not stop DMA.
+static NTSTATUS NcmMhiRecycleIpcrEvent(NcmMhiWindow *window,
+                                       volatile NcmMhiEventContext *event,
+                                       NcmIpcrEventRing *ring,
+                                       ULONGLONG eventBase, ULONG eventDb,
+                                       uint32_t produced)
+{
+    ULONGLONG wp;
+    if (!window || !event || !ring ||
+        NcmIpcrEventAdvance(ring, produced))
+        return STATUS_DATA_ERROR;
+    wp = eventBase + (ULONGLONG)ring->write * NcmMhiElementBytes;
+    KeMemoryBarrier();
+    event->wp = wp;
+    NcmMhiRingDoorbell(window, eventDb + sizeof(ULONGLONG), wp);
+    return STATUS_SUCCESS;
+}
+
+// Repost only a buffer whose RX completion has already been validated and
+// consumed. The caller serializes the ring and retains DMA until reset.
+static NTSTATUS NcmMhiRepostIpcrRx(NcmMhiWindow *window,
+                                  NcmMhiContexts *contexts,
+                                  NcmIpcrRuntime *runtime,
+                                  NcmMhiChanContext *channel, NcmMhiTre *rx,
+                                  ULONG chanDb, ULONG bufferIndex)
+{
+    ULONG slot, next;
+    ULONGLONG wp;
+    if (!window || !contexts || !runtime || !channel || !rx ||
+        bufferIndex >= NcmMhiIpcrRxBuffers)
+        return STATUS_INVALID_PARAMETER;
+    slot = runtime->rxNext;
+    if (slot >= RTL_NUMBER_OF(runtime->rxOutstanding) ||
+        runtime->rxOutstanding[slot])
+        return STATUS_DATA_ERROR;
+    rx[slot].pointer = contexts->device + NcmMhiIpcrRxBufferOffset +
+                       bufferIndex * NcmMhiIpcrRxBufferBytes;
+    rx[slot].dword0 = NcmMhiIpcrRxBufferBytes;
+    rx[slot].dword1 = (2u << 16) | (1u << 9);
+    runtime->rxOutstanding[slot] = TRUE;
+    KeMemoryBarrier();
+    next = (slot + 1) % (NcmMhiIpcrRingBytes / NcmMhiElementBytes);
+    runtime->rxNext = next;
+    wp = contexts->device + NcmMhiIpcrRxRingOffset + next * NcmMhiElementBytes;
+    channel->wp = wp;
+    NcmMhiRingDoorbell(window, chanDb + NcmMhiIpcrRx * sizeof(ULONGLONG), wp);
+    return STATUS_SUCCESS;
+}
+
+// Service one already validated IPCR RX completion. The packet view remains
+// local to this call and must not escape past reposting the DMA buffer.
+static NTSTATUS NcmMhiServiceIpcrRx(NcmMhiWindow *window,
+                                    NcmMhiContexts *contexts,
+                                    NcmIpcrRuntime *runtime,
+                                    NcmMhiChanContext *channels,
+                                    NcmMhiTre *rx, NcmMhiTre *tx,
+                                    ULONG chanDb, ULONG index, ULONG length,
+                                    ULONG *evidence, NcmWlfwMemory *memory,
+                                    NcmQmiWireEvidence *wire,
+                                    NcmQmiScript *script, ULONG *trace)
+{
+    ULONGLONG bufferBase = contexts->device + NcmMhiIpcrRxBufferOffset;
+    ULONGLONG buffer;
+    ULONG bufferIndex;
+    const UCHAR *packet;
+    NTSTATUS status;
+    if (index >= RTL_NUMBER_OF(runtime->rxOutstanding) ||
+        !runtime->rxOutstanding[index] || length > NcmMhiIpcrRxBufferBytes)
+        return STATUS_DATA_ERROR;
+    buffer = rx[index].pointer;
+    if (buffer < bufferBase ||
+        buffer - bufferBase >= NcmMhiIpcrRxBufferBytes * NcmMhiIpcrRxBuffers ||
+        (buffer - bufferBase) % NcmMhiIpcrRxBufferBytes)
+        return STATUS_DATA_ERROR;
+    bufferIndex = (ULONG)((buffer - bufferBase) / NcmMhiIpcrRxBufferBytes);
+    runtime->rxOutstanding[index] = FALSE;
+    packet = contexts->arena + NcmMhiIpcrRxBufferOffset +
+             bufferIndex * NcmMhiIpcrRxBufferBytes;
+    if (wire) {
+        ULONG slot = wire->frameCount % NcmQmiFrameSlots;
+        ULONG copied = min(length, NcmQmiFrameBytes);
+        RtlCopyMemory(wire->frame[slot], packet, copied);
+        wire->frameLength[slot] = copied;
+        ++wire->frameCount;
+        if (length >= 32 && wire->qrtrHeaderCount < 32) {
+            RtlCopyMemory(wire->qrtrHeaders[wire->qrtrHeaderCount], packet, 32);
+            ++wire->qrtrHeaderCount;
+        }
+    }
+    if (++evidence[NcmIpcrRxFrames] == 1) {
+        evidence[NcmIpcrRxFirstBytes] = length;
+        if (length >= sizeof(ULONG))
+            RtlCopyMemory(&evidence[NcmIpcrRxFirstWord], packet, sizeof(ULONG));
+    }
+    NcmInspectQrtr(packet, length, evidence, memory, wire, script, trace);
+    if (length >= 32 && NcmReadLe32(packet) == 1 &&
+        NcmReadLe32(packet + 4) == 1 && NcmReadLe32(packet + 16) &&
+        NcmReadLe32(packet + 24) == NcmQrtrProbeNode &&
+        NcmReadLe32(packet + 28) == NcmQrtrProbePort) {
+        status = NcmMhiSendResume(window, contexts, &channels[NcmMhiIpcrTx],
+                                  chanDb, tx, &runtime->txNext, packet,
+                                  runtime->txOutstanding);
+        if (!NT_SUCCESS(status))
+            return status;
+    }
+    return NcmMhiRepostIpcrRx(window, contexts, runtime,
+                              &channels[NcmMhiIpcrRx], rx, chanDb, bufferIndex);
+}
+
+// Service exactly one event from a validated RP-bounded batch. The caller
+// excludes concurrent service/teardown and checks cancellation before entry.
+static NTSTATUS NcmMhiServiceIpcrEvent(NcmMhiWindow *window,
+                                       NcmMhiContexts *contexts,
+                                       NcmIpcrRuntime *runtime,
+                                       ULONG chanDb, ULONG eventDb,
+                                       uint32_t produced, ULONG *evidence,
+                                       NcmWlfwMemory *memory,
+                                       NcmQmiWireEvidence *wire,
+                                       NcmQmiScript *script, ULONG *trace)
+{
+    NcmMhiChanContext *channels =
+        (NcmMhiChanContext *)(contexts->arena + NcmMhiChannelContextOffset);
+    volatile NcmMhiEventContext *events =
+        (volatile NcmMhiEventContext *)(contexts->arena + NcmMhiEventContextOffset);
+    volatile NcmMhiTre *entries =
+        (volatile NcmMhiTre *)(contexts->arena + NcmMhiDataEventOffset);
+    NcmMhiTre *rx = (NcmMhiTre *)(contexts->arena + NcmMhiIpcrRxRingOffset);
+    NcmMhiTre *tx = (NcmMhiTre *)(contexts->arena + NcmMhiIpcrTxRingOffset);
+    ULONGLONG txRing = contexts->device + NcmMhiIpcrTxRingOffset;
+    ULONGLONG rxRing = contexts->device + NcmMhiIpcrRxRingOffset;
+    ULONGLONG eventBase = contexts->device + NcmMhiDataEventOffset;
+    ULONG cursor = runtime->eventRing.consumer;
+    ULONG dword1, dword0, channel, length, code;
+    ULONGLONG pointer;
+    BOOLEAN txEvent, rxEvent;
+    NTSTATUS status;
+    if (cursor >= NcmMhiDataEventBytes / NcmMhiElementBytes ||
+        produced >= NcmMhiDataEventBytes / NcmMhiElementBytes ||
+        runtime->txNext >= RTL_NUMBER_OF(runtime->txOutstanding) ||
+        cursor == produced)
+        return STATUS_DATA_ERROR;
+    dword1 = entries[cursor].dword1;
+    dword0 = entries[cursor].dword0;
+    pointer = entries[cursor].pointer;
+    channel = dword1 >> 24;
+    length = dword0 & 0xffffu;
+    code = dword0 >> 24;
+    txEvent = channel == NcmMhiIpcrTx && pointer >= txRing &&
+        pointer - txRing < runtime->txNext * NcmMhiElementBytes &&
+        (pointer - txRing) % NcmMhiElementBytes == 0 &&
+        runtime->txOutstanding[(ULONG)((pointer - txRing) / NcmMhiElementBytes)];
+    rxEvent = channel == NcmMhiIpcrRx && pointer >= rxRing &&
+        pointer - rxRing < NcmMhiIpcrRingBytes &&
+        (pointer - rxRing) % NcmMhiElementBytes == 0 &&
+        runtime->rxOutstanding[(ULONG)((pointer - rxRing) / NcmMhiElementBytes)];
+    ++evidence[NcmIpcrEventsSeen];
+    evidence[NcmIpcrLastDword0] = dword0;
+    evidence[NcmIpcrLastDword1] = dword1;
+    if (((dword1 >> 16) & 0xffu) == 0x22) {
+        if ((channel == NcmMhiIpcrTx &&
+             !NcmIpcrCompletionValid(1, txEvent, code, length, 0)) ||
+            (channel == NcmMhiIpcrRx &&
+             !NcmIpcrCompletionValid(0, rxEvent, code, length,
+                                     NcmMhiIpcrRxBufferBytes)))
+            return STATUS_DATA_ERROR;
+        if (txEvent) {
+            ULONG txSlot = (ULONG)((pointer - txRing) / NcmMhiElementBytes);
+            if (NcmIpcrTxObserve(runtime->txOutstanding, runtime->qmiSlotBuffer,
+                                 RTL_NUMBER_OF(runtime->txOutstanding), txSlot))
+                return STATUS_DATA_ERROR;
+            ++evidence[NcmIpcrTxEvents];
+        } else if (rxEvent) {
+            ULONG index = (ULONG)((pointer - rxRing) / NcmMhiElementBytes);
+            status = NcmMhiServiceIpcrRx(window, contexts, runtime, channels,
+                                         rx, tx, chanDb, index, length,
+                                         evidence, memory, wire, script, trace);
+            if (status != STATUS_SUCCESS)
+                return status;
+        }
+    }
+    return NcmMhiRecycleIpcrEvent(window, &events[1], &runtime->eventRing,
+                                  eventBase, eventDb, produced);
+}
+
+// Drain the RP-bounded batch for a single serialized IPCR service pass.
+// This routine does not create a worker, provide WDI readiness, or shut down.
+static NTSTATUS NcmMhiServiceIpcrBatch(NcmMhiWindow *window,
+                                       NcmMhiContexts *contexts,
+                                       NcmIpcrRuntime *runtime,
+                                       volatile LONG *stopFlag,
+                                       ULONG chanDb, ULONG eventDb,
+                                       ULONG *evidence, NcmWlfwMemory *memory,
+                                       NcmQmiWireEvidence *wire,
+                                       NcmQmiScript *script, ULONG *trace)
+{
+    NcmMhiChanContext *channels =
+        (NcmMhiChanContext *)(contexts->arena + NcmMhiChannelContextOffset);
+    volatile NcmMhiChanContext *txContext = &channels[NcmMhiIpcrTx];
+    volatile NcmMhiChanContext *rxContext = &channels[NcmMhiIpcrRx];
+    volatile NcmMhiEventContext *dataEvent =
+        &((NcmMhiEventContext *)(contexts->arena + NcmMhiEventContextOffset))[1];
+    ULONGLONG eventBase = contexts->device + NcmMhiDataEventOffset;
+    ULONGLONG txRing = contexts->device + NcmMhiIpcrTxRingOffset;
+    ULONGLONG rxRing = contexts->device + NcmMhiIpcrRxRingOffset;
+    ULONGLONG rp, txRp, rxRp;
+    ULONG mhiStatus;
+    uint32_t produced;
+    NTSTATUS status = NcmMhiServiceCheck(window, stopFlag, &mhiStatus);
+    evidence[NcmIpcrMhiStatus] = mhiStatus;
+    if (status != STATUS_SUCCESS)
+        return status;
+    rp = dataEvent->rp;
+    txRp = txContext->rp;
+    rxRp = rxContext->rp;
+    evidence[NcmIpcrTxRingProgress] = txRp >= txRing && txRp - txRing < NcmMhiIpcrRingBytes
+        ? (ULONG)(txRp - txRing) : MAXULONG;
+    evidence[NcmIpcrRxRingProgress] = rxRp >= rxRing && rxRp - rxRing < NcmMhiIpcrRingBytes
+        ? (ULONG)(rxRp - rxRing) : MAXULONG;
+    NcmMhiRecordRp(&evidence[NcmIpcrTxFinalRpLow], txRp);
+    NcmMhiRecordRp(&evidence[NcmIpcrRxFinalRpLow], rxRp);
+    evidence[NcmIpcrTxState] = txContext->chcfg & 0xff;
+    evidence[NcmIpcrRxState] = rxContext->chcfg & 0xff;
+    NcmMhiRecordRp(&evidence[NcmIpcrDataEventRpLow], rp);
+    if (NcmIpcrEventIndex(eventBase, NcmMhiDataEventBytes / NcmMhiElementBytes,
+                          NcmMhiElementBytes, rp, &produced))
+        return STATUS_DATA_ERROR;
+    KeMemoryBarrier();
+    while (runtime->eventRing.consumer != produced) {
+        if (stopFlag && InterlockedCompareExchange(stopFlag, 0, 0))
+            return STATUS_CANCELLED;
+        status = NcmMhiServiceIpcrEvent(window, contexts, runtime, chanDb,
+                                         eventDb, produced, evidence,
+                                         memory, wire, script, trace);
+        if (status != STATUS_SUCCESS)
+            return status;
+    }
+    runtime->consumed = runtime->reportedConsumed = runtime->eventRing.consumer;
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS NcmMhiProbeIpcr(NcmMhiWindow *window, NcmMhiContexts *contexts,
                                 volatile LONG *stopFlag, ULONG *evidence,
                                 ULONG *controlCursor, NcmWlfwMemory *memory,
                                 NcmQmiWireEvidence *wire, NcmQmiScript *script,
-                                PDRIVER_OBJECT driver, ULONG *trace)
+                                PDRIVER_OBJECT driver, ULONG *trace,
+                                NcmIpcrRuntime *runtime, ULONG readyHoldMs)
 {
     // Broadcast a QRTR v1 HELLO to the router's control port. The body
     // contains only the HELLO command and zeroed control parameters.
@@ -3844,25 +4162,44 @@ static NTSTATUS NcmMhiProbeIpcr(NcmMhiWindow *window, NcmMhiContexts *contexts,
     volatile NcmMhiEventContext *dataEvent = &events[1];
     volatile NcmMhiChanContext *txContext = &channels[NcmMhiIpcrTx];
     volatile NcmMhiChanContext *rxContext = &channels[NcmMhiIpcrRx];
-    volatile NcmMhiTre *dataEntries =
-        (volatile NcmMhiTre *)(contexts->arena + NcmMhiDataEventOffset);
     NcmMhiTre *rx = (NcmMhiTre *)(contexts->arena + NcmMhiIpcrRxRingOffset);
     NcmMhiTre *tx = (NcmMhiTre *)(contexts->arena + NcmMhiIpcrTxRingOffset);
     ULONG cmd[NcmCommandWords] = {0};
-    ULONG index, consumed = 0;
+    ULONG index;
     ULONG chanDb = NcmWindowRead(window, NcmMhiChanDbOffsetRegister);
     const ULONGLONG txRing = contexts->device + NcmMhiIpcrTxRingOffset;
     const ULONGLONG rxRing = contexts->device + NcmMhiIpcrRxRingOffset;
     const ULONGLONG bufferBase = contexts->device + NcmMhiIpcrRxBufferOffset;
     ULONGLONG start, wp;
     ULONG answered = 0;
-    ULONG txNext = 1; // TRE zero is occupied by HELLO.
-    ULONG rxNext = NcmMhiIpcrRxBuffers;
-    ULONG bufferIndex;
-    BOOLEAN rxOutstanding[NcmMhiIpcrRingBytes / NcmMhiElementBytes] = {0};
+    ULONG eventDb;
+    NcmIpcrEventRing *eventRing = &runtime->eventRing;
+    ULONG *txNext = &runtime->txNext;
+    BOOLEAN *rxOutstanding = runtime->rxOutstanding;
+    BOOLEAN *txOutstanding = runtime->txOutstanding;
+    UCHAR *qmiSlotBuffer = runtime->qmiSlotBuffer;
     BOOLEAN fwReadySeen = FALSE;
+    BOOLEAN holding = FALSE;
+    ULONGLONG holdStart = 0;
     NTSTATUS status;
 
+    RtlZeroMemory(runtime, sizeof(*runtime));
+    *txNext = 1; // TRE zero is reserved for HELLO.
+    runtime->rxNext = NcmMhiIpcrRxBuffers;
+    if (NcmIpcrEventInit(eventRing,
+                         NcmMhiDataEventBytes / NcmMhiElementBytes))
+        return STATUS_INVALID_PARAMETER;
+    eventDb = NcmWindowRead(window, NcmMhiEventDbOffsetRegister);
+    if (eventDb != 0x700 ||
+        (ULONGLONG)eventDb + 2 * sizeof(ULONGLONG) > window->mapped)
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    // The recycler starts at slot zero with WP at the final slot. Refuse to
+    // recycle if the DMA context does not match that exact initial layout.
+    if (dataEvent->rbase != contexts->device + NcmMhiDataEventOffset ||
+        dataEvent->rlen != NcmMhiDataEventBytes ||
+        dataEvent->wp != contexts->device + NcmMhiDataEventOffset +
+                         NcmMhiDataEventBytes - NcmMhiElementBytes)
+        return STATUS_DATA_ERROR;
     if (chanDb != 0x300)
         return STATUS_DEVICE_CONFIGURATION_ERROR;
 
@@ -3946,129 +4283,18 @@ static NTSTATUS NcmMhiProbeIpcr(NcmMhiWindow *window, NcmMhiContexts *contexts,
     tx->pointer = contexts->device + NcmMhiIpcrTxBufferOffset;
     tx->dword0 = sizeof(hello);
     tx->dword1 = (2u << 16) | (1u << 9);
+    txOutstanding[0] = TRUE;
     wp = txRing + NcmMhiElementBytes;
     channels[NcmMhiIpcrTx].wp = wp;
     NcmMhiRingDoorbell(window, chanDb + NcmMhiIpcrTx * sizeof(ULONGLONG), wp);
 
     start = KeQueryInterruptTime();
     for (;;) {
-        ULONG mhiStatus = NcmWindowRead(window, NcmMhiStatusRegister);
-        const ULONGLONG eventBase = contexts->device + NcmMhiDataEventOffset;
-        ULONGLONG rp = dataEvent->rp;
-        ULONGLONG txRp = txContext->rp;
-        ULONGLONG rxRp = rxContext->rp;
-        ULONG produced;
-
-        evidence[NcmIpcrMhiStatus] = mhiStatus;
-        evidence[NcmIpcrTxRingProgress] = txRp >= txRing && txRp - txRing < NcmMhiIpcrRingBytes
-            ? (ULONG)(txRp - txRing) : MAXULONG;
-        evidence[NcmIpcrRxRingProgress] = rxRp >= rxRing && rxRp - rxRing < NcmMhiIpcrRingBytes
-            ? (ULONG)(rxRp - rxRing) : MAXULONG;
-        NcmMhiRecordRp(&evidence[NcmIpcrTxFinalRpLow], txRp);
-        NcmMhiRecordRp(&evidence[NcmIpcrRxFinalRpLow], rxRp);
-        evidence[NcmIpcrTxState] = txContext->chcfg & 0xff;
-        evidence[NcmIpcrRxState] = rxContext->chcfg & 0xff;
-        NcmMhiRecordRp(&evidence[NcmIpcrDataEventRpLow], rp);
-        if (mhiStatus == MAXULONG)
-            return STATUS_DEVICE_NOT_CONNECTED;
-        if (mhiStatus & NcmMhiStatusSysErrMask)
-            return STATUS_IO_DEVICE_ERROR;
-        if (stopFlag && *stopFlag)
-            return STATUS_CANCELLED;
-        produced = 0;
-        if (rp >= eventBase && rp - eventBase < NcmMhiDataEventBytes &&
-            (rp - eventBase) % NcmMhiElementBytes == 0)
-            produced = (ULONG)((rp - eventBase) / NcmMhiElementBytes);
-        KeMemoryBarrier();
-        // The event ring is not recycled by this one-shot probe. An event
-        // past the reported RP must name a transfer TRE currently published.
-        for (; consumed < NcmMhiDataEventBytes / NcmMhiElementBytes - 1; ++consumed) {
-            ULONG dword1 = dataEntries[consumed].dword1;
-            ULONG dword0 = dataEntries[consumed].dword0;
-            ULONGLONG pointer = dataEntries[consumed].pointer;
-            ULONG channel = dword1 >> 24;
-            ULONG length = dword0 & 0xffffu;
-            ULONG code = dword0 >> 24;
-            BOOLEAN txEvent = channel == NcmMhiIpcrTx && pointer >= txRing &&
-                pointer - txRing < txNext * NcmMhiElementBytes &&
-                (pointer - txRing) % NcmMhiElementBytes == 0;
-            BOOLEAN rxEvent = channel == NcmMhiIpcrRx && pointer >= rxRing &&
-                pointer - rxRing < NcmMhiIpcrRingBytes &&
-                (pointer - rxRing) % NcmMhiElementBytes == 0 &&
-                rxOutstanding[(ULONG)((pointer - rxRing) / NcmMhiElementBytes)];
-            const UCHAR *packet;
-
-            if (consumed >= produced) {
-                if (((dword1 >> 16) & 0xffu) != 0x22 ||
-                    (!txEvent && !rxEvent) || !code)
-                    break;
-                ++evidence[NcmIpcrUnreportedEvents];
-            }
-            ++evidence[NcmIpcrEventsSeen];
-            evidence[NcmIpcrLastDword0] = dword0;
-            evidence[NcmIpcrLastDword1] = dword1;
-            if (((dword1 >> 16) & 0xffu) != 0x22)
-                continue;
-            if (txEvent && (code == 2 || code == 4)) {
-                ++evidence[NcmIpcrTxEvents];
-                continue;
-            }
-            if (!rxEvent || code != 2 || length > NcmMhiIpcrRxBufferBytes)
-                continue;
-            index = (ULONG)((pointer - rxRing) / NcmMhiElementBytes);
-            {
-                ULONGLONG buffer = rx[index].pointer;
-                if (buffer < bufferBase ||
-                    buffer - bufferBase >= NcmMhiIpcrRxBufferBytes * NcmMhiIpcrRxBuffers ||
-                    (buffer - bufferBase) % NcmMhiIpcrRxBufferBytes)
-                    return STATUS_DATA_ERROR;
-                bufferIndex = (ULONG)((buffer - bufferBase) / NcmMhiIpcrRxBufferBytes);
-            }
-            rxOutstanding[index] = FALSE;
-            packet = contexts->arena + NcmMhiIpcrRxBufferOffset +
-                     bufferIndex * NcmMhiIpcrRxBufferBytes;
-            if (wire) {
-                // Keep the last frames the endpoint sent. The message the
-                // firmware emitted last is what decides whether it rejected
-                // the request or died while handling it.
-                ULONG slot = wire->frameCount % NcmQmiFrameSlots;
-                ULONG copied = min(length, NcmQmiFrameBytes);
-                RtlCopyMemory(wire->frame[slot], packet, copied);
-                wire->frameLength[slot] = copied;
-                ++wire->frameCount;
-                if (length >= 32 && wire->qrtrHeaderCount < 32) {
-                    RtlCopyMemory(wire->qrtrHeaders[wire->qrtrHeaderCount],
-                                  packet, 32);
-                    ++wire->qrtrHeaderCount;
-                }
-            }
-            if (++evidence[NcmIpcrRxFrames] == 1) {
-                evidence[NcmIpcrRxFirstBytes] = length;
-                if (length >= sizeof(ULONG))
-                    RtlCopyMemory(&evidence[NcmIpcrRxFirstWord], packet, sizeof(ULONG));
-            }
-            NcmInspectQrtr(packet, length, evidence, memory, wire, script, trace);
-            if (length >= 32 && NcmReadLe32(packet) == 1 &&
-                NcmReadLe32(packet + 4) == 1 && NcmReadLe32(packet + 16) &&
-                NcmReadLe32(packet + 24) == NcmQrtrProbeNode &&
-                NcmReadLe32(packet + 28) == NcmQrtrProbePort) {
-                status = NcmMhiSendResume(window, contexts, &channels[NcmMhiIpcrTx],
-                                          chanDb, tx, &txNext, packet);
-                if (!NT_SUCCESS(status))
-                    return status;
-            }
-            if (rxOutstanding[rxNext])
-                return STATUS_DATA_ERROR;
-            rx[rxNext].pointer = bufferBase + bufferIndex * NcmMhiIpcrRxBufferBytes;
-            rx[rxNext].dword0 = NcmMhiIpcrRxBufferBytes;
-            rx[rxNext].dword1 = (2u << 16) | (1u << 9);
-            rxOutstanding[rxNext] = TRUE;
-            KeMemoryBarrier();
-            rxNext = (rxNext + 1) % (NcmMhiIpcrRingBytes / NcmMhiElementBytes);
-            wp = rxRing + rxNext * NcmMhiElementBytes;
-            channels[NcmMhiIpcrRx].wp = wp;
-            NcmMhiRingDoorbell(window, chanDb + NcmMhiIpcrRx * sizeof(ULONGLONG), wp);
-        }
+        status = NcmMhiServiceIpcrBatch(window, contexts, runtime, stopFlag,
+                                         chanDb, eventDb, evidence, memory,
+                                         wire, script, trace);
+        if (status != STATUS_SUCCESS)
+            return status;
         // The firmware ready indication ends the boot and starts the WLAN
         // sequence. It arrives without an answer to a request, so the wait
         // for it gets its own timeout window.
@@ -4089,17 +4315,39 @@ static NTSTATUS NcmMhiProbeIpcr(NcmMhiWindow *window, NcmMhiContexts *contexts,
             NcmRecordWlanStage(evidence, evidence[NcmIpcrQmiStep]);
             return STATUS_IO_DEVICE_ERROR;
         }
+        if (holding && (script->step != NcmQmiStepDone ||
+                        evidence[NcmIpcrQmiReceived] != evidence[NcmIpcrQmiSent]))
+            return STATUS_DATA_ERROR;
         if (script->step == NcmQmiStepDone &&
             evidence[NcmIpcrQmiReceived] == evidence[NcmIpcrQmiSent]) {
+            if (!holding) {
+                holding = TRUE;
+                holdStart = KeQueryInterruptTime();
+            }
+            if (KeQueryInterruptTime() - holdStart <
+                (ULONGLONG)readyHoldMs * 10000) {
+                NcmDelayMs(1);
+                continue;
+            }
+            if (!NcmIpcrTxSnapshotValid(txOutstanding, qmiSlotBuffer,
+                    RTL_NUMBER_OF(runtime->txOutstanding), *txNext,
+                    NcmMhiIpcrTxLargeBuffers))
+                return STATUS_DATA_ERROR;
             // The firmware accepted the mode request and the WLAN stack is
             // running. The host side of the copy engines is not built yet,
             // so this is the end of what the probe can prove.
             NcmRecordWlanStage(evidence, script->step);
+            runtime->captured = TRUE;
             return STATUS_SUCCESS;
         }
         if (evidence[NcmIpcrWlfwFound] &&
             evidence[NcmIpcrQmiReceived] == evidence[NcmIpcrQmiSent] &&
-            script->step != NcmQmiStepDone) {
+            script->step != NcmQmiStepDone &&
+            NcmIpcrQmiBufferAvailable(qmiSlotBuffer, *txNext,
+                (evidence[NcmIpcrQmiSent] + 1) % NcmMhiIpcrTxLargeBuffers)) {
+            // Do not advance the QMI script while its next DMA buffer is
+            // device-owned. Continue servicing events until it is returned
+            // or the existing exchange deadline expires.
             NTSTATUS next = NcmQmiPrepareNext(script, memory, evidence);
             if (next == STATUS_PENDING) {
                 // The endpoint has not sent the indication this step waits
@@ -4158,14 +4406,15 @@ static NTSTATUS NcmMhiProbeIpcr(NcmMhiWindow *window, NcmMhiContexts *contexts,
                 evidence[NcmIpcrQmiStep] = script->step;
                 status = NcmMhiSendQmi(window, contexts, &channels[NcmMhiIpcrTx],
                                        chanDb, tx, evidence, script->msgId,
-                                       script->tlv, script->tlvBytes, &txNext);
+                                       script->tlv, script->tlvBytes, txNext,
+                                       qmiSlotBuffer, txOutstanding);
                 if (!NT_SUCCESS(status))
                     return status;
                 evidence[NcmIpcrQmiMax] = evidence[NcmIpcrQmiSent];
                 start = KeQueryInterruptTime();
             }
         }
-        if (KeQueryInterruptTime() - start >= 6000ULL * 10000)
+        if (!holding && KeQueryInterruptTime() - start >= 6000ULL * 10000)
             return STATUS_IO_TIMEOUT;
         NcmDelayMs(1);
     }
@@ -4209,7 +4458,7 @@ static NTSTATUS NcmBootFirmware(NDIS_HANDLE adapter, NcmBootDma *dma,
 
     // Wait for the firmware environment only after a matched completion.
     if (NT_SUCCESS(status))
-        (void)NcmWaitExecEnv(window, 2, NcmExecEnvTimeoutMs);
+        (void)NcmWaitExecEnv(window, 2, NcmExecEnvTimeoutMs, NULL);
     slot[NcmAttemptExecEnvEnd] = NcmWindowRead(window, window->bhiOffset + NcmBhiExecEnv);
     slot[NcmAttemptMhiStatusEnd] = NcmWindowRead(window, NcmMhiStatusRegister);
     slot[NcmAttemptCtrlEnd] = NcmWindowRead(window, NcmMhiCtrlRegister);
@@ -4221,34 +4470,816 @@ static NTSTATUS NcmBootFirmware(NDIS_HANDLE adapter, NcmBootDma *dma,
     return status;
 }
 
+#include "servicegate.h"
+
+struct NcmBootResources {
+    NDIS_HANDLE adapter;
+    volatile LONG *removed;
+    NcmMhiWindow window;
+    NcmBhiDevice bhiDevice;
+    NcmBhiIo bhiIo;
+    BOOLEAN bhiDeviceOpen;
+    NcmMhiContexts contexts;
+    NcmWlfwMemory wlfwMemory;
+    NcmCeRxState ce2;
+    NcmIpcrRuntime ipcr;
+    NcmBootDma *bootDma;
+    NcmQmiScript *qmiScript;
+    NcmDmaOwnership dmaOwnership;
+    NcmStartupState startup;
+    NcmServiceGate serviceGate;
+    volatile LONG ipcrWorkerActive;
+    BOOLEAN wmiProbeAttempted;
+    BOOLEAN ce2ServiceReady;
+};
+
+// Allocate the ownership container and map BAR0 as a single operation. No
+// device-visible DMA is published by this constructor.
+NTSTATUS NcmBootResourcesCreate(NDIS_HANDLE adapter, volatile LONG *removed,
+                                NcmBootResources **result)
+{
+    NcmBootResources *resources;
+    NTSTATUS status;
+    if (!result)
+        return STATUS_INVALID_PARAMETER;
+    *result = NULL;
+    if (!adapter || !removed)
+        return STATUS_INVALID_PARAMETER;
+    resources = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*resources), 'oBpN');
+    if (!resources)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    RtlZeroMemory(resources, sizeof(*resources));
+    resources->adapter = adapter;
+    resources->removed = removed;
+    if (InterlockedCompareExchange(removed, 0, 0)) {
+        ExFreePoolWithTag(resources, 'oBpN');
+        return STATUS_DEVICE_REMOVED;
+    }
+    status = NcmMhiWindowOpen(adapter, &resources->window);
+    if (!NT_SUCCESS(status)) {
+        NcmMhiWindowClose(&resources->window);
+        ExFreePoolWithTag(resources, 'oBpN');
+        return status;
+    }
+    *result = resources;
+    return STATUS_SUCCESS;
+}
+
+typedef struct {
+    ULONG control;
+    ULONG status;
+    ULONG execEnv;
+} NcmResetSnapshot;
+
+// Called only after the service worker has stopped issuing new work. This
+// routine never frees DMA; failed or unconfirmed reset preserves ownership.
+static NTSTATUS NcmBootResourcesStop(NcmBootResources *resources,
+                                    NcmResetSnapshot *snapshot)
+{
+    ULONG before = MAXULONG, after = MAXULONG;
+    ULONG waitResult;
+    NTSTATUS status;
+    NcmMhiWindow *window;
+    if (!resources || !snapshot)
+        return STATUS_INVALID_PARAMETER;
+    snapshot->control = snapshot->status = snapshot->execEnv = MAXULONG;
+    // The endpoint and DMA must not be reset or released until its worker is
+    // joined, including when a diagnostic wait fails unexpectedly.
+    if (NcmWorkerIsActive(&resources->ipcrWorkerActive))
+        return STATUS_DEVICE_BUSY;
+    if (InterlockedCompareExchange(resources->removed, 0, 0))
+        return STATUS_DEVICE_REMOVED;
+    window = &resources->window;
+    status = NcmPulseSocReset(resources->adapter, &before, &after);
+    // A pending/informational status is not proof of a completed reset.
+    if (NT_SUCCESS(status) && status != STATUS_SUCCESS)
+        status = STATUS_DEVICE_NOT_READY;
+    if (!NT_SUCCESS(status))
+        return status;
+    if (InterlockedCompareExchange(resources->removed, 0, 0))
+        return STATUS_DEVICE_REMOVED;
+    waitResult = NcmWaitExecEnv(window, 0, NcmProbeWaitMs, resources->removed);
+    if (InterlockedCompareExchange(resources->removed, 0, 0))
+        return STATUS_DEVICE_REMOVED;
+    if (waitResult == MAXULONG)
+        return STATUS_DEVICE_NOT_READY;
+    if (!waitResult)
+        return STATUS_IO_TIMEOUT;
+    if (InterlockedCompareExchange(resources->removed, 0, 0))
+        return STATUS_DEVICE_REMOVED;
+    snapshot->control = NcmWindowRead(window, NcmMhiCtrlRegister);
+    snapshot->status = NcmWindowRead(window, NcmMhiStatusRegister);
+    snapshot->execEnv = NcmWindowRead(window, window->bhiOffset + NcmBhiExecEnv);
+    if (NT_SUCCESS(status) &&
+        !NcmResetRegistersQuiescent(snapshot->execEnv, snapshot->status,
+                                    snapshot->control))
+        status = STATUS_DEVICE_NOT_READY;
+    if (NT_SUCCESS(status) &&
+        InterlockedCompareExchange(resources->removed, 0, 0))
+        status = STATUS_DEVICE_REMOVED;
+    if (NT_SUCCESS(status)) {
+        (void)NcmDmaConfirmReset(&resources->dmaOwnership, 1);
+        (void)NcmStartupMarkStopped(&resources->startup, 1);
+        resources->ipcr.captured = FALSE;
+    }
+    return status;
+}
+
+// Finish teardown only after the worker has stopped using the resources.
+// This function does not perform a reset. If DMA ownership is unresolved,
+// it closes CPU-only views but retains all possibly device-owned allocations.
+static VOID NcmBootResourcesFinish(NcmBootResources *resources, BOOLEAN retain)
+{
+    ULONG i;
+    NcmQmiScript *script;
+    if (!resources)
+        return;
+    if (NcmDmaMustRetain(&resources->dmaOwnership))
+        retain = TRUE;
+    script = resources->qmiScript;
+    if (!retain) {
+        NcmWlfwFreeMemory(&resources->wlfwMemory);
+        if (script && script->m3Block) {
+            MmFreeContiguousMemorySpecifyCache(script->m3Block,
+                                               script->m3Allocated, MmNonCached);
+            script->m3Block = NULL;
+        }
+        NcmMhiContextsFree(&resources->contexts);
+    }
+    if (script) {
+        for (i = 0; i < NcmWlfwFileCount; ++i)
+            NcmReleaseWlfwFile(&script->file[i]);
+        if (!retain) {
+            ExFreePoolWithTag(script, 'sBpN');
+            resources->qmiScript = NULL;
+        }
+    }
+    if (resources->bhiDeviceOpen) {
+        NcmBhiDeviceClose(&resources->bhiDevice);
+        resources->bhiDeviceOpen = FALSE;
+    }
+    NcmMhiWindowClose(&resources->window);
+    if (!retain) {
+        if (resources->bootDma)
+            NcmFreeBootDma(resources->bootDma);
+        ExFreePoolWithTag(resources, 'oBpN');
+    }
+}
+
+NTSTATUS NcmBootResourcesReleaseHostOwned(NcmBootResources **owner)
+{
+    if (!owner || !*owner)
+        return STATUS_INVALID_PARAMETER;
+    // This API requires external lifetime serialization. A started worker
+    // must be joined even if the device has not acquired DMA.
+    if (NcmWorkerIsActive(&(*owner)->ipcrWorkerActive))
+        return STATUS_DEVICE_BUSY;
+    if (NcmDmaMustRetain(&(*owner)->dmaOwnership))
+        return STATUS_DEVICE_BUSY;
+    NcmBootResourcesFinish(*owner, FALSE);
+    *owner = NULL;
+    return STATUS_SUCCESS;
+}
+
+static int32_t NcmBootShutdownStop(void *owner)
+{
+    NcmResetSnapshot snapshot = {MAXULONG, MAXULONG, MAXULONG};
+    NcmBootResources *resources = owner;
+    NTSTATUS status;
+    status = NcmBootResourcesStop(resources, &snapshot);
+    if (!NT_SUCCESS(status))
+        return (int32_t)status;
+    if (NcmDmaMustRetain(&resources->dmaOwnership))
+        return (int32_t)STATUS_DEVICE_NOT_READY;
+    return (int32_t)status;
+}
+
+static void NcmBootShutdownRelease(void *owner)
+{
+    NcmBootResourcesFinish((NcmBootResources *)owner, FALSE);
+}
+
+NTSTATUS NcmBootResourcesShutdown(NcmBootResources **owner, int workerStopped)
+{
+    void *resource;
+    NcmBootResources *resources;
+    int32_t status;
+    if (!owner || !*owner)
+        return STATUS_INVALID_PARAMETER;
+    // Caller must first join the service worker and exclude all other users,
+    // including callers attempting to acquire this gate. The gate is an
+    // additional check, not lifetime protection for the owner pointer.
+    resources = *owner;
+    if (NcmWorkerIsActive(&resources->ipcrWorkerActive))
+        return STATUS_DEVICE_BUSY;
+    if (!NcmServiceGateShutdown(&resources->serviceGate))
+        return STATUS_DEVICE_BUSY;
+    resource = resources;
+    status = NcmShutdownRun(&resource, workerStopped, NcmBootShutdownStop,
+                            NcmBootShutdownRelease);
+    if (status >= 0)
+        *owner = NULL;
+    else
+        // Reset may have partly executed: never resume service after failure.
+        // A caller that still owns the object may retry shutdown.
+        NcmServiceGateShutdownFailed(&resources->serviceGate);
+    return (NTSTATUS)status;
+}
+
+// Start MHI using an already prepared owner. This does not hand it to WDI,
+// run the continuous service loop, or release DMA on failure.
+static NTSTATUS NcmBootResourcesStart(NcmBootResources *resources,
+                                     PDEVICE_OBJECT pdo, PCI_COMMON_CONFIG *pci,
+                                     volatile LONG *stopFlag, NcmProbeDump *dump,
+                                     NcmRddmEvidence *rddm, ULONG *controlCursor)
+{
+    ULONG bootFlags;
+    NTSTATUS status;
+    if (!resources || !resources->bootDma || !resources->bhiDeviceOpen ||
+        !pdo || !pci || !dump || !rddm || !controlCursor)
+        return STATUS_INVALID_PARAMETER;
+    if (NcmStartupBeginMhi(&resources->startup))
+        return STATUS_INVALID_DEVICE_STATE;
+    NcmDmaMarkPublished(&resources->dmaOwnership);
+    status = NcmBootFirmware(resources->adapter, resources->bootDma, pci,
+                             &resources->bhiIo, &resources->window, stopFlag,
+                             pdo, &resources->contexts, dump->mhi,
+                             dump->attempts[0], rddm);
+    if (NT_SUCCESS(status) && status != STATUS_SUCCESS)
+        status = STATUS_DEVICE_NOT_READY;
+    bootFlags = dump->attempts[0][NcmAttemptFlags];
+    dump->final[NcmProbeFinalScenarios] = 1;
+    dump->final[NcmProbeFinalSblOk] = !!(bootFlags & NcmAttemptFlagSbl);
+    dump->final[NcmProbeFinalBhieOk] = !!(bootFlags & NcmAttemptFlagBhie);
+    if (NT_SUCCESS(status) &&
+        ((dump->attempts[0][NcmAttemptMhiStatusEnd] &
+          (0xff00 | NcmMhiStatusSysErrMask)) !=
+         (NcmMhiStateM0 << NcmMhiStatusStateShift)))
+        status = STATUS_DEVICE_NOT_READY;
+    if (NT_SUCCESS(status)) {
+        // AMSS clients must register before channel probing.
+        NcmDelayMs(750);
+        status = NcmMhiProbeCommand(&resources->window, &resources->contexts,
+                                    stopFlag, dump->command, 1u << 16, 0,
+                                    controlCursor);
+        if (NT_SUCCESS(status) && status != STATUS_SUCCESS)
+            status = STATUS_DEVICE_NOT_READY;
+        dump->command[NcmCommandStatus] = (ULONG)status;
+    }
+    (void)NcmStartupFinishMhi(&resources->startup, status == STATUS_SUCCESS);
+    return status;
+}
+
+// Complete the WLFW/QMI exchange on an already started owner. This only
+// establishes the control exchange; it does not assert WDI readiness.
+static NTSTATUS NcmBootResourcesStartQmi(NcmBootResources *resources,
+                                        PDRIVER_OBJECT driver,
+                                        volatile LONG *stopFlag,
+                                        NcmProbeDump *dump,
+                                        NcmQmiWireEvidence *wire,
+                                        ULONG *controlCursor)
+{
+    ULONG wakeDb = 0x300 + 127 * sizeof(ULONGLONG);
+    NcmQmiScript *script;
+    NTSTATUS status;
+    if (!resources || !driver || !dump || !controlCursor ||
+        resources->qmiScript)
+        return STATUS_INVALID_PARAMETER;
+    if (NcmStartupBeginQmi(&resources->startup))
+        return STATUS_INVALID_DEVICE_STATE;
+    script = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*script), 'sBpN');
+    if (!script) {
+        (void)NcmStartupFinishQmi(&resources->startup, 0);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    resources->qmiScript = script;
+    RtlZeroMemory(script, sizeof(*script));
+    script->fileId = NcmQmiBoardIdDefault;
+    NcmMhiRingDoorbell(&resources->window, wakeDb, 1);
+    status = NcmMhiProbeIpcr(&resources->window, &resources->contexts,
+                             stopFlag, dump->ipcr, controlCursor,
+                             &resources->wlfwMemory, wire, script, driver,
+                             dump->qmiTrace, &resources->ipcr, 5000);
+    if (NT_SUCCESS(status) && status != STATUS_SUCCESS)
+        status = STATUS_DEVICE_NOT_READY;
+    (void)NcmStartupFinishQmi(&resources->startup, status == STATUS_SUCCESS);
+    return status;
+}
+
+// One serialized post-QMI control-plane pass. The caller owns the worker and
+// all diagnostic buffers for the duration; this does not start a worker or
+// imply that WDI or the data path is ready.
+static NTSTATUS NcmBootResourcesServiceIpcr(NcmBootResources *resources,
+                                            volatile LONG *stopFlag,
+                                            NcmProbeDump *dump,
+                                            NcmQmiWireEvidence *wire)
+{
+    NTSTATUS status;
+    if (!resources || !dump)
+        return STATUS_INVALID_PARAMETER;
+    // Caller still owns a stable reference to resources throughout the call.
+    if (!NcmServiceGateEnter(&resources->serviceGate))
+        return STATUS_DEVICE_BUSY;
+    if (!resources->qmiScript ||
+        resources->startup.phase != NcmStartQmiReady ||
+        !resources->ipcr.captured)
+        status = STATUS_DEVICE_NOT_READY;
+    else if (InterlockedCompareExchange(resources->removed, 0, 0))
+        status = STATUS_DEVICE_REMOVED;
+    else
+        status = NcmMhiServiceIpcrBatch(&resources->window, &resources->contexts,
+                                        &resources->ipcr, stopFlag, 0x300, 0x700,
+                                        dump->ipcr, &resources->wlfwMemory, wire,
+                                        resources->qmiScript, dump->qmiTrace);
+    NcmServiceGateLeave(&resources->serviceGate);
+    return status;
+}
+
+// The same serialized worker services CE2 after the diagnostic WMI setup.
+// Frames are consumed in-place and recycled only after credit accounting.
+// This is not yet a WDI BSS/data indication path.
+static NTSTATUS NcmBootResourcesServiceCe2(NcmBootResources *resources,
+                                           volatile LONG *stopFlag,
+                                           NcmQmiWireEvidence *wire,
+                                           NcmIpcrWorkerStats *stats,
+                                           NcmWmiBeaconSink beaconSink,
+                                           PVOID sinkContext)
+{
+    volatile ULONG *remoteWords, *statusWords;
+    ULONG i;
+    if (!resources->ce2ServiceReady)
+        return STATUS_SUCCESS;
+    if (!wire || !stats || !resources->contexts.arena || !resources->window.map ||
+        resources->window.mapped < 0x908)
+        return STATUS_DEVICE_NOT_READY;
+    ++stats->ce2Passes;
+    remoteWords = (volatile ULONG *)(resources->contexts.arena + 0x44000);
+    statusWords = (volatile ULONG *)(resources->contexts.arena + 0x43000);
+    for (i = 0; i < 32; ++i) {
+        uint32_t bufferIndex;
+        PUCHAR frame;
+        ULONG bytes, head;
+        int available;
+        if (stopFlag && InterlockedCompareExchange(stopFlag, 0, 0))
+            return STATUS_CANCELLED;
+        if (InterlockedCompareExchange(resources->removed, 0, 0))
+            return STATUS_DEVICE_REMOVED;
+        KeMemoryBarrier();
+        head = remoteWords[1];
+        available = NcmCe2Next(&resources->contexts, statusWords,
+                               &resources->ce2, head, &bufferIndex, &frame, &bytes);
+        if (available < 0)
+            return STATUS_DEVICE_DATA_ERROR;
+        if (!available)
+            return STATUS_SUCCESS;
+        ++stats->ce2Completions;
+        NcmTrackWmiCredits(wire, frame, bytes);
+        if (wire->wmiCreditParseErrors)
+            return STATUS_DEVICE_DATA_ERROR;
+        if (beaconSink && bytes >= 12 && wire->wmiConnectResponseBytes >= 16 &&
+            (NcmReadLe32(frame) & 0xffu) ==
+            ((NcmReadLe32(wire->wmiConnectResponse + 12) >> 8) & 0xffu)) {
+            NcmBeacon beacon;
+            if (!NcmWmiParseBeacon(frame, bytes, &beacon))
+                beaconSink(sinkContext, frame, bytes);
+        }
+        if (NcmCe2Recycle(&resources->contexts, resources->window.map,
+                          statusWords, &resources->ce2, bufferIndex))
+            return STATUS_DEVICE_DATA_ERROR;
+        ++stats->ce2Reposted;
+    }
+    return STATUS_SUCCESS;
+}
+
+struct NcmIpcrDiagnosticWorker {
+    NcmBootResources *resources;
+    volatile LONG *stopFlag;
+    NcmProbeDump *dump;
+    NcmQmiWireEvidence *wire;
+    NcmWmiBeaconSink beaconSink;
+    PVOID sinkContext;
+    KEVENT stopEvent;
+    KEVENT resourcesReleased;
+    HANDLE thread;
+    NTSTATUS status;
+    NcmIpcrWorkerStats stats;
+};
+
+static VOID NcmIpcrDiagnosticThread(PVOID context)
+{
+    NcmIpcrDiagnosticWorker *worker = context;
+    LARGE_INTEGER interval;
+    NTSTATUS status;
+    interval.QuadPart = -10000; // 1 ms, or sooner when stopEvent is signaled.
+    for (;;) {
+        if (KeReadStateEvent(&worker->stopEvent)) {
+            status = STATUS_SUCCESS;
+            break;
+        }
+        status = NcmBootResourcesServiceIpcr(worker->resources, worker->stopFlag,
+                                              worker->dump, worker->wire);
+        if (status != STATUS_SUCCESS)
+            break;
+        status = NcmBootResourcesServiceCe2(worker->resources, worker->stopFlag,
+                                             worker->wire, &worker->stats,
+                                             worker->beaconSink, worker->sinkContext);
+        if (status != STATUS_SUCCESS)
+            break;
+        status = KeWaitForSingleObject(&worker->stopEvent, Executive, KernelMode,
+                                       FALSE, &interval);
+        if (status == STATUS_SUCCESS)
+            break;
+        if (status != STATUS_TIMEOUT)
+            break;
+    }
+    worker->status = status;
+    // This is the final access to worker and all borrowed resources. The
+    // waiter retains them even if waiting for the thread handle fails.
+    KeSetEvent(&worker->resourcesReleased, IO_NO_INCREMENT, FALSE);
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+// The serialized caller retains all borrowed objects until StopAndJoin returns.
+NTSTATUS NcmIpcrWorkerStart(NcmBootResources *resources,
+                             volatile LONG *stopFlag,
+                             NcmProbeDump *dump, NcmQmiWireEvidence *wire,
+                             NcmWmiBeaconSink beaconSink, PVOID sinkContext,
+                             NcmIpcrDiagnosticWorker **result)
+{
+    NcmIpcrDiagnosticWorker *worker;
+    OBJECT_ATTRIBUTES attributes;
+    NTSTATUS status;
+    if (!result || !resources || !dump)
+        return STATUS_INVALID_PARAMETER;
+    *result = NULL;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return STATUS_INVALID_DEVICE_STATE;
+    if (InterlockedCompareExchange(resources->removed, 0, 0))
+        return STATUS_DEVICE_REMOVED;
+    if (!resources->qmiScript || resources->startup.phase != NcmStartQmiReady ||
+        !resources->ipcr.captured)
+        return STATUS_DEVICE_NOT_READY;
+    // The caller serializes start against owner destruction. Keep this set
+    // until a real thread join succeeds, including wait-failure paths.
+    if (!NcmWorkerTryStart(&resources->ipcrWorkerActive))
+        return STATUS_DEVICE_BUSY;
+    worker = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*worker), 'tIpN');
+    if (!worker) {
+        NcmWorkerJoined(&resources->ipcrWorkerActive);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlZeroMemory(worker, sizeof(*worker));
+    worker->resources = resources;
+    worker->stopFlag = stopFlag;
+    worker->dump = dump;
+    worker->wire = wire;
+    worker->beaconSink = beaconSink;
+    worker->sinkContext = sinkContext;
+    worker->status = STATUS_DEVICE_NOT_READY;
+    worker->stats.revision = 1;
+    KeInitializeEvent(&worker->stopEvent, NotificationEvent, FALSE);
+    KeInitializeEvent(&worker->resourcesReleased, NotificationEvent, FALSE);
+    InitializeObjectAttributes(&attributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
+    status = PsCreateSystemThread(&worker->thread, SYNCHRONIZE, &attributes, NULL, NULL,
+                                  NcmIpcrDiagnosticThread, worker);
+    if (!NT_SUCCESS(status)) {
+        ExFreePoolWithTag(worker, 'tIpN');
+        NcmWorkerJoined(&resources->ipcrWorkerActive);
+        return status;
+    }
+    *result = worker;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS NcmIpcrWorkerQuery(NcmIpcrDiagnosticWorker *worker, NTSTATUS *workerStatus)
+{
+    PVOID threadObject = NULL;
+    LARGE_INTEGER timeout;
+    NTSTATUS status;
+    if (!worker || !workerStatus)
+        return STATUS_INVALID_PARAMETER;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return STATUS_INVALID_DEVICE_STATE;
+    status = ObReferenceObjectByHandle(worker->thread, SYNCHRONIZE, NULL,
+                                        KernelMode, &threadObject, NULL);
+    if (!NT_SUCCESS(status))
+        return status;
+    timeout.QuadPart = 0;
+    status = KeWaitForSingleObject(threadObject, Executive, KernelMode, FALSE,
+                                    &timeout);
+    ObDereferenceObject(threadObject);
+    if (status == STATUS_TIMEOUT)
+        return STATUS_PENDING;
+    if (status == STATUS_SUCCESS)
+        *workerStatus = worker->status;
+    return status;
+}
+
+// No new callers may use the worker or borrowed objects during this operation.
+// After a successful join, *owner is cleared; on wait failure the context is
+// retained because the event notification alone does not prove thread exit.
+NTSTATUS NcmIpcrWorkerStopAndJoin(NcmIpcrDiagnosticWorker **owner,
+                                  NTSTATUS *workerStatus,
+                                  NcmIpcrWorkerStats *stats)
+{
+    NcmIpcrDiagnosticWorker *worker;
+    PVOID threadObject = NULL;
+    NTSTATUS waitStatus;
+    if (!owner || !*owner || !workerStatus ||
+        KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return STATUS_INVALID_PARAMETER;
+    worker = *owner;
+    KeSetEvent(&worker->stopEvent, IO_NO_INCREMENT, FALSE);
+    waitStatus = ObReferenceObjectByHandle(worker->thread, SYNCHRONIZE, NULL, KernelMode,
+                                           &threadObject, NULL);
+    if (NT_SUCCESS(waitStatus)) {
+        waitStatus = KeWaitForSingleObject(threadObject, Executive, KernelMode,
+                                           FALSE, NULL);
+        ObDereferenceObject(threadObject);
+    }
+    if (waitStatus != STATUS_SUCCESS) {
+        // A valid non-alertable indefinite wait should not fail. Nonetheless,
+        // wait until it stops using borrowed resources. Retain the event and
+        // context because signalling does not itself join the system thread.
+        KeWaitForSingleObject(&worker->resourcesReleased, Executive, KernelMode,
+                              FALSE, NULL);
+        return waitStatus;
+    }
+    ZwClose(worker->thread);
+    *workerStatus = worker->status;
+    if (stats)
+        *stats = worker->stats;
+    NcmWorkerJoined(&worker->resources->ipcrWorkerActive);
+    ExFreePoolWithTag(worker, 'tIpN');
+    *owner = NULL;
+    return STATUS_SUCCESS;
+}
+
+// The diagnostic parent retains the owner until the worker has stopped.
+// This timed diagnostic does not open WDI or provide a persistent service.
+static NTSTATUS NcmBootResourcesRunIpcrWorker(NcmBootResources *resources,
+                                              volatile LONG *stopFlag,
+                                              NcmProbeDump *dump,
+                                              NcmQmiWireEvidence *wire)
+{
+    NcmIpcrDiagnosticWorker *worker = NULL;
+    NTSTATUS status, waitStatus, workerStatus = STATUS_DEVICE_NOT_READY;
+    LARGE_INTEGER duration;
+    status = NcmIpcrWorkerStart(resources, stopFlag, dump, wire, NULL, NULL, &worker);
+    if (status != STATUS_SUCCESS)
+        return status;
+    duration.QuadPart = -5000LL * 10000;
+    status = KeWaitForSingleObject(&worker->resourcesReleased, Executive,
+                                    KernelMode, FALSE, &duration);
+    waitStatus = NcmIpcrWorkerStopAndJoin(&worker, &workerStatus, NULL);
+    if (waitStatus != STATUS_SUCCESS)
+        return waitStatus;
+    return (status == STATUS_SUCCESS || status == STATUS_TIMEOUT)
+        ? workerStatus : status;
+}
+
+// Prepare firmware and DMA without publishing it to the device. The caller
+// owns *image and must release it even if a later preparation step fails.
+static NTSTATUS NcmBootResourcesPrepare(NcmBootResources *resources,
+                                        PDEVICE_OBJECT pdo,
+                                        PDRIVER_OBJECT driver,
+                                        volatile LONG *stopFlag,
+                                        PCI_COMMON_CONFIG *pci, PVOID *image)
+{
+    ULONG bytes = 0;
+    NTSTATUS status;
+    if (!resources || !pdo || !driver || !pci || !image || *image ||
+        resources->bootDma || resources->bhiDeviceOpen)
+        return STATUS_INVALID_PARAMETER;
+    status = NcmReadPciConfig(resources->adapter, pci);
+    if (!NT_SUCCESS(status))
+        return status;
+    status = NcmLoadBootImage(driver, image, &bytes);
+    if (!NT_SUCCESS(status))
+        return status;
+    status = NcmWlfwReserveMemory(&resources->wlfwMemory);
+    if (!NT_SUCCESS(status))
+        return status;
+    status = NcmPrepareBootDma(pdo, *image, bytes, &resources->bootDma);
+    if (!NT_SUCCESS(status))
+        return status;
+    status = NcmBhiDeviceOpen(resources->adapter, stopFlag, &resources->bhiDevice);
+    if (!NT_SUCCESS(status))
+        return status;
+    resources->bhiDeviceOpen = TRUE;
+    NcmBhiDeviceFillIo(&resources->bhiDevice, &resources->bhiIo);
+    resources->bhiIo.timeoutMs = NcmSblTimeoutMs;
+    {
+        ULONGLONG entryAddress, entryLength;
+        if (NcmBootDmaVectorEntry(resources->bootDma, 0,
+                                  &entryAddress, &entryLength) &&
+            entryLength == NcmSegmentBytes)
+            resources->bhiIo.imageBytes = NcmSegmentBytes;
+    }
+    return STATUS_SUCCESS;
+}
+
+// WDI-facing building block only: keep ownership with the caller on both
+// success and failure. In particular, a failed boot may have published DMA.
+NTSTATUS NcmBootResourcesBringupQmi(NcmBootResources *resources,
+                                    PDEVICE_OBJECT pdo, PDRIVER_OBJECT driver,
+                                    volatile LONG *stopFlag, NcmProbeDump *dump,
+                                    NcmRddmEvidence *rddm,
+                                    NcmQmiWireEvidence *wire)
+{
+    PCI_COMMON_CONFIG pci;
+    PVOID image = NULL;
+    ULONG controlCursor = 0;
+    NTSTATUS status;
+    if (!resources || !pdo || !driver || !dump || !rddm)
+        return STATUS_INVALID_PARAMETER;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return STATUS_INVALID_DEVICE_STATE;
+    if (InterlockedCompareExchange(resources->removed, 0, 0))
+        return STATUS_DEVICE_REMOVED;
+    if (stopFlag && InterlockedCompareExchange(stopFlag, 0, 0))
+        return STATUS_CANCELLED;
+    if (resources->window.bhiOffset != 0x100 ||
+        resources->window.bhieOffset != 0x224)
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    RtlZeroMemory(dump, sizeof(*dump));
+    RtlZeroMemory(rddm, sizeof(*rddm));
+    if (wire)
+        RtlZeroMemory(wire, sizeof(*wire));
+    rddm->status = (ULONG)STATUS_DEVICE_NOT_READY;
+    dump->mhi[NcmMhiProbeStatus] = (ULONG)STATUS_DEVICE_NOT_READY;
+    dump->command[NcmCommandStatus] = (ULONG)STATUS_DEVICE_NOT_READY;
+    dump->ipcr[NcmIpcrStatus] = (ULONG)STATUS_DEVICE_NOT_READY;
+    dump->ipcr[NcmIpcrTxStartStatus] = (ULONG)STATUS_DEVICE_NOT_READY;
+    dump->ipcr[NcmIpcrRxStartStatus] = (ULONG)STATUS_DEVICE_NOT_READY;
+    dump->ipcr[NcmIpcrMemAllocStatus] = (ULONG)STATUS_DEVICE_NOT_READY;
+    dump->ipcr[NcmIpcrTargetBoardId] = NcmQmiBoardIdDefault;
+    status = NcmBootResourcesPrepare(resources, pdo, driver, stopFlag, &pci, &image);
+    if (status == STATUS_SUCCESS)
+        status = NcmBootResourcesStart(resources, pdo, &pci, stopFlag, dump,
+                                       rddm, &controlCursor);
+    if (status == STATUS_SUCCESS)
+        status = NcmBootResourcesStartQmi(resources, driver, stopFlag, dump,
+                                          wire, &controlCursor);
+    if (image)
+        NcmReleaseBootImage(image);
+    if (NT_SUCCESS(status) && status != STATUS_SUCCESS)
+        status = STATUS_DEVICE_NOT_READY;
+    return status;
+}
+
+// Serialized diagnostic setup on the same owner that completed QMI. The
+// existing CE2 probe services IPCR during its hold; running another IPCR
+// worker concurrently would race the shared rings and evidence buffers.
+NTSTATUS NcmBootResourcesProbeWmi(NcmBootResources *resources,
+                                  volatile LONG *stopFlag, NcmProbeDump *dump,
+                                  NcmQmiWireEvidence *wire)
+{
+    NcmMhiContexts *contexts;
+    NDIS_HANDLE adapter;
+    NTSTATUS status;
+    ULONG i;
+    if (!resources || !dump || !wire)
+        return STATUS_INVALID_PARAMETER;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return STATUS_INVALID_DEVICE_STATE;
+    if (NcmWorkerIsActive(&resources->ipcrWorkerActive) ||
+        resources->wmiProbeAttempted)
+        return STATUS_DEVICE_BUSY;
+    if (resources->startup.phase != NcmStartQmiReady || !resources->ipcr.captured)
+        return STATUS_DEVICE_NOT_READY;
+    if (InterlockedCompareExchange(resources->removed, 0, 0))
+        return STATUS_DEVICE_REMOVED;
+    resources->wmiProbeAttempted = TRUE;
+    contexts = &resources->contexts;
+    adapter = resources->adapter;
+    wire->ceSnapshotStatus = wire->dpSnapshotStatus =
+        wire->tclProbeStatus = wire->wbmProbeStatus =
+        wire->reoCmdProbeStatus = wire->dpArenaStatus =
+        wire->wbmDstProbeStatus = wire->idleProbeStatus =
+        wire->reoStatusProbeStatus = wire->dpExtraStatus =
+        wire->cmemProbeStatus = wire->cookieConfigStatus =
+        wire->rxPrepareStatus = wire->ce0ProbeStatus =
+        wire->ce3ProbeStatus = wire->httCeSetupStatus =
+        wire->ce1ProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+    for (i = 0; i < RTL_NUMBER_OF(wire->commonRingStatus); ++i)
+        wire->commonRingStatus[i] = (ULONG)STATUS_DEVICE_NOT_READY;
+    wire->wmiInitProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+    wire->wmiPostEchoStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+    wire->scanProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+    wire->ce2HoldStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+#define NCM_WMI_DIAG_STEP(field, expression) do { \
+    if (stopFlag && InterlockedCompareExchange(stopFlag, 0, 0)) \
+        return STATUS_CANCELLED; \
+    status = (expression); \
+    wire->field = (ULONG)status; \
+    if (status != STATUS_SUCCESS) return status; \
+} while (0)
+    NCM_WMI_DIAG_STEP(ceSnapshotStatus, NcmSnapshotCeRegisters(adapter, wire));
+    NCM_WMI_DIAG_STEP(dpSnapshotStatus, NcmSnapshotDpRegisters(adapter, wire));
+    NCM_WMI_DIAG_STEP(tclProbeStatus, NcmProbeDpSourceEmpty(adapter, contexts, wire, 0));
+    NCM_WMI_DIAG_STEP(wbmProbeStatus, NcmProbeDpSourceEmpty(adapter, contexts, wire, 1));
+    NCM_WMI_DIAG_STEP(reoCmdProbeStatus, NcmProbeDpSourceEmpty(adapter, contexts, wire, 2));
+    NCM_WMI_DIAG_STEP(dpArenaStatus, NcmMhiDpAllocate(contexts, 0x7b0000));
+    wire->dpArenaDeviceLow = (ULONG)contexts->dpDevice;
+    wire->dpArenaDeviceHigh = (ULONG)(contexts->dpDevice >> 32);
+    wire->dpArenaBytes = contexts->dpBytes;
+    NCM_WMI_DIAG_STEP(wbmDstProbeStatus, NcmProbeDpDestinationEmpty(adapter, contexts, wire, 0));
+    NCM_WMI_DIAG_STEP(idleProbeStatus, NcmProbeIdleLinks(adapter, contexts, wire));
+    NCM_WMI_DIAG_STEP(reoStatusProbeStatus, NcmProbeDpDestinationEmpty(adapter, contexts, wire, 1));
+    NCM_WMI_DIAG_STEP(dpExtraStatus, NcmMhiDpExtraAllocate(contexts, 0x121000));
+    wire->dpExtraDeviceLow = (ULONG)contexts->dpExtraDevice;
+    wire->dpExtraBytes = contexts->dpExtraBytes;
+    for (i = 0; i < RTL_NUMBER_OF(wire->commonRingStatus); ++i) {
+        if (stopFlag && InterlockedCompareExchange(stopFlag, 0, 0))
+            return STATUS_CANCELLED;
+        status = NcmProbeCommonRing(adapter, contexts, wire, i);
+        wire->commonRingStatus[i] = (ULONG)status;
+        if (status != STATUS_SUCCESS)
+            return status;
+    }
+    NCM_WMI_DIAG_STEP(cmemProbeStatus, NcmProbeCookiePages(adapter, contexts, wire));
+    NCM_WMI_DIAG_STEP(cookieConfigStatus, NcmProbeCookieConfig(adapter, wire));
+    NCM_WMI_DIAG_STEP(rxPrepareStatus, NcmPrepareRxRing(contexts, wire));
+    NCM_WMI_DIAG_STEP(ce0ProbeStatus, NcmProbeCeSourceEmpty(adapter, contexts, wire, 0));
+    NCM_WMI_DIAG_STEP(ce3ProbeStatus, NcmProbeCeSourceEmpty(adapter, contexts, wire, 3));
+    if (wire->rxPreparedCount != 256)
+        return STATUS_DEVICE_NOT_READY;
+    NCM_WMI_DIAG_STEP(httCeSetupStatus, NcmPrepareHttCe(adapter, contexts));
+    NCM_WMI_DIAG_STEP(ce1ProbeStatus, NcmProbeCe2Receive(adapter, contexts, wire,
+                                                          stopFlag, &resources->ce2,
+                                                          resources, dump));
+#undef NCM_WMI_DIAG_STEP
+    // CE setup itself may return success even when a later asynchronous
+    // diagnostic stage was skipped or failed. Do not promote that to a
+    // successful WMI probe without the scan, hold and vdev acknowledgements.
+    {
+        const uint32_t stages[] = {
+            wire->wmiInitProbeStatus, wire->wmiPostEchoStatus,
+            wire->scanProbeStatus, wire->ce2HoldStatus, wire->ce2HoldEchoStatus,
+            wire->vdevStartProbeStatus, wire->vdevStopProbeStatus,
+            wire->vdevDeleteProbeStatus
+        };
+        const uint32_t acknowledgements[] = {
+            wire->ce2HoldEchoReceived, wire->vdevStartReceived,
+            wire->vdevStopReceived, wire->vdevDeleteReceived
+        };
+        if (!NcmWmiProbeComplete(stages, acknowledgements))
+            return STATUS_DEVICE_NOT_READY;
+    }
+    resources->ce2ServiceReady = TRUE;
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS NcmRunBootProbe(NDIS_HANDLE adapter, PDEVICE_OBJECT pdo,
                           PDRIVER_OBJECT driver, volatile LONG *stopFlag,
+                          volatile LONG *removed,
                           NcmProbeDump *dump, NcmRddmEvidence *rddm,
                           NcmQmiWireEvidence *wire)
 {
-    NcmMhiWindow window;
-    NcmBhiDevice device;
-    NcmBhiIo io;
-    NcmBootDma *dma = NULL;
-    struct {
-        NcmMhiContexts contexts;
-        NcmWlfwMemory wlfwMemory;
-        NcmCeRxState ce2;
-    } *resources = NULL;
+    NcmMhiWindow *window;
+    NcmBootResources *resources = NULL;
     NcmMhiContexts *contexts = NULL;
-    NcmWlfwMemory *wlfwMemory = NULL;
-    NcmQmiScript *script = NULL;
     PCI_COMMON_CONFIG pci;
     PVOID image = NULL;
-    ULONG bytes = 0;
-    ULONG before = MAXULONG, after = MAXULONG;
-    ULONG i, bootFlags, controlCursor = 0;
+    NcmResetSnapshot resetSnapshot = {MAXULONG, MAXULONG, MAXULONG};
+    ULONG i, controlCursor = 0;
     NTSTATUS status, resetStatus;
-    BOOLEAN deviceOpen = FALSE, retainResources = FALSE;
+    BOOLEAN retainResources = FALSE;
 
     RtlZeroMemory(dump, sizeof(*dump));
-    if (wire)
+    if (wire) {
         RtlZeroMemory(wire, sizeof(*wire));
+        // STATUS_SUCCESS is zero. A stage that was never attempted must not
+        // look successful to later gating or to the diagnostic collector.
+        wire->ceSnapshotStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+        wire->dpSnapshotStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+        wire->tclProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+        wire->wbmProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+        wire->reoCmdProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+        wire->dpArenaStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+        wire->wbmDstProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+        wire->idleProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+        wire->reoStatusProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+        wire->dpExtraStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+        wire->cmemProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+        wire->cookieConfigStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+        wire->rxPrepareStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+        wire->ce0ProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+        wire->ce1ProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+        wire->ce3ProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+        for (i = 0; i < RTL_NUMBER_OF(wire->commonRingStatus); ++i)
+            wire->commonRingStatus[i] = (ULONG)STATUS_DEVICE_NOT_READY;
+        wire->wmiInitProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+        wire->httCeSetupStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+        wire->httProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+        wire->httRxSetupStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+        wire->wmiPostEchoStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+        wire->scanProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+        wire->ce2HoldStatus = (ULONG)STATUS_DEVICE_NOT_READY;
+        wire->preResetMhiStatus = MAXULONG;
+        wire->preResetExecEnv = MAXULONG;
+    }
     rddm->status = (ULONG)STATUS_DEVICE_NOT_READY;
     dump->mhi[NcmMhiProbeStatus] = (ULONG)STATUS_DEVICE_NOT_READY;
     dump->command[NcmCommandStatus] = (ULONG)STATUS_DEVICE_NOT_READY;
@@ -4260,105 +5291,61 @@ NTSTATUS NcmRunBootProbe(NDIS_HANDLE adapter, PDEVICE_OBJECT pdo,
     // information, so the driver uses the default calibration identifier,
     // exactly like the Linux ath12k does (ATH12K_BOARD_ID_DEFAULT).
     dump->ipcr[NcmIpcrTargetBoardId] = NcmQmiBoardIdDefault;
-    status = NcmMhiWindowOpen(adapter, &window);
+    status = NcmBootResourcesCreate(adapter, removed, &resources);
     if (!NT_SUCCESS(status)) {
         dump->final[NcmProbeFinalStatus] = (ULONG)status;
         return status;
     }
-    resources = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*resources), 'oBpN');
-    if (!resources) {
-        status = STATUS_INSUFFICIENT_RESOURCES;
-        goto done;
-    }
-    RtlZeroMemory(resources, sizeof(*resources));
+    window = &resources->window;
     contexts = &resources->contexts;
-    wlfwMemory = &resources->wlfwMemory;
-    if (window.bhiOffset != 0x100 || window.bhieOffset != 0x224) {
+    if (window->bhiOffset != 0x100 || window->bhieOffset != 0x224) {
         status = STATUS_DEVICE_CONFIGURATION_ERROR;
         goto done;
     }
-    NcmSnapshot(dump, &window);
-    dump->final[NcmProbeFinalBhiOffset] = window.bhiOffset;
-    dump->final[NcmProbeFinalBhieOffset] = window.bhieOffset;
+    NcmSnapshot(dump, window);
+    dump->final[NcmProbeFinalBhiOffset] = window->bhiOffset;
+    dump->final[NcmProbeFinalBhieOffset] = window->bhieOffset;
     dump->final[NcmProbeFinalInitMhiCtrl] =
-        NcmWindowRead(&window, NcmMhiCtrlRegister);
+        NcmWindowRead(window, NcmMhiCtrlRegister);
     dump->final[NcmProbeFinalInitMhiStatus] =
-        NcmWindowRead(&window, NcmMhiStatusRegister);
+        NcmWindowRead(window, NcmMhiStatusRegister);
     dump->final[NcmProbeFinalInitExecEnv] =
-        NcmWindowRead(&window, window.bhiOffset + NcmBhiExecEnv);
+        NcmWindowRead(window, window->bhiOffset + NcmBhiExecEnv);
     dump->final[NcmProbeFinalInitBhiStatus] =
-        NcmWindowRead(&window, window.bhiOffset + NcmBhiStatus);
+        NcmWindowRead(window, window->bhiOffset + NcmBhiStatus);
 
-    status = NcmReadPciConfig(adapter, &pci);
+    status = NcmBootResourcesPrepare(resources, pdo, driver, stopFlag, &pci, &image);
     if (!NT_SUCCESS(status))
         goto done;
-    status = NcmLoadBootImage(driver, &image, &bytes);
-    if (!NT_SUCCESS(status))
-        goto done;
-    status = NcmWlfwReserveMemory(wlfwMemory);
-    if (!NT_SUCCESS(status))
-        goto done;
-    status = NcmPrepareBootDma(pdo, image, bytes, &dma);
-    if (!NT_SUCCESS(status))
-        goto done;
-    status = NcmBhiDeviceOpen(adapter, stopFlag, &device);
-    if (!NT_SUCCESS(status))
-        goto done;
-    deviceOpen = TRUE;
-    NcmBhiDeviceFillIo(&device, &io);
-    io.timeoutMs = NcmSblTimeoutMs;
 
-    dump->final[NcmProbeFinalVectorLow] = (ULONG)NcmBootDmaVectorAddress(dma);
+    dump->final[NcmProbeFinalVectorLow] = (ULONG)NcmBootDmaVectorAddress(resources->bootDma);
     dump->final[NcmProbeFinalVectorHigh] =
-        (ULONG)(NcmBootDmaVectorAddress(dma) >> 32);
-    dump->final[NcmProbeFinalVectorBytes] = NcmBootDmaVectorBytes(dma);
+        (ULONG)(NcmBootDmaVectorAddress(resources->bootDma) >> 32);
+    dump->final[NcmProbeFinalVectorBytes] = NcmBootDmaVectorBytes(resources->bootDma);
     {
         ULONGLONG entryAddress = 0, entryLength = 0;
-        const void *imageWord = NcmBootDmaSegmentData(dma, 0);
-        if (NcmBootDmaVectorEntry(dma, 0, &entryAddress, &entryLength)) {
+        const void *imageWord = NcmBootDmaSegmentData(resources->bootDma, 0);
+        if (NcmBootDmaVectorEntry(resources->bootDma, 0, &entryAddress, &entryLength)) {
             dump->attempts[0][NcmAttemptVectorEntry0Addr] = (ULONG)entryAddress;
             dump->attempts[0][NcmAttemptVectorEntry0Length] = (ULONG)entryLength;
             if (entryLength == NcmSegmentBytes)
-                io.imageBytes = NcmSegmentBytes;
+                resources->bhiIo.imageBytes = NcmSegmentBytes;
         }
         if (imageWord)
             dump->attempts[0][NcmAttemptImageWord] = *(const ULONG *)imageWord;
     }
 
-    // Run one firmware boot and one READY -> M0 transition.
-    status = NcmBootFirmware(adapter, dma, &pci, &io, &window, stopFlag,
-                              pdo, contexts, dump->mhi,
-                              dump->attempts[0], rddm);
-    bootFlags = dump->attempts[0][NcmAttemptFlags];
-    dump->final[NcmProbeFinalScenarios] = 1;
-    dump->final[NcmProbeFinalSblOk] = !!(bootFlags & NcmAttemptFlagSbl);
-    dump->final[NcmProbeFinalBhieOk] = !!(bootFlags & NcmAttemptFlagBhie);
-    if (NT_SUCCESS(status) &&
-        ((dump->attempts[0][NcmAttemptMhiStatusEnd] &
-          (0xff00 | NcmMhiStatusSysErrMask)) != (NcmMhiStateM0 << NcmMhiStatusStateShift)))
-        status = STATUS_DEVICE_NOT_READY;
-    if (NT_SUCCESS(status)) {
-        // Give the AMSS tasks time to finish registering their MHI clients.
-        // This probe still requires valid cursors rather than publishing
-        // transfers if the device has not initialized its channels.
-        NcmDelayMs(750);
-        status = NcmMhiProbeCommand(&window, contexts, stopFlag, dump->command,
-                                    1u << 16, 0, &controlCursor);
-        dump->command[NcmCommandStatus] = (ULONG)status;
-    }
+    status = NcmBootResourcesStart(resources, pdo, &pci, stopFlag, dump,
+                                   rddm, &controlCursor);
     if (NT_SUCCESS(status)) {
         // Qualcomm MHIAssertDeviceWake uses channel doorbell 127.
         ULONG wakeDb = 0x300 + 127 * sizeof(ULONGLONG);
-        script = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*script), 'sBpN');
-        if (!script) {
-            status = STATUS_INSUFFICIENT_RESOURCES;
-        } else {
-            RtlZeroMemory(script, sizeof(*script));
-            script->fileId = NcmQmiBoardIdDefault;
-            NcmMhiRingDoorbell(&window, wakeDb, 1);
-            status = NcmMhiProbeIpcr(&window, contexts, stopFlag, dump->ipcr,
-                                     &controlCursor, wlfwMemory, wire, script,
-                                     driver, dump->qmiTrace);
+        status = NcmBootResourcesStartQmi(resources, driver, stopFlag, dump,
+                                          wire, &controlCursor);
+        if (status == STATUS_SUCCESS)
+            status = NcmBootResourcesRunIpcrWorker(resources, stopFlag, dump,
+                                                   wire);
+        if (resources->qmiScript) {
             if (NT_SUCCESS(status) && wire && (!stopFlag || !*stopFlag))
                 wire->ceSnapshotStatus = (ULONG)NcmSnapshotCeRegisters(adapter, wire);
             if (NT_SUCCESS(status) && wire && wire->ceSnapshotStatus == STATUS_SUCCESS &&
@@ -4433,16 +5420,17 @@ NTSTATUS NcmRunBootProbe(NDIS_HANDLE adapter, PDEVICE_OBJECT pdo,
                 wire->ce0ProbeStatus == STATUS_SUCCESS && wire->ce3ProbeStatus == STATUS_SUCCESS &&
                 (!stopFlag || !*stopFlag))
                 wire->ce1ProbeStatus = (ULONG)NcmProbeCe2Receive(adapter, contexts, wire,
-                                                               stopFlag, &resources->ce2);
+                                                               stopFlag, &resources->ce2,
+                                                               resources, dump);
             if (!stopFlag || !*stopFlag)
-                NcmMhiRingDoorbell(&window, wakeDb, 0);
+                NcmMhiRingDoorbell(window, wakeDb, 0);
             dump->ipcr[NcmIpcrStatus] = (ULONG)status;
         }
     }
 
-    if (wire) {
-        wire->preResetMhiStatus = NcmWindowRead(&window, NcmMhiStatusRegister);
-        wire->preResetExecEnv = NcmWindowRead(&window, window.bhiOffset + NcmBhiExecEnv);
+    if (wire && !InterlockedCompareExchange(removed, 0, 0)) {
+        wire->preResetMhiStatus = NcmWindowRead(window, NcmMhiStatusRegister);
+        wire->preResetExecEnv = NcmWindowRead(window, window->bhiOffset + NcmBhiExecEnv);
         if (contexts->dpExtraArena && contexts->dpExtraBytes >= 0x110000 &&
             wire->rxPreparedCount == 256) {
             ULONGLONG bufferOffset = (ULONGLONG)wire->rxBuffersDeviceLow -
@@ -4457,53 +5445,42 @@ NTSTATUS NcmRunBootProbe(NDIS_HANDLE adapter, PDEVICE_OBJECT pdo,
             }
         }
     }
-    if (rddm->token &&
-        (NcmWindowRead(&window, NcmMhiStatusRegister) & NcmMhiStatusSysErrMask))
-        NcmReadRddm(&window, contexts, stopFlag, rddm);
+    if (!InterlockedCompareExchange(removed, 0, 0) && rddm->token &&
+        (NcmWindowRead(window, NcmMhiStatusRegister) & NcmMhiStatusSysErrMask))
+        NcmReadRddm(window, contexts, stopFlag, rddm);
 
     // Stop the endpoint once more so the common buffers can be released.
-    resetStatus = NcmPulseSocReset(adapter, &before, &after);
-    if (NT_SUCCESS(resetStatus) && !NcmWaitExecEnv(&window, 0, NcmProbeWaitMs))
-        resetStatus = STATUS_IO_TIMEOUT;
-    dump->final[NcmProbeFinalMhiCtrl] = NcmWindowRead(&window, NcmMhiCtrlRegister);
-    dump->final[NcmProbeFinalMhiStatus] = NcmWindowRead(&window, NcmMhiStatusRegister);
-    dump->final[NcmProbeFinalExecEnv] =
-        NcmWindowRead(&window, window.bhiOffset + NcmBhiExecEnv);
+    resetStatus = NcmBootResourcesStop(resources, &resetSnapshot);
+    dump->final[NcmProbeFinalMhiCtrl] = resetSnapshot.control;
+    dump->final[NcmProbeFinalMhiStatus] = resetSnapshot.status;
+    dump->final[NcmProbeFinalExecEnv] = resetSnapshot.execEnv;
     dump->final[NcmProbeFinalMhiResetWait] =
         dump->attempts[0][NcmAttemptReadyWait];
-    dump->final[NcmProbeFinalBhieVectorLow] =
-        NcmWindowRead(&window, window.bhiOffset + NcmBhieVectorAddressLow);
-    dump->final[NcmProbeFinalBhieVectorSize] =
-        NcmWindowRead(&window, window.bhiOffset + NcmBhieVectorBytes);
-    dump->final[NcmProbeFinalBhieStatus] =
-        NcmWindowRead(&window, window.bhiOffset + NcmBhieVectorStatus);
-    for (i = 0; i < NcmProbeMhiCoreWords; ++i)
-        dump->mhiCore[i] = NcmWindowRead(&window, NcmMhiCoreOffsets[i]);
-    if (NT_SUCCESS(resetStatus) &&
-        (dump->final[NcmProbeFinalExecEnv] != 0 ||
-         dump->final[NcmProbeFinalMhiStatus] == MAXULONG ||
-         dump->final[NcmProbeFinalMhiCtrl] == MAXULONG ||
-         ((dump->final[NcmProbeFinalMhiStatus] >> NcmMhiStatusStateShift) & 0xffu) ==
-             NcmMhiStateM0))
-        resetStatus = STATUS_DEVICE_NOT_READY;
+    if (!InterlockedCompareExchange(removed, 0, 0)) {
+        dump->final[NcmProbeFinalBhieVectorLow] =
+            NcmWindowRead(window, window->bhiOffset + NcmBhieVectorAddressLow);
+        dump->final[NcmProbeFinalBhieVectorSize] =
+            NcmWindowRead(window, window->bhiOffset + NcmBhieVectorBytes);
+        dump->final[NcmProbeFinalBhieStatus] =
+            NcmWindowRead(window, window->bhiOffset + NcmBhieVectorStatus);
+        for (i = 0; i < NcmProbeMhiCoreWords; ++i)
+            dump->mhiCore[i] = NcmWindowRead(window, NcmMhiCoreOffsets[i]);
+    } else {
+        dump->final[NcmProbeFinalBhieVectorLow] = MAXULONG;
+        dump->final[NcmProbeFinalBhieVectorSize] = MAXULONG;
+        dump->final[NcmProbeFinalBhieStatus] = MAXULONG;
+        for (i = 0; i < NcmProbeMhiCoreWords; ++i)
+            dump->mhiCore[i] = MAXULONG;
+    }
     dump->final[NcmProbeFinalResetStatus] = (ULONG)resetStatus;
     if (NT_SUCCESS(resetStatus)) {
-        // The endpoint is stopped, the firmware can no longer write into the
-        // WLFW memory it asked for.
-        NcmWlfwFreeMemory(wlfwMemory);
+        // Finish will release the resources after confirmed reset.
         dump->ipcr[NcmIpcrMemFreeStatus] = 1;
-        if (script && script->m3Block) {
-            MmFreeContiguousMemorySpecifyCache(script->m3Block,
-                                               script->m3Allocated, MmNonCached);
-            script->m3Block = NULL;
-        }
-        NcmMhiContextsFree(contexts);
         dump->final[NcmProbeFinalBuffersReleased] = 1;
     } else {
         // The device may still own these mappings. Retain them until reboot.
         // The M3 buffer is left allocated on purpose: the firmware may still
         // read it while the endpoint did not confirm the reset.
-        dma = NULL;
         retainResources = TRUE;
         dump->final[NcmProbeFinalBuffersReleased] = 2;
         dump->ipcr[NcmIpcrMemFreeStatus] = 2;
@@ -4512,22 +5489,11 @@ NTSTATUS NcmRunBootProbe(NDIS_HANDLE adapter, PDEVICE_OBJECT pdo,
     }
 
 done:
+    if (resources && NcmDmaMustRetain(&resources->dmaOwnership))
+        retainResources = TRUE;
     dump->final[NcmProbeFinalStatus] = (ULONG)status;
-    if (script) {
-        for (i = 0; i < NcmWlfwFileCount; ++i)
-            NcmReleaseWlfwFile(&script->file[i]);
-        ExFreePoolWithTag(script, 'sBpN');
-    }
-    if (deviceOpen)
-        NcmBhiDeviceClose(&device);
     if (image)
         NcmReleaseBootImage(image);
-    if (dma)
-        NcmFreeBootDma(dma);
-    if (resources && !retainResources) {
-        NcmWlfwFreeMemory(wlfwMemory);
-        ExFreePoolWithTag(resources, 'oBpN');
-    }
-    NcmMhiWindowClose(&window);
+    NcmBootResourcesFinish(resources, retainResources);
     return status;
 }

@@ -1,17 +1,80 @@
 ## Estado Executivo Atual (Handoff)
 
-- **Versão Atual Testada:** `v0.99.4` — boot completo BHI/BHIe, 28 trocas QMI, WMI/HTT ativos, datapath configurado, scan passivo real e ciclo `vdev` (`start -> stop -> delete`) com reset limpo.
-- **O que já está validado:**
+- **Versão Atual:** `v0.100.30` — sonda Lifecycle instalada e testada: instalação/reinício 0, QMI 28/28, status/reset 0 e liberação indicada. Adaptador permanece código 10; sem conexão Wi-Fi.
+- **Pacote v0.100.30:** contadores após join registraram 400 lotes CE2, 14 conclusões e 14 repostagens no worker. Não comprova wrap, concorrência, falha de reset, indicação WDI ou tráfego.
+- **Pacote v0.100.23:** evidência redigida validada: WMI INIT e ECHO pós-init 0; espera CE2 30.184 ms, 46 eventos, status 0 e ECHO confirmado. Start/stop/delete vdev individuais 0; o status agregado `0x103` é atribuído deliberadamente após o caminho de scan, não propagado do ciclo CE2. Não comprova serviço WDI, wrap nem conectividade.
+- **Pacote v0.100.28:** teste físico Lifecycle no mesmo proprietário: DP/CE/HTT, WMI INIT/ECHO, scan e start/stop/delete vdev com status 0; espera CE2 30.172 ms, 43 eventos e ECHO confirmado. Worker IPCR e reset também concluíram no caminho normal; não há WDI persistente, associação ou tráfego.
+- **Pacote v0.100.29:** teste físico Lifecycle concluiu sem erro o caminho que chama o serviço CE2/IPCR no worker após WMI, e reset/liberação indicados; não há contagem de conclusões CE2 do worker, portanto reciclagem nesse período não comprovada. Quadros não são indicados ao WDI.
+- **Pacote v0.100.27:** teste físico opt-in confirmou caminho normal das APIs de boot QMI e worker no work item de abertura WDI, join e reset/shutdown 0. Espera de 5 s não medida independentemente; cancelamento, falhas e concorrência não exercitados. Abertura continua falhando deliberadamente.
+- **Fonte posterior à 0.100.20, não instalada:** validação da consistência do mapa TX IPCR integrada ao término QMI; `test-ipcrtx.cmd` e build passaram. Não prova posse DMA real nem autoriza retomada.
+- **Teste físico v0.100.19:** caminho normal usou o reciclador IPCR com RP validado; não atingiu 256 eventos, portanto wrap, falhas de reset e remoção concorrente não foram testados. Ainda não há serviço contínuo.
+- **Nota de leitura:** registros abaixo rotulados “fonte posterior não instalada” descrevem o estado anterior à instalação da 0.100.19; as alterações já constam no pacote testado, mas as limitações específicas de teste continuam válidas.
+- **Teste offline posterior:** modelo combinado de eventos e posse TX passou por 1.000 avanços com wrap; não testa descritores, publicação DMA, MMIO, concorrência ou hardware.
+- **Fonte posterior não instalada:** snapshot diagnóstico IPCR também guarda mapa dos buffers QMI TX e cursor de confirmação; build passou. Não cobre todo TX, não autoriza retomada e não foi testado diretamente.
+- **Fonte posterior não instalada:** sonda valida RP IPCR (faixa e alinhamento) e falha em ponteiro inválido, em vez de tratá-lo como índice zero; teste unitário e build passaram. Pode falhar com writeback anômalo; sem teste físico.
+- **Fonte posterior não instalada:** aritmética de avanço circular do anel de eventos IPCR passou em teste offline e é usada pela sonda para publicar WP/doorbell; publicação real não testada.
+- **Fonte posterior não instalada:** sonda não lê nem republica RX IPCR com evento além do RP informado; comparação dos índices tem teste offline e build passou. Fluxo completo e hardware não testados.
+- **Fonte posterior não instalada:** sonda aguarda conclusão TX antes de preparar próxima mensagem QMI, sem avançar script nem sobrescrever buffer ocupado; build e teste de disponibilidade passaram. Integração, timeout e hardware não testados.
+- **Fonte posterior não instalada:** sonda não usa mais eventos especulativos além do RP; reciclagem foi integrada ao fluxo QMI, mas não testada em hardware.
+- **Fonte posterior não instalada:** sonda bloqueia reutilização de buffer QMI TX até evento correspondente dentro do RP informado; eventos especulativos não liberam buffer. Teste offline e build passaram; pode interromper QMI com `STATUS_DEVICE_BUSY`, sem validação física.
+- **Fonte posterior não instalada:** ledger TX IPCR com capacidade limitada, conclusão em ordem e reset explícito passou em `test-ipcrtx.cmd` e build. Não integrado aos descritores; não detecta conclusão antiga após reutilização nem substitui reciclagem do anel.
+- **Fonte posterior não instalada:** conclusão QMI captura cursores, posse RX e mapa QMI TX IPCR, mas snapshot não autoriza retomada nem registra toda a posse TX. Reciclagem recém-integrada sem teste físico; sem serviço persistente.
+- **Fonte posterior não instalada:** espera de EXECENV no reset verifica remoção a cada leitura e rejeita sentinela de falha; build e teste offline da guarda passaram, mas a espera alterada não foi exercitada diretamente.
+- **Fonte posterior não instalada:** parada abandona leituras finais após falha do reset, timeout ou remoção já sinalizada, mantendo sentinelas e posse DMA; build e teste offline da guarda passaram. Caminho real e corrida de remoção não testados.
+- **Fonte posterior não instalada:** `NcmOpen` adquire rundown antes de enfileirar a sonda e transfere-o ao worker; build passou. Remoção concorrente, vida do contexto e callback WDI não foram testados.
+- **Fonte posterior não instalada:** máquina de estados restringe ordem MHI/QMI e reinício após reset; `build.cmd` e `test-resetguard.cmd` passaram. Apenas sonda usa as etapas; sem validação de concorrência ou hardware.
+- **Fonte posterior não instalada:** rotina de parada usa o identificador de adaptador guardado no conjunto de recursos; build passou. Não há abertura WDI persistente.
+- **Fonte posterior não instalada:** `NcmOpen` também rejeita enfileiramento quando a parada já foi solicitada; build passou. Isso não implementa fechamento WDI.
+- **Fonte posterior não instalada:** status de etapas não executadas iniciam como `STATUS_DEVICE_NOT_READY`; criação de vdev exige WMI INIT e ECHO bem-sucedidos. Build passou; sem teste físico dessa mudança.
+- **Fonte posterior não instalada:** a inicialização fail-closed também cobre status de snapshots, anéis CE/datapath, alocações e preparação RX; build passou. Ainda sem teste físico dessa ampliação.
+- **Fonte posterior não instalada:** `NcmBootResourcesShutdown` usa orquestração testada com callbacks simulados: falha preserva proprietário, sucesso libera uma vez. Exige worker encerrado e exclusão de concorrência; API WDI e reset real não foram testados.
+- **Fonte posterior não instalada:** shutdown rejeita `STATUS_PENDING` e outros status positivos não zero como conclusão; teste offline de retenção e build passaram.
+- **Fonte posterior não instalada:** shutdown exige confirmação explícita de worker encerrado antes de tentar reset; testes com callbacks simulados e build passaram. A confirmação não substitui sincronização WDI.
+- **Fonte posterior não instalada:** criação de proprietário MHI e liberação somente com posse do host expostas como APIs opacas; build e teste da guarda passaram. APIs ainda sem integração WDI ou teste direto.
+- **Fonte posterior não instalada:** parada consulta sinal de remoção física e retém DMA se a remoção já foi notificada; leituras diagnósticas finais são evitadas quando possível. Build passou; corrida de remoção não foi testada.
+- **Fonte posterior não instalada:** boot MHI e comando inicial agrupados em `NcmBootResourcesStart`, sem alterar a obrigação de reset após publicação. Build passou; ainda não há serviço persistente nem teste físico dessa extração.
+- **Fonte posterior não instalada:** inicialização QMI agrupada em `NcmBootResourcesStartQmi`; build passou. O sucesso da troca QMI não indica prontidão WDI, e a extração não foi testada fisicamente.
+- **Fonte posterior não instalada:** boot, comando MHI e troca QMI síncronos rejeitam status positivo não zero como conclusão; build passou. Não testado no hardware.
+- **Fonte posterior não instalada:** worker salva callback/handle e limpa pendência antes de liberar rundown; a proteção agora é adquirida antes do enfileiramento. Vida do contexto e callback dependem do contrato WDI e não foram validados sob concorrência.
+- **Novo na v0.100.8:** validação de autenticação/AID e limites do anel CE2, com rotina de reciclagem compartilhada pela sonda; não implementa abertura WDI persistente ou TX.
+- **Investigação QMI:** tamanhos e tipos pedidos foram iguais em três sucessos upstream recentes e nas duas falhas da v0.100.9; o esquema de campos da resposta corresponde ao ath12k. Causa ainda desconhecida.
+- **Investigação estática posterior:** os endereços numéricos do assert coincidem com retornos de chamadas no caminho de configuração de região `SCRATCH`; destino interno chamado não está disponível na imagem analisada. Causalidade e parâmetros dinâmicos permanecem não comprovados.
+- **SCRATCH, continuação estática:** o caminho decodificado carrega `0x01473000` e `0x4000`, seleciona índice `0x1a` e alcança o wrapper `0x019e1964`; isso não é observação de registradores em execução nem identifica a causa do retorno.
+- **Cobertura ELF:** na imagem upstream examinada, `0x01294108` e `0x01473000` não pertencem a nenhum intervalo virtual `PT_LOAD`; o wrapper `0x019e1964` possui bytes no arquivo. Isso não determina o conteúdo em execução.
+- **Comparação de DMA:** nas dez evidências recentes consultadas, o indicador de igualdade físico/dispositivo de um common buffer foi 1 tanto em sucessos quanto em falhas; isso não verifica as demais alocações nem prova ausência de tradução.
+- **Novo na v0.100.10:** verificação prévia de limites, alinhamento e sobreposição de regiões WLFW antes de responder QMI; teste offline e build passaram. Não comprova tradução DMA nem corrige o assert conhecido.
+- **Novo na v0.100.11:** contexto WDI guarda `CloseAdapterCompleteHandler` e a leitura de uma conclusão CE2 é compartilhada; build e testes offline passaram. Fechamento e abertura persistente ainda não foram implementados.
+- **Novo na v0.100.12:** posse do boot DMA agrupada com os recursos da sonda; caminho normal testado fisicamente. O caso de falha de reset não foi exercitado.
+- **Novo na v0.100.13:** registro M3 é retido com os recursos se o reset falhar; cancelamento é separado de remoção; comprimento CE2, posse de TX e guarda de reset têm testes offline. O caminho normal foi testado fisicamente, mas falhas de reset, fechamento WDI e TX continuam sem teste físico.
+- **Posse DMA:** a sonda marca recursos antes do boot e os retém enquanto não houver reset confirmado. A guarda também exige operação e espera bem-sucedidas; não estabelece sozinha que o DMA parou.
+- **Fonte posterior não instalada:** `NcmOpen` rejeita uma segunda sonda enquanto outra está pendente e recusa abertura após remoção; build passou. Não implementa abertura ou fechamento persistente.
+- **Novo na v0.100.15:** contexto BHI e sua interface de I/O agrupados aos recursos alocados junto da janela MHI; build passou. A sonda ainda os fecha ao terminar.
+- **Fonte posterior não instalada:** criação do conjunto de recursos e mapeamento MHI agrupados em construtor sem publicação DMA; `build.cmd` passou. Não implementa abertura WDI persistente.
+- **Fonte posterior não instalada:** desmontagem dos recursos centralizada em rotina que conserva alocações se a posse DMA permanecer pendente. Build e teste offline da guarda passaram; rotina não exercitada no hardware.
+- **Fonte posterior não instalada:** sonda enfileirada verifica parada após adquirir rundown e não inicia leitura de hardware se já estiver cancelada; build passou. Não cobre remoção que ocorra depois dessa verificação.
+- **Fonte posterior não instalada:** serializador e parser de conclusão TX de gerenciamento rejeitam identificador zero, conforme o controle de posse local; testes offline e build passaram. Não há TX integrado ao hardware.
+- **Fonte posterior não instalada:** reset, espera e confirmação de posse DMA agrupados em `NcmBootResourcesStop`; build e teste offline da guarda passaram. A rotina ainda não é usada por fechamento WDI nem testada em hardware.
+- **O que já está validado (hardware, v0.99.4 e v0.100.7):**
   - Identificação PCI/BAR0 e leitura de registradores BHI/MHI em hardware real.
   - Preparação nativa de `wlanfw20.mbn` via common buffers DMA e pulso de reset global do SoC.
   - Boot completo BHI/BHIe e conclusão das 28 trocas QMI.
   - Canais WMI/HTT ativos e datapath configurado.
   - Scan passivo real com detecção de redes e ciclo `vdev` (`start -> stop -> delete`) com reset limpo.
+- **Novo em `v0.100.0` (offline):**
+  - `wmiconn.c`: `WMI_PEER_CREATE` com vdev explícito, `WMI_VDEV_UP` (`0x5c`), `WMI_PEER_SET_PARAM`/`WMI_PEER_AUTHORIZE` (`0x64`) e correspondência de `WMI_PEER_ASSOC_CONF` (`0x6006`, tag `0x1b2`), conforme Linux v6.12.
+  - `dot11assoc.c`: pedido de autenticação open system, RSN IE WPA2-PSK/CCMP, pedido de associação com SSID/rates/RSN e validação das respostas.
+  - `build.cmd` compila e liga os dois módulos; todos os 16 testes offline passam.
+- **Novo em `v0.100.1` (offline):** serialização WMI de associação de peer legada e de TX de gerenciamento, validação de conclusão, estado de posse DMA por descritor e parser limitado de candidato WDI. A resposta de associação verifica limites HTC/TLV. As capturas são apagadas antes da persistência; o coletor rejeita formato antigo. Os testes passaram; nenhum comando novo foi enviado ao hardware.
 - **Próximo Passo Imediato:**
-  - Criar peer da rede alvo.
-  - Implementar autenticação/associação WPA2-PSK (CCMP).
-  - Ativar data path TX/RX.
-  - Expor a porta WDI de forma persistente sem executar reset ao final da abertura.
+  - Implementar indicação WDI e serviço contínuo, posse TX e fechamento WDI; validar cancelamento, wrap e falhas.
+  0. Resolver ou contornar com segurança a falha intermitente em `RESPOND_MEM`
+     antes de confiar em novos testes físicos.
+  1. Complementar `WMI_PEER_ASSOC_COMPLETE` com capacidades negociadas e encadear peer → assoc → vdev up.
+  2. Ligar os quadros de `dot11assoc.c` ao TX WMI, mantendo o DMA até conclusão ou reset, e tratar respostas.
+  3. Implementar o TAL TX/RX WDI e abrir a porta sem reset (hoje `NcmOpen` termina em `NDIS_STATUS_NOT_SUPPORTED`).
+  4. Só depois: chaves PTK/GTK, autorização do peer e tráfego.
+- **Bloqueio conhecido:** sem elevação não é possível instalar/rodar o pacote. O Windows 10 não possui `wificx.sys`, logo o driver OEM (build 22000+) não serve e o port WDI 1.x continua obrigatório.
+- **Credenciais:** as credenciais da rede alvo foram usadas apenas em memória nesta sessão; não foram gravadas no repositório nem em arquivos. O driver não precisa da PSK, pois o handshake de 4 vias pertence ao host WDI.
 - **Regras Críticas de Segurança e Hardware:**
   - Manter reset seguro do dispositivo antes de liberar memória DMA (common buffers).
   - Nunca publicar dados sensíveis no repositório: SSIDs reais, senhas, endereços MAC, Instance IDs ou caminhos locais absolutos de máquina/usuário.
@@ -1145,4 +1208,565 @@ instalador assinado, de modo que basta carregar em "Sim" quando estiver
 perto do ecrã. O log das tentativas fica em
 `%LOCALAPPDATA%\Temp\opencode\uac-loop.log`.
 
+### v0.100.0: primitivas de conexão e quadros 802.11 (offline)
 
+- `wmiconn.c` acrescenta `WMI_PEER_CREATE` com vdev explícito e tipo de peer,
+  `WMI_VDEV_UP` (tag `0x5c`), `WMI_PEER_SET_PARAM` com
+  `WMI_PEER_AUTHORIZE=3` (tag `0x64`) e o casamento do evento
+  `WMI_PEER_ASSOC_CONF` (`0x6006`, tag `0x1b2`). Layouts e identificadores
+  foram confrontados com o Linux v6.12 (`drivers/net/wireless/ath/ath12k/wmi.h`).
+- `dot11assoc.c` serializa o pedido de autenticação open system, o RSN IE
+  WPA2-PSK/CCMP (`30 14 ...`), o pedido de associação com SSID, rates
+  suportados, rates estendidos e RSN, e valida respostas de autenticação e
+  associação. Os testes sintéticos cobrem tamanhos, endereços, IE e códigos de
+  status.
+- `build.cmd` passou a compilar e ligar `wmiconn.obj` e `dot11assoc.obj`;
+  `test-wmiconn.cmd` e `test-dot11assoc.cmd` foram adicionados. As 16
+  verificações offline passaram. Nenhuma delas toca o hardware.
+- Esta versão não foi instalada: o pacote continua a exigir elevação e o
+  miniport diagnóstico ainda encerra a abertura com `NDIS_STATUS_NOT_SUPPORTED`.
+  Não há, portanto, conexão, associação ou tráfego reais a reportar.
+- As credenciais da rede alvo não foram escritas em nenhum ficheiro deste
+  repositório; a PSK também não é necessária ao driver, porque o handshake de
+  quatro vias é conduzido pelo host WDI.
+
+### v0.100.1 — associação legada e TX de gerenciamento (offline)
+
+- `peerassoc.c` monta o comando de associação de peer com taxas legadas;
+  `wmimgmt.c` monta o comando TX e valida a resposta de conclusão.
+  `wmiconn.c` rejeita respostas de associação com comprimentos HTC/TLV inválidos.
+- `mgmttxstate.c` mantém a posse de descritores publicados até conclusão
+  correspondente ou reset confirmado; o teste exercita falha de reset,
+  conclusão duplicada e esgotamento de IDs. Ainda não está ligado ao hardware.
+- `wdiconnect.c` analisa um candidato BSS fornecido pelo host, sem persistir
+  identificadores. A seleção exige ainda validação das demais restrições WDI;
+  o parser não está ligado ao despachante OID.
+- O driver apaga os arrays de evidência e RDDM antes de gravar o resultado;
+  o coletor rejeita evidência sem marcador de privacidade e não grava saída
+  textual do instalador ou mensagens do log de eventos.
+
+### v0.100.2 — faixa de reserva WLFW (teste físico pendente)
+
+- Após uma falha em `RESPOND_MEM` na 0.100.1, a reserva contígua tenta primeiro
+  uma faixa observada em uma execução bem-sucedida, com fallback para o restante
+  da faixa de 32 bits. A causa da falha não está comprovada.
+- Compilação e assinatura passaram; testes de privacidade e posse DMA passaram.
+  O teste físico falhou novamente após três respostas QMI; reset e liberação
+  foram confirmados e o marcador de privacidade foi observado.
+- A inspeção estática do segmento de firmware nos endereços do assert produz
+  instruções Hexagon coerentes com SLEIGH, embora o invólucro ELF anuncie ARM.
+  Esses endereços, isoladamente, não estabelecem a causa da falha de memória.
+
+### v0.100.3 — evidência numérica de assert
+
+- Extrai apenas função, chamador e linha de asserts antes de apagar os bytes
+  brutos RDDM; nenhum texto ou identificador de rede é persistido.
+- Testes offline de extração e privacidade passaram; pacote compilado e assinado.
+  A sonda confirmou o mesmo assert numérico anteriormente observado; reset e
+  liberação foram confirmados, e o marcador de privacidade foi preservado.
+
+### v0.100.4 — validação limitada de parâmetros WDI (offline)
+
+- O parser confronta o candidato com os parâmetros essenciais de uma conexão
+  inicial WPA2-PSK/CCMP e rejeita opções não implementadas. Não autoriza TX;
+  as demais validações e a integração OID continuam pendentes.
+- Testes de parser, RSN e privacidade passaram; pacote compilado e assinado.
+
+### v0.100.5 — comparação controlada do firmware
+
+- Empacota a imagem OEM do pacote original, cujo SHA-256 confere com a lista
+  de imagens aceitas pelo driver, mantendo a sequência MHI e o regdb da sonda.
+- Compilação e assinatura passaram. No hardware, esta imagem completou 28
+  trocas QMI com a mesma geometria da falha upstream, mas entrou em `SYS_ERR`
+  após `WMI_INIT`; não houve varredura. Reset e liberação foram confirmados.
+  Isso não comprova compatibilidade de associação ou dados.
+
+### v0.100.6 — segunda imagem OEM
+
+- Empacota a outra imagem OEM previamente verificada e aceita pelo driver,
+  mantendo a mesma sonda e as mesmas salvaguardas de privacidade e reset.
+- Compilação, assinatura e verificação do hash passaram. A sonda completou
+  28 trocas QMI, mas entrou em `SYS_ERR` antes de `WMI_READY`; reset e
+  liberação foram confirmados. Não houve varredura ou conexão.
+
+### v0.100.7 — comparação da reserva conhecida
+
+- Retorna à imagem upstream e tenta primeiro reservar a faixa exata usada na
+  última execução completa, com fallbacks se não estiver disponível. O endereço
+  é apenas uma variável diagnóstica; a causa do assert continua desconhecida.
+- Pacote compilado e assinado; testes locais de privacidade e extração passaram.
+- Testes de ambos os módulos e de autenticação/associação passaram.
+
+**Resultado físico v0.100.7:** 28 trocas QMI, WMI READY e varredura
+concluída, sem assert extraído; marcador de privacidade, reset e liberação
+confirmados. A reserva usou a faixa observada na v0.99.4; uma execução não
+estabelece a causa da falha intermitente. Associação e tráfego não foram testados.
+
+**Repetição v0.100.7:** a segunda sonda também concluiu 28 trocas QMI,
+WMI READY e scan usando a mesma faixa; sem assert extraído, com marcador de
+privacidade, reset e liberação confirmados. Não houve associação nem tráfego.
+
+**Fonte após v0.100.7:** resposta de autenticação exige sequência 2 e
+associação bem-sucedida exige AID entre 1 e 2007. Testes offline de quadros e
+parser WDI passaram, assim como `build.cmd`; fonte não empacotado nem instalado.
+
+**Fonte após v0.100.7 — anel CE2:** o controle rejeita head além dos 30
+descritores publicados e inconsistência entre produtor e consumidor; erro não
+autoriza liberar DMA. Teste offline com wraparound e limites e `build.cmd`
+passaram; fonte não empacotado nem testado no hardware.
+
+**v0.100.8 — reciclagem CE2 compartilhada:** scan e serviço limitado usam a
+mesma rotina de devolução dos buffers, preservando a ordem de barreiras e
+doorbells; isso não implementa abertura persistente. Testes offline de CE2 e
+privacidade passaram; pacote compilado e assinado sem erros ou avisos, teste
+físico pendente.
+
+**Resultado físico v0.100.8:** 28 trocas QMI, WMI READY, scan e serviço CE2
+limitado concluídos; marcador de privacidade, reset e liberação confirmados.
+Não houve associação nem tráfego.
+
+**v0.100.9 — serviço CE2 prolongado:** sonda mantém o anel ativo por
+30 segundos antes do ECHO e limita o ciclo a 40 segundos, ainda com reset
+obrigatório. Pacote compilado e assinado sem erros ou avisos; teste físico
+pendente. Não implementa abertura WDI persistente.
+
+**Resultado físico v0.100.9:** a reserva usou o fallback em vez da faixa
+preferida; QMI falhou em `RESPOND_MEM` com o assert numérico já observado.
+O serviço de 30 segundos não foi alcançado. Marcador de privacidade, reset
+e liberação foram confirmados; causa não estabelecida.
+
+**Repetição física v0.100.9:** mesmo assert e falha em `RESPOND_MEM` em
+outra faixa alternativa; reset, liberação e privacidade confirmados. O teste
+prolongado não foi alcançado.
+
+**Comparação offline após v0.100.9:** os registros redigidos de três sucessos
+upstream recentes e das duas falhas mostram os mesmos tamanhos e tipos para
+ambos os segmentos. O serializador usa os mesmos campos e larguras do esquema
+ath12k (`u64`, `u32`, `u32`, `u8`). Isso não verifica o conteúdo em trânsito,
+o mapeamento DMA ou a causa do assert; imagens OEM pedem tamanho diferente e
+não constituem comparação controlada com o upstream.
+
+**Fonte após v0.100.9 — validação WLFW:** antes de serializar a resposta,
+confere que os segmentos pertencem às alocações, são alinhados, não se
+sobrepõem e terminam até 4 GiB. Teste offline inclui limites e overflow;
+`build.cmd` passou. Não instalado nem testado em hardware; erro não autoriza
+liberar DMA sem reset confirmado.
+
+**v0.100.10:** pacote com validação WLFW compilado e assinado sem erros ou
+avisos; teste de limites passou.
+
+**Resultado físico v0.100.10:** 28 trocas QMI, scan concluído e serviço CE2
+por 30.176 ms; ECHO e ciclo de vdev confirmados, sem assert extraído. Reset,
+liberação e marcador de privacidade confirmados. Não houve abertura WDI
+persistente, associação ou tráfego.
+
+**Fonte após v0.100.10:** contexto do adaptador preserva o callback de
+conclusão de fechamento fornecido pelo WDI; compilação passou. Ainda não o
+invoca, não mantém o dispositivo aberto e não altera a posse DMA.
+
+**Fonte posterior — leitura CE2:** scan e serviço limitado compartilham a
+validação de uma conclusão antes da reciclagem do buffer. Testes de estado
+do anel e privacidade passaram, assim como `build.cmd`. A alteração não foi
+instalada nem testada no hardware e não implementa serviço persistente.
+
+**v0.100.11:** pacote com leitura CE2 compartilhada compilado e assinado sem
+erros ou avisos; teste físico pendente. Mantém a sonda e o reset obrigatório.
+
+**Resultado físico v0.100.11:** 28 trocas QMI, scan, serviço CE2 por
+30.177 ms e ECHO concluídos; sem assert extraído, com marcador de privacidade,
+reset e liberação confirmados. Não houve associação nem tráfego.
+
+**Fonte após v0.100.11 — posse de boot DMA:** o ponteiro da alocação de
+boot passou ao conjunto de recursos da sonda; se o reset falhar o conjunto
+e a alocação continuam retidos. `build.cmd` passou; mudança não instalada,
+sem teste físico de falha de reset e sem abertura persistente.
+
+**v0.100.12:** pacote com boot DMA no conjunto de recursos compilado e
+assinado sem erros ou avisos; teste físico pendente. Falha de reset não foi
+simulada e o driver continua diagnóstico.
+
+**Resultado físico v0.100.12:** 28 trocas QMI, scan e serviço CE2 por
+30.166 ms, com ECHO, privacidade, reset e liberação confirmados. Não houve
+associação ou tráfego; a retenção em falha de reset não foi exercitada.
+
+**Fonte após v0.100.12:** o registro QMI da alocação M3 é retido com o conjunto
+de recursos quando o reset não é confirmado; com reset seguro, o fluxo normal
+continua liberando-o. `build.cmd` passou; alteração não instalada e falha de
+reset não testada. Abertura WDI persistente continua pendente.
+
+**Fonte posterior — cancelamento:** o indicador de parada da sonda foi
+separado do estado de remoção física para permitir futuro fechamento WDI;
+remoção inesperada sinaliza ambos. `build.cmd` passou; alteração não foi
+instalada e ainda não implementa fechamento nem serviço persistente.
+
+**Fonte posterior — comprimentos CE2:** a leitura de conclusão usa validação
+compartilhada de comprimentos entre 8 e 2048 bytes. Testes offline cobriram
+limites, rejeições e ponteiro nulo; `build.cmd` passou após ajuste de tipos
+WDK. Mudança não instalada nem testada no hardware.
+
+**Fonte posterior — posse TX:** `NcmMgmtTxReset` só aceita confirmação explícita
+`1`, rejeitando erros negativos e outros valores sem liberar slots publicados.
+Teste offline de posse e `build.cmd` passaram; TX não integrado ao dispositivo,
+sem teste de falha de reset em hardware.
+
+**Fonte posterior — guarda de reset:** extraída a verificação já existente de
+ambiente de execução e registradores antes de liberar buffers. Testes offline
+rejeitam M0, ambiente não zerado e leituras inválidas; `build.cmd` passou.
+Esse predicado isolado não prova parada do DMA: o reset e a espera também
+precisam ter sucesso. Não instalado nem testado em hardware.
+
+**Fonte posterior — estado de posse DMA:** antes do boot o conjunto de
+recursos é marcado como publicado; a limpeza retém o conjunto se não houver
+reset confirmado. Testes offline cobrem ausência/falha de confirmação e
+confirmação explícita; `build.cmd` passou. Não instalado nem exercitado em
+falha física de reset; não implementa abertura ou fechamento WDI.
+
+**v0.100.13:** pacote com verificação e estado explícito de posse DMA
+compilado e assinado sem erros ou avisos; teste físico pendente. Continua
+diagnóstico, sem abertura WDI persistente.
+
+**Resultado físico v0.100.13:** QMI, scan, CE2 por 30.176 ms e ECHO
+concluídos; privacidade, reset e liberação confirmados. Caminho de falha de
+reset não foi exercitado; associação e tráfego continuam pendentes.
+
+**v0.100.14 — recursos MHI:** a janela MHI fica no conjunto de recursos
+alocado em vez da pilha; a sonda ainda fecha a janela e faz reset ao terminar.
+Pacote compilado e assinado sem erros ou avisos; teste físico pendente.
+Não há abertura WDI persistente.
+
+**Resultado físico v0.100.14:** QMI, scan e CE2 por 30.181 ms concluídos,
+com ECHO, marcador de privacidade, reset e liberação confirmados. O caminho
+de falha de reset, associação e tráfego não foram exercitados.
+
+**Fonte após v0.100.14 — contexto BHI:** contexto do dispositivo e interface
+de I/O saíram da pilha e passaram ao conjunto de recursos da sonda, com a
+mesma ordem de fechamento. `build.cmd` passou; não instalado nem testado no
+hardware. Não implementa abertura ou fechamento WDI persistente.
+
+**v0.100.15:** pacote com contexto BHI agrupado compilado e assinado sem
+erros ou avisos; teste físico pendente. Ainda é uma sonda diagnóstica.
+
+**Resultado físico v0.100.15:** `RESPOND_MEM` falhou com o mesmo assert
+numérico anteriormente observado, em faixa alternativa; reset, liberação e
+marcador de privacidade confirmados. Não houve scan, associação ou tráfego.
+O resultado não estabelece que a reorganização BHI causou a falha.
+
+**Fonte após v0.100.15 — criação de recursos:** a alocação do conjunto e o
+mapeamento da janela MHI são uma operação com limpeza em falha, anterior à
+publicação DMA. `build.cmd` passou; fonte não instalado nem testado no
+hardware. A sonda continua fazendo reset e não abre o adaptador para tráfego.
+
+**Comparação DMA após v0.100.15:** dez evidências redigidas recentes mostram
+igualdade do endereço físico e de dispositivo para o common buffer medido,
+tanto nas execuções bem-sucedidas quanto nas falhas. Na última falha, o common
+buffer medido ocupava parte da faixa preferida para reserva WLFW; isso mostra
+que as duas alocações não poderiam coexistir nessa faixa, mas não estabelece
+qual ocupação impediu a reserva anterior nem por que o firmware falha em
+outras faixas. A verificação não
+cobre todos os buffers ou traduções.
+
+**Fonte posterior — desmontagem de recursos:** a limpeza da sonda foi
+centralizada após o término do worker; se houver posse DMA não revogada,
+alocações potencialmente pertencentes ao dispositivo são retidas. O teste
+offline da guarda e `build.cmd` passaram; a rotina de desmontagem e falha de
+reset não foram testadas no hardware. Não há fechamento WDI persistente.
+
+**v0.100.16:** criação e desmontagem dos recursos agrupadas; pacote compilado
+e assinado sem erros ou avisos, teste físico pendente. O teste offline cobre
+a guarda de posse, não a desmontagem integral nem uma falha real de reset.
+
+**Resultado físico v0.100.16:** falha em `RESPOND_MEM` com o assert numérico
+já observado, antes do scan; reset, liberação e marcador de privacidade
+confirmados. O caminho de retenção por falha de reset não foi exercitado.
+
+**Fonte após v0.100.16 — cancelamento antes da sonda:** worker verifica o
+pedido de parada após adquirir rundown e pula acessos de hardware se ele já
+estiver sinalizado; `build.cmd` passou. Não instalado nem testado sob corrida
+de remoção e não implementa abertura ou fechamento WDI.
+
+**Fonte após v0.100.16 — identificação TX:** o serializador e a verificação
+de conclusão rejeitam descriptor zero, reservado pelo controle de posse DMA.
+Testes de serialização e posse e `build.cmd` passaram; fonte não instalado,
+nenhum quadro transmitido e abertura WDI ainda pendente.
+
+**Investigação estática após v0.100.16:** com SLEIGH Hexagon, o endereço
+`0x01841d2c` coincide com o retorno da chamada em `0x01841d1c` para
+`0x018ae280`. O código anterior carrega seletor `0x1a`; esse ramo configura
+uma região rotulada `SCRATCH` e chega à verificação de retorno em
+`0x018ae8d8`. A linha numérica `0x859` é carregada antes da chamada de erro
+em `0x018ae918`, cujo retorno é `0x018ae920`. Isso é mais consistente com
+endereços de retorno do que com a interpretação anterior de inicialização
+de plataforma. O destino interno `0x01294108` não foi decodificado na imagem;
+os argumentos em execução e a razão do retorno não foram comprovados.
+
+**Investigação estática SCRATCH, continuação:** a sequência decodificada em
+`0x01841cdc–0x01841d28` carrega o seletor `0x1a`, `R2=0x01473000`,
+`R3=0` e `R4=0x4000` antes da chamada. No ramo correspondente, o teste da
+máscara permite chegar ao wrapper `0x019e1964`, que chama `0x01294108`.
+Esses são valores inferidos de código estático; não são a captura de
+registradores do dispositivo, não demonstram o mapeamento efetivo e não
+provam relação causal com os endereços DMA do host.
+
+**Cobertura estática SCRATCH:** inspeção dos program headers da imagem
+upstream encontrou `0x019e1964` em um `PT_LOAD` com bytes no arquivo, mas
+nenhum intervalo virtual `PT_LOAD` contém `0x01294108` ou `0x01473000`.
+Isso delimita a cobertura dessa imagem, sem concluir que as regiões estejam
+ausentes em execução ou atribuir a falha a ROM, RAM ou DMA.
+
+**Fonte após v0.100.13 — serialização de sonda:** `NcmOpen` limita o trabalho
+diagnóstico pendente a um por adaptador e rejeita abertura após remoção.
+`build.cmd` passou; não instalado, sem teste de concorrência no hardware.
+O callback de abertura ainda informa falha e não há serviço persistente.
+
+**Fonte posterior — parada de recursos:** `NcmBootResourcesStop` reúne pulso
+de reset, espera, leituras e confirmação de posse; não libera DMA e só revoga
+a posse após todas as verificações. `build.cmd` e teste offline da guarda
+passaram. A rotina não foi instalada nem testada fisicamente e não está
+ligada ao fechamento WDI.
+
+**v0.100.17:** pacote com rotina de parada agrupada compilado e assinado sem
+erros ou avisos. Teste físico pendente; não há abertura WDI persistente.
+
+**Resultado físico v0.100.17:** 28 trocas QMI, scan e CE2 por 30.181 ms,
+com ECHO, reset, liberação e marcador de privacidade confirmados. Não houve
+abertura WDI persistente, associação ou tráfego.
+
+**Fonte após v0.100.17:** a rotina de parada usa o identificador guardado no
+conjunto de recursos, em vez de recebê-lo novamente; `build.cmd` passou.
+Alteração não instalada nem testada no hardware.
+
+**Fonte posterior — estados de inicialização:** status selecionados de
+CE/WMI/HTT/scan começam como não prontos, não como sucesso zero; o vdev exige sucesso
+explícito do WMI INIT. Isso impede tratar uma etapa não executada como
+sucesso. `build.cmd` passou; não instalado nem testado no hardware.
+
+**v0.100.18:** pacote com status de inicialização fail-closed compilado e
+assinado sem erros ou avisos; teste físico pendente. Continua diagnóstico,
+sem abertura WDI persistente.
+
+
+**Fonte posterior — bloqueio de nova abertura:** `NcmOpen` rejeita nova sonda
+quando a parada já está sinalizada; o worker mantém sua própria verificação
+para a corrida posterior. `build.cmd` passou; concorrência e fechamento WDI
+não foram testados no hardware.
+
+**Fonte posterior — status de datapath:** snapshots, anéis CE/datapath,
+alocações e preparação RX agora começam como não prontos até serem
+executados. `build.cmd` passou; a alteração não foi instalada nem exercitada
+em hardware. Isso não implementa abertura persistente nem tráfego.
+
+**Fonte posterior — teste de shutdown:** a mesma orquestração usada pela API
+foi exercitada com callbacks simulados: falha preserva o proprietário e não
+libera; sucesso libera uma vez e apaga o ponteiro. `test-resetguard.cmd` e
+`build.cmd` passaram. Não houve teste do reset real nem integração WDI.
+
+**Fonte posterior — operação de shutdown:** API recebe proprietário opaco,
+exige worker encerrado e exclusão de concorrência, e mantém o ponteiro em
+caso de falha de reset. `build.cmd` e teste offline da guarda passaram; a API
+em si não foi exercitada, instalada ou ligada ao fechamento WDI.
+
+**Fonte posterior — conclusão pendente:** a orquestração de shutdown só
+libera em status zero; um retorno positivo como `STATUS_PENDING` preserva o
+proprietário e vira erro. O reset também rejeita status informativo antes de
+confirmar posse. Teste offline e `build.cmd` passaram; não testado em hardware
+nem ligado ao fechamento WDI.
+
+**Fonte posterior — worker encerrado:** a API de shutdown exige confirmação
+explícita `1` antes de chamar reset ou liberação; testes simulados verificam
+que `0` e valores inválidos preservam o proprietário sem chamar callbacks.
+`test-resetguard.cmd` e `build.cmd` passaram. O indicador não realiza espera
+nem prova sincronização; a integração e o teste WDI continuam pendentes.
+
+**Fonte posterior — APIs de proprietário:** criação do conjunto e liberação
+somente em posse do host expostas para futura integração. A liberação não
+executa reset e rejeita posse DMA pendente. `build.cmd` e teste da guarda
+passaram; APIs não chamadas pelo WDI nem testadas diretamente no hardware.
+
+**Fonte posterior — término do worker:** no caminho com rundown adquirido,
+callback e handle são preservados e a pendência é limpa antes de liberar a
+proteção; não há acesso ao contexto após a liberação nesse caminho.
+`build.cmd` passou. O caminho de aquisição recusada e a vida do contexto
+permanecem dependentes do contrato WDI e não foram testados sob concorrência.
+
+**Fonte posterior — remoção e reset:** o proprietário recebe o indicador de
+remoção; se já sinalizado, a parada não inicia reset e mantém posse DMA.
+Capturas diagnósticas finais também são puladas quando a remoção já foi
+notificada. `build.cmd` passou; verificações não impedem remoção entre teste e
+acesso MMIO, e corridas/remoção física não foram testadas.
+
+**Fonte posterior — evidência após remoção:** leituras finais puladas recebem
+sentinela `MAXULONG`, evitando registrar zero como medição. `build.cmd` e teste
+de redação passaram; remoção física e o novo caminho não foram testados.
+
+**Fonte posterior — início de recursos:** boot MHI e comando inicial foram
+agrupados em `NcmBootResourcesStart`, que marca posse DMA antes da publicação
+e não libera buffers em falha. `build.cmd` passou; rotina ainda usada apenas
+pela sonda, sem integração WDI ou teste físico da extração.
+
+**Fonte posterior — início QMI:** alocação do script e troca WLFW agrupadas
+em `NcmBootResourcesStartQmi`, preservando o proprietário e a necessidade de
+reset. `build.cmd` passou; a rotina continua usada apenas pela sonda e não
+foi testada no hardware nem implementa serviço WDI persistente.
+
+**Fonte posterior — conclusão síncrona:** boot, comando MHI e QMI convertem
+status positivos não zero em não-pronto, sem promovê-los a sucesso. O reset
+e a retenção DMA continuam obrigatórios. `build.cmd` passou; não instalado
+nem testado em hardware.
+
+
+
+**Fonte posterior — fases de inicialização:** proprietário verifica sequência MHI/QMI e marca parada somente após reset confirmado; falha de alocação QMI marca falha. `build.cmd` e `test-resetguard.cmd` passaram. Não instalado nem testado em hardware; não implementa serviço WDI persistente.
+
+**Fonte posterior — rundown da sonda:** abertura adquire proteção antes de enfileirar e o worker a libera; falhas de abertura liberam a proteção. `build.cmd` passou. Sem teste de remoção concorrente, sem comprovação da vida do callback WDI e sem abertura persistente.
+
+**Fonte posterior — falha de reset:** parada inicializa snapshot com sentinelas e evita leituras finais após falha, timeout ou remoção já notificada; não confirma posse DMA nesses casos. `build.cmd` e `test-resetguard.cmd` passaram; teste offline não exercita diretamente MMIO ou remoção concorrente. Sem instalação ou teste físico.
+
+**Fonte posterior — espera de reset:** polling de EXECENV interrompe após notificação de remoção e distingue sentinela de leitura inválida de sucesso; falhas preservam DMA. `build.cmd` e `test-resetguard.cmd` passaram, sem teste direto do polling ou em hardware. Uma remoção entre verificação e MMIO ainda é possível.
+
+**Fonte posterior — estado IPCR:** ao concluir QMI, a sonda preserva no proprietário cursores de evento/TX/RX e mapa de posse RX; reset confirmado invalida o snapshot. `build.cmd` passou. O snapshot ainda não é consumido ou testado diretamente, e não comprova retomada segura, serviço contínuo ou conectividade.
+
+**Fonte posterior — limite do snapshot IPCR:** revisão identificou que a sonda não devolve slots do anel de eventos, aceita eventos além do RP informado e não mantém posse TX. Renomeado indicador para captura, não prontidão para retomar. Referência comparativa: Linux v6.12 drivers/bus/mhi/host/main.c, reciclagem e processamento do anel de eventos. `build.cmd` passou; sem serviço contínuo ou teste físico.
+
+**Fonte posterior — ledger TX IPCR:** modelo independente limita ocupação, verifica conclusão em ordem e não limpa pendências sem confirmação explícita; `test-ipcrtx.cmd` e `build.cmd` passaram. Não conectado ao hardware, não distingue eventos antigos após reutilização de slot e não implementa reciclagem de eventos, sincronização ou serviço contínuo.
+
+**Fonte posterior — buffers QMI TX:** sonda acompanha buffer grande por descritor não reutilizado e recusa sobrescrita até evento MHI TX correspondente, inclusive eventos aceitos pela heurística existente além do RP. `test-ipcrtx.cmd` e `build.cmd` passaram; teste offline cobre disponibilidade, não o fluxo DMA. Pode terminar em DEVICE_BUSY; eventos, heurística e alteração não validados no hardware. Ledger geral e reciclagem de eventos seguem sem integração.
+
+**Fonte posterior — conclusão TX não especulativa:** corrigida a guarda anterior: evento além do RP informado não libera buffer QMI, embora a sonda ainda o examine para diagnóstico. Teste offline cobre evento não informado, inválido e duplicado; `test-ipcrtx.cmd` e `build.cmd` passaram. Pode causar DEVICE_BUSY quando RP não avança; sem teste físico, reciclagem ou serviço contínuo.
+
+**Fonte posterior — confirmação tardia TX:** sonda revisita eventos já examinados além do RP quando o RP informado avança, reconhecendo conclusão TX apenas então. `build.cmd` passou; não há teste direto da revisão, nem teste físico. A sonda ainda pode falhar com DEVICE_BUSY antes de RP avançar; não há reciclagem de anel ou serviço persistente.
+
+**Fonte posterior — espera de buffer TX:** antes de preparar próxima mensagem QMI, sonda verifica disponibilidade do buffer e continua processando eventos até conclusão ou timeout existente. `test-ipcrtx.cmd` e `build.cmd` passaram; teste cobre disponibilidade isolada, não integração nem hardware. Reciclagem do anel e serviço persistente continuam ausentes.
+
+**Fonte posterior — posse RX IPCR:** evento RX além do RP informado não autoriza ler ou republicar o buffer; sonda aguarda avanço ou timeout. `build.cmd` e `test-ipcrtx.cmd` passaram, mas teste TX não exercita essa guarda. Pode impedir QMI quando writeback RP não avança; sem validação física, reciclagem do anel ou serviço WDI.
+
+**Fonte posterior — teste da guarda RX:** comparação usada pela sonda foi isolada e testada para índices antes, iguais e além do RP. `test-ipcrtx.cmd` e `build.cmd` passaram; teste não simula DMA, MMIO ou o loop completo. Sem reciclagem de eventos nem conectividade.
+
+**Fonte posterior — aritmética de reciclagem IPCR:** modelo de consumidor/WP testa avanço, wrap, vazio e estado inválido; `test-ipcrtx.cmd` e `build.cmd` passaram. Modelo isolado não valida RP físico, barreiras, doorbell ou impossibilidade de producer ultrapassar consumer. Não integrado ao loop nem testado em hardware.
+
+**Fonte posterior — validação RP IPCR:** conversão de endereço para índice rejeita ponteiro fora da faixa ou desalinhado; sonda falha ao receber RP inválido em vez de inferir zero. `test-ipcrtx.cmd` e `build.cmd` passaram; teste de ponteiros é offline, sem validação de writeback real ou reciclagem de eventos.
+
+**Fonte posterior — snapshot IPCR TX:** captura preserva cursor de confirmações e mapa de buffers QMI pendentes junto dos cursores/RX. `build.cmd` passou; snapshot não cobre todo TX, não foi testado diretamente e não habilita reciclagem ou retomada segura.
+
+**Teste offline — wraps IPCR:** `test-ipcrtx.cmd` passou com 1.000 ciclos combinados de conclusão TX e avanço circular, preservando invariante do modelo. Não exercita descritores reais, DMA, MMIO ou concorrência; reciclagem real e serviço WDI permanecem pendentes.
+
+**Fonte posterior — reciclagem de eventos IPCR na sonda:** processamento limitado ao RP validado, avanço circular e publicação do WP/doorbell após cada evento; sem consumo especulativo. `test-ipcrtx.cmd` e `build.cmd` passaram, mas o teste cobre apenas aritmética, não MMIO, DMA ou integração. Não instalado nem testado no hardware; ainda não há serviço contínuo nem abertura WDI.
+
+**Fonte posterior — contexto inicial do reciclador:** sonda exige base, tamanho e WP iniciais esperados antes de reciclar. `test-ipcrtx.cmd` e `build.cmd` passaram; teste não exercita essa validação nem publicação MMIO. Sem instalação, teste físico ou serviço WDI persistente.
+
+**v0.100.19 — pacote diagnóstico:** compilado e assinado em diretório separado; Inf2Cat sem erros ou avisos e catálogo verificado. Ainda não instalado nem testado em hardware; não oferece abertura WDI nem conectividade. Um diretório de saída alternativo evita sobrescrever pacote de teste anterior.
+
+**v0.100.19 — sonda física:** instalação e reinício retornaram 0; versão selecionada 0.100.19.0, código do dispositivo 10. Sonda registrou 28 comandos QMI e 28 respostas, 67 eventos IPCR, zero especulativos, reset 0 e buffers liberados 1. Sem wrap do anel, teste de falha de reset, WDI persistente ou internet. Coletor ajustado para não repetir arrays brutos na saída JSON.
+
+**Fonte posterior à v0.100.19 — mapa TX IPCR:** HELLO, RESUME e QMI marcam descritores pendentes antes do doorbell; eventos correspondentes os limpam e o mapa integra o snapshot. `build.cmd` passou. Não instalado nem testado fisicamente; não prova semântica de conclusões cumulativas ou retomada e não implementa WDI persistente.
+
+**Fonte posterior à v0.100.19 — cursor de eventos:** snapshot diagnóstico preserva estado do reciclador IPCR junto da posse TX/RX. `build.cmd` passou; não instalado nem testado diretamente e não autoriza retomada ou implementa serviço WDI.
+
+**Fonte posterior à v0.100.19 — estado IPCR no proprietário:** mapas TX/RX e reciclador passam a ser atualizados diretamente no proprietário durante a troca QMI, também em caminhos de falha. `build.cmd` passou; não instalado, sem teste físico ou sincronização, cursores ainda locais e sem serviço persistente.
+
+**Fonte posterior à v0.100.19 — cursores IPCR:** índices TX/RX atualizados diretamente no proprietário durante a troca, inclusive se falhar. `build.cmd` passou; mudança não instalada nem testada no hardware, não implementa serviço contínuo nem sincronização WDI.
+
+**v0.100.20 — pacote diagnóstico:** build e assinatura concluídos; Inf2Cat sem erros ou avisos. Inclui mapas e cursores IPCR no proprietário; teste físico pendente, sem serviço WDI persistente nem conectividade.
+
+**v0.100.20 — sonda física:** instalação e reinício 0; versão selecionada 0.100.20.0 e código 10. Sonda: QMI 28/28, 67 eventos IPCR, zero especulativos, reset 0 e buffers liberados 1. Exercita caminho normal dos mapas/cursores; não comprova wrap, conclusões cumulativas, falha de reset, serviço WDI ou conectividade.
+
+**Fonte posterior à v0.100.20 — consistência TX:** término QMI rejeita mapas com buffer duplicado, sem descritor pendente ou além do cursor. `test-ipcrtx.cmd` e `build.cmd` passaram; não instalado, sem teste físico e sem serviço WDI persistente.
+
+**v0.100.21 — serviço IPCR temporizado:** após conclusão QMI, sonda continua reciclando e atendendo eventos por 5 s antes das demais etapas; parada/erro preservam caminho de reset. Build, assinatura e Inf2Cat passaram; sem teste físico, abertura WDI persistente ou conectividade.
+
+**v0.100.21 — sonda física:** pacote selecionado, instalação retornou 259 (já instalado), reinício 0; QMI 28/28, 68 eventos IPCR, status e reset 0, liberação indicada, dispositivo código 10. Sucesso inclui espera IPCR configurada de 5 s, não medida separadamente. Sem wrap, prova de falha de reset, serviço WDI ou conectividade.
+
+**Fonte posterior à v0.100.21 — preparação de boot:** preparação PCI, imagem, memória WLFW, boot DMA e BHI agrupada no proprietário; liberação da imagem permanece no chamador. `build.cmd` passou; rotina ainda é interna à sonda, não instalada e sem teste físico ou serviço WDI persistente.
+
+**Fonte posterior à v0.100.21 — eventos IPCR inválidos:** sonda falha antes de reciclar conclusão TX/RX não reconhecida, preservando obrigação de reset. `build.cmd` passou; sem teste direto, físico ou validação de todos os códigos MHI.
+
+**Fonte posterior à v0.100.21 — teste de conclusão IPCR:** classificador usado pela sonda verifica posse, códigos TX/RX e limite RX; testes offline e `build.cmd` passaram. Não testa MMIO/DMA, sem instalação ou serviço WDI persistente.
+
+**v0.100.22 — pacote diagnóstico:** preparação de boot agrupada e rejeição fail-closed de eventos IPCR inválidos; build, assinatura e Inf2Cat passaram. Teste físico pendente; sem serviço WDI persistente nem conectividade.
+
+**Fonte posterior à v0.100.22 — checagem do serviço:** passo IPCR verifica cancelamento antes de MMIO e rejeita MHI desconectado ou SYSERR antes de acessar cursores. `build.cmd` passou; sem teste direto ou físico, não sincroniza teardown nem implementa serviço contínuo.
+
+**Fonte posterior à v0.100.22 — publicação IPCR:** avanço, barreira, WP e doorbell agrupados em rotina interna usada pela sonda após processar evento. `test-ipcrtx.cmd` e `build.cmd` passaram; teste não cobre MMIO, sincronização ou serviço WDI.
+
+**Fonte posterior à v0.100.22 — repostagem RX IPCR:** preparação de descritor, posse, avanço e doorbell foram agrupados em rotina interna compartilhável, chamada pela sonda. `build.cmd` passou; sem teste direto de MMIO ou hardware, serviço WDI ainda ausente.
+
+**Fonte posterior à v0.100.22 — atendimento RX IPCR:** processamento de conclusão, inspeção QRTR, resposta e repostagem reunidos em passo interno usado pela sonda; o quadro não é mantido após repostagem. `build.cmd` passou; sem teste físico, serviço WDI ou sincronização.
+
+**Fonte posterior à v0.100.22 — conclusão TX IPCR:** atualização de posse do descritor e buffer QMI reunida em função testada para conclusão, duplicação e índices inválidos; sonda a utiliza. `test-ipcrtx.cmd` e `build.cmd` passaram; sem teste físico ou serviço WDI persistente.
+
+**Fonte posterior à v0.100.22 — passo de evento IPCR:** processamento de evento confirmado, validação TX/RX, atendimento e reciclagem agrupados em passo interno chamado pela sonda. `build.cmd` passou; passo não testado diretamente nem em hardware, e ainda exige serviço contínuo e sincronização WDI.
+
+**Fonte posterior à v0.100.22 — passo de serviço IPCR:** checagem MHI, leitura RP e processamento do lote foram agrupados em rotina interna reutilizável, com cancelamento entre eventos. `build.cmd` passou; ainda executada pela sonda, sem teste direto de lote, sincronização ou serviço WDI.
+
+**Fonte posterior à v0.100.22 — passo IPCR pós-QMI:** sonda invoca lote de serviço usando estado do proprietário após QMI, apenas em fase válida e sem remoção já notificada. `build.cmd` passou; não instalado nem testado no hardware, sem worker contínuo ou integração WDI.
+
+**Fonte posterior à v0.100.22 — serviço pós-QMI:** sonda repete lote IPCR no proprietário por 5 s após retorno de QMI, interrompendo em cancelamento ou erro e preservando teardown existente. `build.cmd` passou; não instalado nem testado fisicamente, não é worker WDI persistente.
+
+**Fonte posterior à v0.100.22 — serviço IPCR durante CE2:** a espera diagnóstica CE2/WMI chama o serviço IPCR do proprietário no mesmo worker e encerra a espera em falha. `build.cmd` passou; não instalado nem testado fisicamente, não cobre toda inicialização nem cria serviço WDI persistente.
+
+**v0.100.23 — pacote diagnóstico:** serviço IPCR durante espera CE2/WMI e extrações de serviço incluídos; build, assinatura e Inf2Cat sem erros/avisos. Não instalado nem testado fisicamente, sem abertura WDI ou conectividade.
+
+**Fonte posterior à v0.100.23 — publicação TX IPCR:** descritor, pacote e posse registrados antes da barreira e publicação do WP nos envios QMI e RESUME; `build.cmd` e `test-ipcrtx.cmd` passaram. Não incluída na v0.100.23 nem validada em hardware; o teste offline não verifica ordenação DMA.
+
+**v0.100.23 — teste físico:** instalação e reinício retornaram 0; QMI 28/28, 68 eventos IPCR, status IPCR/reset 0 e liberação indicada. Adaptador segue código 10. Métricas da espera CE2/WMI ainda não verificadas; não prova serviço WDI, associação ou tráfego.
+
+**v0.100.23 — métricas CE2/WMI:** evidência de 59.548 bytes com marcador de privacidade validado; WMI INIT e ECHO pós-init 0, espera CE2 30.184 ms, 46 eventos e ECHO confirmado. Start/stop/delete individuais 0, porém status agregado vdev 0x103; não afirmar conclusão agregada nem conectividade.
+
+**v0.100.23 — interpretação do status vdev:** revisão de `NcmProbeStationVdev` mostrou atribuição incondicional de STATUS_PENDING após o caminho de scan/espera; o resultado do ciclo CE2 é registrado separadamente. Não interpretar o status agregado como falha confirmada nem como sucesso agregado.
+
+**Fonte posterior à v0.100.23 — exclusão IPCR/shutdown:** gate atômico recusa lote simultâneo ou shutdown durante lote; após falha de shutdown, bloqueia novo serviço e permite tentar shutdown novamente. `build.cmd` e teste preexistente `test-resetguard.cmd` passaram; gate não testado diretamente, não garante vida do ponteiro nem join, e não está integrado ao WDI.
+
+**Fonte posterior à v0.100.23 — teste do gate:** `test-servicegate.cmd` executou as mesmas operações Interlocked do driver com duas threads e eventos, verificando exclusão durante serviço, bloqueio após falha e nova tentativa; passou. `build.cmd` passou. Não testa sincronização em kernel, posse de objeto, reset real, DMA ou abertura/fechamento WDI.
+
+**Fonte posterior à v0.100.23 — worker diagnóstico IPCR:** exercício limitado de 5 s transferido a system thread que consulta parada existente; trabalho pai aguarda objeto de thread antes de seguir ao teardown. Em falha de referência/espera, espera sinal de último uso dos recursos e retém contexto do worker. `build.cmd` e `test-servicegate.cmd` passaram; sem teste do worker em kernel/hardware, sem serviço contínuo ou integração WDI.
+
+**v0.100.24 — pacote diagnóstico:** compilado e assinado; Inf2Cat sem erros ou avisos. Inclui system thread para exercício IPCR limitado e gate de serviço; ainda não instalado nem testado no hardware.
+
+**v0.100.24 — teste físico:** instalação e reinício 0; QMI 28/28, 68 eventos IPCR, status IPCR e final 0, reset 0 e liberação indicada. Caminho de sucesso inclui execução e espera do worker diagnóstico; duração não medida e cancelamento/falhas não exercitados. Adaptador permanece código 10; sem WDI persistente ou conectividade.
+
+**Fonte posterior à v0.100.24 — parada do worker diagnóstico:** controlador sinaliza evento de parada após janela limitada e aguarda término da thread antes do teardown; worker espera nesse evento entre lotes e também observa cancelamento externo. `build.cmd` e teste preexistente `test-servicegate.cmd` passaram; evento e cancelamento não testados em kernel/hardware, não é serviço WDI contínuo.
+
+**v0.100.25 — pacote diagnóstico:** compilado e assinado; Inf2Cat sem erros ou avisos. Inclui evento explícito de parada do worker e espera de término antes do teardown; não testado em hardware nem WDI.
+
+**v0.100.25 — teste físico:** instalação e reinício 0; QMI 28/28, 68 eventos IPCR, status IPCR/final 0, reset 0 e liberação indicada. Caminho de sucesso inclui parada temporizada do worker por evento e espera por término; duração não medida independentemente, cancelamento externo e falhas não exercitados. Adaptador segue código 10, sem WDI persistente ou conectividade.
+
+**Fonte posterior à v0.100.25 — ciclo do worker:** início e parada/join separados em rotinas internas usadas pela sonda; falha de espera retém contexto e handle após último uso dos recursos. `build.cmd` e teste preexistente `test-servicegate.cmd` passaram; novas rotinas não testadas diretamente ou em hardware, não são integração WDI.
+
+**v0.100.26 — pacote diagnóstico:** build e assinatura concluídos, Inf2Cat sem erros/avisos; contém separação interna do início e parada/join do worker. Ainda não instalado nem testado fisicamente.
+
+**v0.100.26 — teste físico:** instalação e reinício 0; QMI 28/28, 68 eventos IPCR, status IPCR/final 0, reset 0 e liberação indicada. Caminho normal inclui início e parada/join extraídos; não testa cancelamento externo, falhas ou concorrência. Adaptador segue código 10 e sem conectividade.
+
+**Fonte posterior à v0.100.26 — guarda do worker:** proprietário marca worker ativo antes da criação e só libera marca após join; recusa segundo worker e reset/shutdown/liberação host-owned enquanto ativo, retendo DMA no caminho diagnóstico de falha. `build.cmd` e teste preexistente `test-resetguard.cmd` passaram; guarda nova não testada diretamente e não substitui serialização da vida do proprietário nem integração WDI.
+
+**Fonte posterior à v0.100.26 — teste da guarda do worker:** operações Interlocked compartilhadas com driver testadas com duas threads: segundo start recusado, marca mantida após término até join e novo start permitido após liberação. `test-servicegate.cmd` e `build.cmd` passaram; não testam APIs de reset integradas, kernel, DMA ou WDI.
+
+**Fonte posterior à v0.100.26 — API do worker IPCR:** início e parada/join expostos em `mhiboot.h` com proprietário opaco, contrato de vida serializado e verificação prévia de QMI-ready/remoção. `build.cmd` e teste preexistente `test-servicegate.cmd` passaram; API ainda não exercitada por WDI ou diretamente em kernel; QMI-ready não significa WDI-ready.
+
+**Fonte posterior à v0.100.26 — API de boot QMI:** `NcmBootResourcesBringupQmi` compõe preparação, MHI e QMI para integração futura, inicializa evidências e preserva proprietário em sucesso/falha; cabe ao chamador serializar, redigir evidências e liberar apenas com posse segura. `build.cmd` e teste preexistente `test-resetguard.cmd` passaram; API não chamada pelo WDI nem testada diretamente ou em hardware; sucesso QMI não é prontidão Wi-Fi.
+
+**Fonte posterior à v0.100.26 — correções da API QMI:** tamanho SBL do vetor movido à preparação compartilhada; API inicializa board ID padrão e sentinelas, verifica parada e offsets do hardware. `build.cmd` e teste preexistente `test-resetguard.cmd` passaram; API não exercitada diretamente em hardware, nem integrada ao WDI.
+
+**v0.100.27 — sonda opt-in Lifecycle:** work item WDI chama APIs QMI e worker, aguarda e executa liberação host-owned ou reset/shutdown; incerteza retém recursos. `build.cmd`, teste preexistente da guarda, assinatura e Inf2Cat passaram. Não testada fisicamente; abertura continua falhando, sem WDI persistente.
+
+**v0.100.27 — teste físico Lifecycle:** solicitação 2 e perfil correspondente; instalação/reinício 0, QMI 28/28, 68 eventos IPCR, status/final/reset 0 e liberação indicada. Caminho normal inclui APIs de boot QMI, worker, join e shutdown no work item WDI; 5 s não medidos independentemente. Cancelamento, falhas e concorrência não exercitados; adaptador segue código 10, sem conectividade.
+
+**Fonte posterior à v0.100.27 — observação do worker:** API consulta thread sem bloquear e só lê resultado após término; sonda Lifecycle consulta durante espera, interrompendo em erro, término ou parada externa, e ainda executa join antes do reset. `build.cmd` e teste preexistente `test-servicegate.cmd` passaram; nova API não testada diretamente em kernel/hardware, sem abertura/fechamento WDI persistente.
+
+**Fonte posterior à v0.100.27 — resultado fail-closed do worker:** sonda rejeita como não pronto worker observado terminado antes de solicitar parada, mesmo se retornar sucesso, e não mascara cancelamento externo como sucesso. `build.cmd` e teste preexistente `test-servicegate.cmd` passaram; condições novas não testadas diretamente em kernel/hardware e não estabelecem prontidão WDI.
+
+**Fonte posterior à v0.100.27 — WMI no proprietário Lifecycle:** API diagnóstica serializada configura DP/CE e chama sonda WMI/HTT no proprietário QMI antes do worker IPCR; recusa worker simultâneo/repetição e exige WMI INIT e ECHO. `build.cmd` e teste preexistente `test-resetguard.cmd` passaram; etapa ainda não testada em hardware, não cria serviço WDI persistente e o vdev de diagnóstico é encerrado.
+
+**v0.100.28 — pacote Lifecycle:** build e assinatura concluídos, Inf2Cat sem erros/avisos; inclui etapa diagnóstica DP/CE/WMI/HTT após QMI. Ainda não instalado nem testado fisicamente; não implementa abertura WDI persistente.
+
+**v0.100.28 — teste físico Lifecycle:** instalação/reinício 0, QMI 28/28, 68 eventos IPCR, status/final/reset 0 e liberação indicada. Evidência redigida e layout verificados: DP/CE/HTT, WMI INIT/ECHO, scan e start/stop/delete vdev 0; CE2 30.172 ms, 43 eventos, ECHO confirmado. Worker IPCR executado após etapa diagnóstica; adaptador segue código 10, sem WDI persistente ou conectividade.
+
+**Fonte posterior à v0.100.28 — guarda WMI:** ciclo diagnóstico exige oito status exatamente zero e quatro confirmações explícitas antes do sucesso. `test-wmiinit.cmd` verificou cada status pendente, confirmações ausentes/inválidas e entradas nulas; `build.cmd` passou. Não instalado nem testado em hardware; não fornece WDI persistente.
+
+**Fonte posterior à v0.100.28 — serviço CE2 no worker:** após diagnóstico WMI confirmado, worker processa até 32 conclusões CE2 por lote, contabiliza créditos e recicla descritores antes de voltar ao IPCR; erros ou cancelamento encerram o worker. `build.cmd`, `test-cerxstate.cmd` e `test-wmiinit.cmd` passaram; integração DMA/MMIO não testada em hardware, quadros ainda não são indicados ao WDI nem existe serviço persistente completo.
+
+**v0.100.29 — pacote Lifecycle:** build, assinatura e Inf2Cat sem erros/avisos; worker atende IPCR e lotes CE2 após WMI diagnóstico. Não instalado nem testado em hardware; sucesso sem contagem de conclusões não provará reciclagem CE2.
+
+**v0.100.29 — teste físico Lifecycle:** instalação/reinício 0, QMI 28/28, 68 eventos IPCR, status/final/reset 0 e liberação indicada. Caminho normal inclui serviço CE2/IPCR do worker após WMI; sem contagem de conclusões CE2 nesse período, não comprova reciclagem CE2. Adaptador segue código 10, sem WDI persistente ou conectividade.
+
+**v0.100.30 — instrumentação CE2:** worker conta lotes, conclusões e repostagens, disponibilizando escalares após join; coletor limpa métricas anteriores e aceita somente revisão conhecida. Build, teste CE2, assinatura e Inf2Cat passaram. Não testado fisicamente; não implementa abertura WDI persistente.
+
+**v0.100.30 — teste físico Lifecycle:** instalação/reinício 0, QMI 28/28, status/final/reset 0, liberação indicada; após join, métricas revisão 1 registraram 400 lotes CE2, 14 conclusões e 14 repostagens. Adaptador segue código 10; não comprova wrap, falha de reset, indicação WDI ou conectividade.

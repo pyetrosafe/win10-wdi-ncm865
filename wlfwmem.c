@@ -1,14 +1,29 @@
 #include "wlfwmem.h"
+#include "wlfwrange.h"
 
 NTSTATUS NcmWlfwReserveMemory(NcmWlfwMemory *memory)
 {
-    PHYSICAL_ADDRESS lowest = {0}, highest = {0xffffffff}, boundary = {0};
+    PHYSICAL_ADDRESS lowest = {0x834b0000}, highest = {0x844affff}, boundary = {0};
     const SIZE_T bytes = 16 * 1024 * 1024;
     PVOID block;
     if (!memory || memory->reservation || memory->count)
         return STATUS_INVALID_PARAMETER;
     block = MmAllocateContiguousMemorySpecifyCache(bytes, lowest, highest,
                                                    boundary, MmNonCached);
+    if (!block) {
+        // Compare the exact range used in a successful diagnostic when it is
+        // available; neither this range nor the fallback is a proven
+        // hardware requirement.
+        lowest.QuadPart = 0;
+        highest.QuadPart = 0x844fffff;
+        block = MmAllocateContiguousMemorySpecifyCache(bytes, lowest, highest,
+                                                       boundary, MmNonCached);
+    }
+    if (!block) {
+        highest.QuadPart = 0xffffffff;
+        block = MmAllocateContiguousMemorySpecifyCache(bytes, lowest, highest,
+                                                       boundary, MmNonCached);
+    }
     if (!block)
         return STATUS_INSUFFICIENT_RESOURCES;
     memory->reservation = block;
@@ -153,13 +168,22 @@ VOID NcmWlfwFreeMemory(NcmWlfwMemory *memory)
 NTSTATUS NcmWlfwPrepareMemory(NcmWlfwMemory *memory)
 {
     ULONG i, offset;
+    NcmWlfwRange ranges[NcmWlfwMaxRegions];
 
-    if (!memory->count || memory->count > NcmWlfwMaxRegions || memory->replyBytes)
+    if (!memory || !memory->count || memory->count > NcmWlfwMaxRegions || memory->replyBytes)
         return STATUS_INVALID_DEVICE_STATE;
     for (i = 0; i < memory->count; ++i) {
         if (!memory->virtual[i])
             return STATUS_INVALID_DEVICE_STATE;
+        ranges[i].allocation = (ULONGLONG)(memory->reservation ?
+            memory->reservationPhysical.QuadPart : memory->physical[i].QuadPart);
+        ranges[i].allocationBytes = memory->reservation ?
+            memory->reservationBytes : memory->allocated[i];
+        ranges[i].address = memory->address[i];
+        ranges[i].size = memory->request[i].size;
     }
+    if (NcmWlfwValidateRanges(ranges, memory->count))
+        return STATUS_INVALID_DEVICE_STATE;
 
     // WLFW RESPOND_MEM: TLV 1, followed by a byte count and packed
     // { le64 address, le32 size, le32 type, u8 restore } descriptors.

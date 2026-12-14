@@ -3,6 +3,27 @@
 #include "mhictx.h"
 #include <ntstatus.h>
 
+typedef struct NcmBootResources NcmBootResources;
+
+// Creates a private owner and maps the MHI window; no DMA is published. The
+// caller must serialize access and keep the adapter and removal flag valid
+// until destruction.
+_IRQL_requires_(PASSIVE_LEVEL)
+NTSTATUS NcmBootResourcesCreate(NDIS_HANDLE adapter, volatile LONG *removed,
+                                NcmBootResources **resources);
+
+// Only when the host owns all allocations (before publication or after a
+// confirmed reset), and after all users have exited. This does not reset.
+_IRQL_requires_(PASSIVE_LEVEL)
+NTSTATUS NcmBootResourcesReleaseHostOwned(NcmBootResources **resources);
+
+// Stop and release a resource owner after its service worker has exited and
+// the caller has excluded concurrent access. Pass exactly 1 only after joining
+// the worker; this parameter does not perform synchronization. On failure the
+// owner is retained and *resources remains unchanged.
+_IRQL_requires_(PASSIVE_LEVEL)
+NTSTATUS NcmBootResourcesShutdown(NcmBootResources **resources, int workerStopped);
+
 // BAR0-relative MHI register offsets live in mhictx.h. Confirmed against
 // qcwlan64.sys:
 //   0x20CD60 (MHIInit) reads BAR0+0x28 (BHIOFF) and BAR0+0x2c (BHIEOFF).
@@ -550,7 +571,14 @@ typedef struct {
     ULONG peerDeleteStatus;
     ULONG peerDeleteTail;
     ULONG peerDeleteReceived;
+    ULONG rddmAssertFound;
+    ULONG rddmAssertFunction;
+    ULONG rddmAssertCaller;
+    ULONG rddmAssertLine;
+    ULONG privacyRedacted;
 } NcmQmiWireEvidence;
+C_ASSERT(FIELD_OFFSET(NcmQmiWireEvidence, privacyRedacted) == 59544);
+C_ASSERT(sizeof(NcmQmiWireEvidence) == 59548);
 
 // Full evidence dump of one boot probe on the real endpoint.
 typedef struct {
@@ -565,6 +593,35 @@ typedef struct {
     ULONG ipcr[NcmIpcrWords];
     ULONG qmiTrace[NcmQmiTraceWords];
 } NcmProbeDump;
+
+typedef struct NcmIpcrDiagnosticWorker NcmIpcrDiagnosticWorker;
+// Invoked synchronously for a validated WMI beacon/probe response before its
+// CE2 buffer is reposted. The callee must not retain the frame pointer. The
+// caller owns the sink/context and keeps them alive through StopAndJoin.
+typedef VOID (*NcmWmiBeaconSink)(PVOID context, const UCHAR *frame, ULONG bytes);
+typedef struct NcmIpcrWorkerStats {
+    ULONG revision;
+    ULONG ce2Passes;
+    ULONG ce2Completions;
+    ULONG ce2Reposted;
+} NcmIpcrWorkerStats;
+// Serialized PASSIVE_LEVEL caller must keep resources and all supplied
+// buffers/flags alive until StopAndJoin returns. QMI-ready is not WDI-ready.
+// On join failure the worker is retained and must not be freed by the caller.
+_IRQL_requires_(PASSIVE_LEVEL)
+NTSTATUS NcmIpcrWorkerStart(NcmBootResources *resources, volatile LONG *stopFlag,
+                            NcmProbeDump *dump, NcmQmiWireEvidence *wire,
+                            NcmWmiBeaconSink beaconSink, PVOID sinkContext,
+                            NcmIpcrDiagnosticWorker **result);
+// Nonblocking: STATUS_PENDING means running; STATUS_SUCCESS means *workerStatus
+// is the completed thread's result. Caller serializes this with StopAndJoin.
+_IRQL_requires_(PASSIVE_LEVEL)
+NTSTATUS NcmIpcrWorkerQuery(NcmIpcrDiagnosticWorker *worker,
+                            NTSTATUS *workerStatus);
+_IRQL_requires_(PASSIVE_LEVEL)
+NTSTATUS NcmIpcrWorkerStopAndJoin(NcmIpcrDiagnosticWorker **owner,
+                                  NTSTATUS *workerStatus,
+                                  NcmIpcrWorkerStats *stats);
 // The RDDM payload follows the order of its region table: the header
 // (0x208 bytes), Q6-SFR (0x50), Q6-SRAM (0x400000), WLAON_DUMP (0x820) and
 // then the three event trace buffers (ETB_SOC 0x4000, ETB_Q6 0x800,
@@ -593,6 +650,25 @@ typedef struct {
     ULONG traceBytes;
     UCHAR trace[NcmRddmTraceBytes];
 } NcmRddmEvidence;
+
+// Boot through QMI only; never indicates WDI readiness. Caller owns resources
+// on every return and must serialize its lifetime, stop any worker, and use
+// the appropriate ownership-aware release or confirmed-reset shutdown.
+// Evidence buffers are initialized here and may contain sensitive raw data;
+// the caller must redact before persistence and keep them alive during use.
+_IRQL_requires_(PASSIVE_LEVEL)
+NTSTATUS NcmBootResourcesBringupQmi(NcmBootResources *resources,
+                                    PDEVICE_OBJECT pdo, PDRIVER_OBJECT driver,
+                                    volatile LONG *stopFlag, NcmProbeDump *dump,
+                                    NcmRddmEvidence *rddm,
+                                    NcmQmiWireEvidence *wire);
+
+// Diagnostic WMI/HTT setup, scan and vdev cycle; not a persistent WDI service.
+// Caller must serialize all access and must not have an IPCR worker active.
+_IRQL_requires_(PASSIVE_LEVEL)
+NTSTATUS NcmBootResourcesProbeWmi(NcmBootResources *resources,
+                                  volatile LONG *stopFlag, NcmProbeDump *dump,
+                                  NcmQmiWireEvidence *wire);
 
 enum {
     NcmProbeFinalStatus = 0,
@@ -629,5 +705,6 @@ enum {
 _IRQL_requires_(PASSIVE_LEVEL)
 NTSTATUS NcmRunBootProbe(NDIS_HANDLE adapter, PDEVICE_OBJECT pdo,
                           PDRIVER_OBJECT driver, volatile LONG *stopFlag,
+                          volatile LONG *removed,
                           NcmProbeDump *dump, NcmRddmEvidence *rddm,
                           NcmQmiWireEvidence *wire);

@@ -32,13 +32,13 @@ $ModelQueue = @(
         CooldownMinutes = 300   # 5 horas
         Effort          = "medium"
     },
-    @{
-        Name            = "Google-AI-Studio-Free"
-        Tool            = "opencode"
-        ModelId         = "google/gemini-3.8-flash"
-        CooldownMinutes = 2     # Cooldown base para RPM/TPM (RPD calcula até 00:00 PT)
-        Effort          = ""
-    },
+    # @{
+    #     Name            = "Google-AI-Studio-Free"
+    #     Tool            = "opencode"
+    #     ModelId         = "google/gemini-3.8-flash"
+    #     CooldownMinutes = 2     # Cooldown base para RPM/TPM (RPD calcula até 00:00 PT)
+    #     Effort          = ""
+    # },
     @{
         Name            = "OpenCode-DeepSeek-Free"
         Tool            = "opencode"

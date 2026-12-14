@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Inf,
-    [int]$WaitSeconds = 600
+    [int]$WaitSeconds = 600,
+    [switch]$Lifecycle
 )
 
 $ErrorActionPreference = 'Continue'
@@ -15,10 +16,13 @@ if (-not (Test-Administrator)) {
     $scriptPath = $MyInvocation.MyCommand.Path
     $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $scriptPath + '"'),
                  '-Inf', ('"' + $Inf + '"'), '-WaitSeconds', $WaitSeconds)
+    if ($Lifecycle) { $argList += '-Lifecycle' }
     $child = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -Verb RunAs -Wait -PassThru
     exit $child.ExitCode
 }
 
+Write-Host 'NCM865: teste em andamento. Nao feche esta janela nem pressione Ctrl+C.'
+Write-Host 'A instalacao e a sonda podem levar varios minutos; a janela fechara ao terminar.'
 $logDir = Join-Path $env:LOCALAPPDATA 'Temp\opencode'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 $log = Join-Path $logDir ('ncm-boot-' + [guid]::NewGuid().ToString('N') + '.json')
@@ -40,7 +44,7 @@ $install = (& "$env:SystemRoot\System32\pnputil.exe" /add-driver $Inf /install 2
 $installExit = $LASTEXITCODE
 $info = Get-NcmKey
 if (-not $info) {
-    [pscustomobject]@{ InstallExit = $installExit; Install = $install; Error = 'device key missing' } |
+    [pscustomobject]@{ InstallExit = $installExit; Error = 'device key missing' } |
         ConvertTo-Json | Set-Content $log
     exit 1
 }
@@ -52,15 +56,23 @@ $activeVersion = ($before | Where-Object KeyName -eq 'DEVPKEY_Device_DriverVersi
 # pnputil may return ERROR_NO_MORE_ITEMS (259) when the package is already
 # installed. Accept it only if the selected device has the expected version.
 if (($installExit -notin @(0, 259)) -or $activeVersion -ne $expectedVersion) {
-    [pscustomobject]@{ InstallExit = $installExit; Install = $install; Before = $before; ExpectedVersion = $expectedVersion } |
+    [pscustomobject]@{ InstallExit = $installExit; Before = $before; ExpectedVersion = $expectedVersion } |
         ConvertTo-Json | Set-Content -LiteralPath $log
     exit 1
 }
 
 $previous = Get-ItemPropertyValue -LiteralPath $info.Path -Name 'Ncm865BootProbeResult' -ErrorAction SilentlyContinue
-New-ItemProperty -LiteralPath $info.Path -Name 'Ncm865BootProbeOnce' -PropertyType DWord -Value 1 -Force | Out-Null
+if ($Lifecycle) {
+    Remove-ItemProperty -LiteralPath $info.Path -Name 'Ncm865LifecycleMetrics' -ErrorAction SilentlyContinue
+    if ($null -ne (Get-ItemPropertyValue -LiteralPath $info.Path -Name 'Ncm865LifecycleMetrics' -ErrorAction SilentlyContinue)) {
+        throw 'Could not clear stale lifecycle metrics'
+    }
+}
+$requestValue = if ($Lifecycle) { 2 } else { 1 }
+New-ItemProperty -LiteralPath $info.Path -Name 'Ncm865BootProbeOnce' -PropertyType DWord -Value $requestValue -Force | Out-Null
 $request = (Get-ItemProperty -LiteralPath $info.Path -Name 'Ncm865BootProbeOnce').'Ncm865BootProbeOnce'
 
+Write-Host 'NCM865: reiniciando o adaptador e aguardando a sonda...'
 $restart = (& "$env:SystemRoot\System32\pnputil.exe" /restart-device $info.Device.InstanceId 2>&1 | Out-String)
 $restartExit = $LASTEXITCODE
 $deadline = (Get-Date).AddSeconds($WaitSeconds)
@@ -83,9 +95,36 @@ $after = Get-PnpDeviceProperty -InstanceId $info.Device.InstanceId `
 $dump = if ($raw) { & (Join-Path $PSScriptRoot 'read-boot-probe.ps1') -RawDump $raw } else { $null }
 $rddmRaw = Get-ItemPropertyValue -LiteralPath $info.Path -Name 'Ncm865RddmResult' -ErrorAction SilentlyContinue
 $wireRaw = Get-ItemPropertyValue -LiteralPath $info.Path -Name 'Ncm865QmiWireResult' -ErrorAction SilentlyContinue
+$lifecycleStats = $null
+if ($Lifecycle -and $dump) {
+    $metrics = Get-ItemPropertyValue -LiteralPath $info.Path -Name 'Ncm865LifecycleMetrics' -ErrorAction SilentlyContinue
+    if ($metrics -and $metrics.Length -eq 16 -and
+        [BitConverter]::ToUInt32([byte[]]$metrics, 0) -eq 1) {
+        $lifecycleStats = [pscustomobject]@{
+            Revision = 1
+            Ce2Passes = [BitConverter]::ToUInt32([byte[]]$metrics, 4)
+            Ce2Completions = [BitConverter]::ToUInt32([byte[]]$metrics, 8)
+            Ce2Reposted = [BitConverter]::ToUInt32([byte[]]$metrics, 12)
+        }
+    }
+}
 
-# The RDDM capture is over 100 KiB now, so the raw bytes go to their own
-# binary files instead of the JSON report.
+# Never persist a stale or old-format wire capture. The v0.100.3 evidence
+# layout ends in privacyRedacted=1; later layout changes must update this
+# fail-closed check before the collector can persist evidence again.
+if (-not $wireRaw -or $wireRaw.Length -ne 59548 -or
+    [BitConverter]::ToUInt32([byte[]]$wireRaw, 59544) -ne 1) {
+    $wireRaw = $null
+}
+# RDDM may contain arbitrary device memory; retain only the scalar header,
+# even if a stale registry value was left by an older driver.
+if ($rddmRaw -and $rddmRaw.Length -ge 28) {
+    $rddmRaw = [byte[]]$rddmRaw[0..27]
+} else {
+    $rddmRaw = $null
+}
+
+# Persist only privacy-filtered evidence.
 $rddmFile = $null
 $wireFile = $null
 if ($rddmRaw) {
@@ -99,22 +138,18 @@ if ($wireRaw) {
 
 $events = Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = (Get-Date).AddMinutes(-10) } -ErrorAction SilentlyContinue |
     Where-Object { $_.Message -match 'ncm865|NCM865|17CB' } |
-    Select-Object -First 8 TimeCreated, Id, ProviderName, Message
+    Select-Object -First 8 TimeCreated, Id, ProviderName
 
 [pscustomobject]@{
     InstallExit   = $installExit
-    Install       = $install
     RestartExit   = $restartExit
-    Restart       = $restart
     RequestValue  = $request
     Before        = $before
     After         = $after
     Probe         = $dump
-    ProbeRaw      = $(if ($raw) { @($raw | ForEach-Object { '0x{0:X2}' -f $_ }) } else { $null })
-    RddmRaw       = $(if ($rddmRaw) { @($rddmRaw[0..([Math]::Min(511, $rddmRaw.Length - 1))] | ForEach-Object { '0x{0:X2}' -f $_ }) } else { $null })
-    RddmFile      = $rddmFile
-    WireRaw       = $(if ($wireRaw) { @($wireRaw | ForEach-Object { '0x{0:X2}' -f $_ }) } else { $null })
-    WireFile      = $wireFile
+    LifecycleStats = $lifecycleStats
+    RddmFile      = $(if ($rddmFile) { Split-Path -Leaf $rddmFile } else { $null })
+    WireFile      = $(if ($wireFile) { Split-Path -Leaf $wireFile } else { $null })
     Events        = $events
 } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $log -Encoding UTF8
 

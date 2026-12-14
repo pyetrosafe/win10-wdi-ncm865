@@ -13,6 +13,10 @@ int main(void)
         assert(NcmCeRxPeek(&state, state.consumer * 4, &buffer) == 0);
         assert(NcmCeRxPeek(&state, 128, &buffer) < 0);
         assert(NcmCeRxPeek(&state, 3, &buffer) < 0);
+        head = ((state.consumer + 31) % 32) * 4;
+        assert(NcmCeRxPeek(&state, head, &buffer) < 0);
+        head = ((state.consumer + 30) % 32) * 4;
+        assert(NcmCeRxPeek(&state, head, &buffer) == 1);
         for (i = 0; i < 1000; ++i) {
             head = ((state.consumer + 1) % 32) * 4;
             assert(NcmCeRxPeek(&state, head, &buffer) == 1);
@@ -22,6 +26,17 @@ int main(void)
             assert(slot == (30 + start + i) % 32);
         }
     }
+    assert(NcmCeRxAdopt(&state, 0) == 0);
+    state.producer = 29;
+    assert(NcmCeRxPeek(&state, 4, &buffer) < 0);
+    assert(NcmCeRxAdvance(&state, 0, &slot) < 0);
+    buffer = 0xdeadbeef;
+    assert(NcmCeRxCompletionLength(7u << 16, &buffer) < 0);
+    assert(buffer == 0xdeadbeef);
+    assert(!NcmCeRxCompletionLength((8u << 16) | 0xffff, &buffer) && buffer == 8);
+    assert(!NcmCeRxCompletionLength(2048u << 16, &buffer) && buffer == 2048);
+    assert(NcmCeRxCompletionLength(2049u << 16, &buffer) < 0);
+    assert(NcmCeRxCompletionLength(8u << 16, 0) < 0);
     puts("CE2 persistent ring bookkeeping tests passed");
     return 0;
 }

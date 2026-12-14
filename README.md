@@ -10,8 +10,8 @@ Os pacotes oficiais recentes do fabricante (`qcwlan64.sys`) restringem a instala
 
 O status executivo atualizado fica sempre no topo de [`PORT.md`](PORT.md) na seção `## Estado Executivo Atual (Handoff)`:
 
-- **Versão atual testada:** `v0.99.4` — boot completo BHI/BHIe, 28 trocas QMI, canais WMI/HTT ativos, datapath configurado, scan passivo real e ciclo `vdev` (`start -> stop -> delete`) com reset limpo.
-- **Próximo passo imediato:** criação de peer da rede alvo, autenticação/associação WPA2-PSK (CCMP), data path TX/RX ativo e exposição persistente da porta WDI sem reset ao final da abertura.
+- **Versão atual:** `v0.100.0` compilada e testada offline; o último pacote validado em hardware é o `v0.99.4` — boot completo BHI/BHIe, 28 trocas QMI, canais WMI/HTT ativos, datapath configurado, scan passivo real e ciclo `vdev` (`start -> stop -> delete`) com reset limpo.
+- **Próximo passo imediato:** montar `WMI_PEER_ASSOC_COMPLETE`, ligar os quadros 802.11 de autenticação/associação ao TX de gerenciamento, criar o TAL TX/RX WDI e só então instalar chaves e autorizar o peer.
 
 ---
 

@@ -1,0 +1,30 @@
+#ifndef NCM_WDI_CONNECT_H
+#define NCM_WDI_CONNECT_H
+#include <stdint.h>
+
+/* View into the caller-owned WDI task buffer; do not retain after its lifetime.
+ * Identifying data stays in memory and must not be logged. */
+typedef struct {
+    uint8_t bssid[6];
+    uint32_t channel;
+    uint32_t band;
+    int32_t rssi;
+    uint32_t linkQuality;
+    const uint8_t *beacon;
+    uint32_t beaconBytes;
+    uint32_t unsupported;
+} NcmWdiConnectBss;
+
+/* Parse one WDI_TLV_CONNECT_BSS_ENTRY including its four-byte TLV header.
+ * Parsing a candidate does not authorize a connection: caller must also
+ * enforce the host's SSID, algorithm, BSSID and regulatory restrictions. */
+int NcmWdiParseConnectBss(const uint8_t *tlv, uint32_t bytes,
+                          NcmWdiConnectBss *out);
+
+/* Conservative core check for an initial non-hidden WPA2-PSK/CCMP request.
+ * Unknown/unsupported optional restrictions are rejected, not ignored.
+ * Regulatory validation and the enclosing task's candidate ownership remain
+ * the caller's responsibility. Never persist or log these input buffers. */
+int NcmWdiCheckPskCcmpCore(const uint8_t *parameters, uint32_t bytes,
+                           const NcmWdiConnectBss *candidate);
+#endif

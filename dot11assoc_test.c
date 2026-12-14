@@ -1,0 +1,111 @@
+#include "dot11assoc.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static void Put16(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static void PutMac(uint8_t *p, const uint8_t m[6])
+{
+    memcpy(p, m, 6);
+}
+
+int main(void)
+{
+    uint8_t sta[] = {2, 0x12, 0x34, 0x56, 0x78, 0x9a};
+    uint8_t ap[] = {2, 0xaa, 0xbb, 0xcc, 0xdd, 0xee};
+    uint8_t auth[NcmAuthOpenBytes];
+    uint8_t rsn[NcmRsnPskCcmpBytes];
+    uint8_t assoc[80];
+    uint8_t resp[64];
+    uint32_t status = 0xffffffff, aid = 0xffffffff;
+    int bytes;
+
+    assert(NcmDot11BuildAuthOpen(auth, sizeof(auth), ap, sta, 5) == NcmAuthOpenBytes);
+    assert(auth[0] == 0xb0 && auth[1] == 0);
+    assert(memcmp(auth + 4, ap, 6) == 0 && memcmp(auth + 10, sta, 6) == 0);
+    assert(memcmp(auth + 16, ap, 6) == 0);
+    assert(auth[22] == 0x50 && auth[23] == 0);
+    assert(auth[24] == 0 && auth[25] == 0);
+    assert(auth[26] == 1 && auth[27] == 0);
+    assert(auth[28] == 0 && auth[29] == 0);
+    assert(NcmDot11BuildAuthOpen(auth, NcmAuthOpenBytes - 1, ap, sta, 5) < 0);
+
+    assert(NcmDot11BuildRsnPskCcmp(rsn, sizeof(rsn)) == NcmRsnPskCcmpBytes);
+    assert(rsn[0] == 48 && rsn[1] == 20 && rsn[2] == 1 && rsn[3] == 0);
+    assert(rsn[4] == 0x00 && rsn[5] == 0x0f && rsn[6] == 0xac && rsn[7] == 0x04);
+    assert(rsn[10] == 0x00 && rsn[11] == 0x0f && rsn[12] == 0xac && rsn[13] == 0x04);
+    assert(rsn[16] == 0x00 && rsn[17] == 0x0f && rsn[18] == 0xac && rsn[19] == 0x02);
+    assert(rsn[20] == 0 && rsn[21] == 0);
+
+    bytes = NcmDot11BuildAssocRequest(assoc, sizeof(assoc), ap, sta, 1, 10,
+                                      (const uint8_t *)"test", 4, 1);
+    assert(bytes == 72);
+    assert(assoc[0] == 0x00 && assoc[1] == 0);
+    assert(memcmp(assoc + 4, ap, 6) == 0 && memcmp(assoc + 10, sta, 6) == 0);
+    assert(memcmp(assoc + 16, ap, 6) == 0);
+    assert(assoc[22] == 0x10 && assoc[23] == 0);
+    assert(assoc[24] == 0x11 && assoc[25] == 0x00);
+    assert(assoc[26] == 10 && assoc[27] == 0);
+    assert(assoc[28] == 0 && assoc[29] == 4 && memcmp(assoc + 30, "test", 4) == 0);
+    assert(assoc[34] == 1 && assoc[35] == 8 && assoc[36] == 0x82 && assoc[43] == 0x24);
+    assert(assoc[44] == 50 && assoc[45] == 4 && assoc[46] == 0x30 && assoc[49] == 0x6c);
+    assert(assoc[50] == 48 && assoc[51] == 20 && assoc[52] == 1 && assoc[53] == 0);
+    assert(NcmDot11BuildAssocRequest(assoc, 71, ap, sta, 1, 10,
+                                     (const uint8_t *)"test", 4, 1) < 0);
+
+    bytes = NcmDot11BuildAssocRequest(assoc, sizeof(assoc), ap, sta, 1, 10,
+                                      (const uint8_t *)"test", 4, 0);
+    assert(bytes == 50);
+    assert(assoc[24] == 0x01 && assoc[25] == 0);
+
+    memset(resp, 0, sizeof(resp));
+    resp[0] = 0xb0;
+    PutMac(resp + 4, sta);
+    PutMac(resp + 10, ap);
+    PutMac(resp + 16, ap);
+    Put16(resp + 24, 0);
+    Put16(resp + 26, 2);
+    Put16(resp + 28, 0);
+    assert(NcmDot11MatchAuthResponse(resp, 30, ap, sta, &status) == 0 && status == 0);
+    Put16(resp + 26, 1);
+    assert(NcmDot11MatchAuthResponse(resp, 30, ap, sta, &status) != 0);
+    Put16(resp + 26, 2);
+    Put16(resp + 28, 37);
+    assert(NcmDot11MatchAuthResponse(resp, 30, ap, sta, &status) == 0 && status == 37);
+    resp[10] ^= 1;
+    assert(NcmDot11MatchAuthResponse(resp, 30, ap, sta, &status) != 0);
+
+    memset(resp, 0, sizeof(resp));
+    resp[0] = 0x10;
+    PutMac(resp + 4, sta);
+    PutMac(resp + 10, ap);
+    PutMac(resp + 16, ap);
+    Put16(resp + 24, 1);
+    Put16(resp + 26, 0);
+    Put16(resp + 28, 0xc001);
+    assert(NcmDot11MatchAssocResponse(resp, 30, ap, sta, &status, &aid) == 0);
+    assert(status == 0 && aid == 1);
+    Put16(resp + 28, 0xc000);
+    assert(NcmDot11MatchAssocResponse(resp, 30, ap, sta, &status, &aid) != 0);
+    Put16(resp + 28, 0xc7d8);
+    assert(NcmDot11MatchAssocResponse(resp, 30, ap, sta, &status, &aid) != 0);
+    Put16(resp + 28, 0xc7d7);
+    assert(NcmDot11MatchAssocResponse(resp, 30, ap, sta, &status, &aid) == 0 && aid == 2007);
+    Put16(resp + 26, 17);
+    assert(NcmDot11MatchAssocResponse(resp, 30, ap, sta, &status, &aid) == 0 && status == 17);
+    assert(NcmDot11MatchAssocResponse(resp, 29, ap, sta, &status, &aid) != 0);
+
+    sta[0] |= 1;
+    assert(NcmDot11BuildAuthOpen(auth, sizeof(auth), ap, sta, 1) < 0);
+    sta[0] = 0;
+    assert(NcmDot11BuildAssocRequest(assoc, sizeof(assoc), ap, sta, 1, 10,
+                                     (const uint8_t *)"test", 0, 1) < 0);
+
+    puts("802.11 authentication/association builders passed");
+    return 0;
+}

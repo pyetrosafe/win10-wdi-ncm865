@@ -9,4 +9,8 @@ int NcmWmiBuildInit(uint32_t *out, uint32_t capacityWords,
                     uint32_t rfChains, uint32_t memoryRequests,
                     uint32_t regCcExtSupported);
 
+/* Explicit status and acknowledgement checks for the diagnostic cycle. */
+enum { NcmWmiProbeStatusCount = 8, NcmWmiProbeAckCount = 4 };
+int NcmWmiProbeComplete(const uint32_t *status, const uint32_t *ack);
+
 #endif

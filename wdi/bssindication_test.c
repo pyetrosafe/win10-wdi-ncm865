@@ -31,6 +31,7 @@ int main(void)
 {
     uint8_t frame[128] = {0}, scratch[128] = {0};
     uint8_t *rx = frame + 16, *mpdu = frame + 88;
+    NcmWdiBssSink sink = {0};
     put32(frame, (120u << 16) | 2);
     put32(frame + 8, 0x7001); put32(frame + 12, 0x002c0044);
     put32(rx, 1); put32(rx + 16, 40); put32(rx + 44, (uint32_t)-63);
@@ -48,8 +49,19 @@ int main(void)
                              70, scratch, 97) != NDIS_STATUS_SUCCESS);
     mpdu[37] = 3;
     assert(NcmIndicateWmiBss((void *)1, 9, 7, frame, sizeof(frame),
-                             70, scratch, sizeof(scratch)) != NDIS_STATUS_SUCCESS);
+                              70, scratch, sizeof(scratch)) != NDIS_STATUS_SUCCESS);
     assert(calls == 1);
+    mpdu[37] = 2;
+    sink.adapter = (void *)1;
+    sink.ndisPort = 9;
+    sink.wdiPort = 7;
+    sink.scratch = scratch;
+    sink.scratchBytes = sizeof(scratch);
+    NcmWdiIndicateBeaconSink(&sink, frame, sizeof(frame));
+    assert(calls == 2 && sink.indicated == 1 && sink.lastStatus == NDIS_STATUS_SUCCESS);
+    mpdu[37] = 3;
+    NcmWdiIndicateBeaconSink(&sink, frame, sizeof(frame));
+    assert(calls == 2 && sink.indicated == 1 && sink.lastStatus == NDIS_STATUS_INVALID_DATA);
     puts("WDI BSS NDIS indication mock tests passed");
     return 0;
 }

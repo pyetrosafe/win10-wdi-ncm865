@@ -1,0 +1,64 @@
+#include "wmiconn.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static void PutLe32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+int main(void)
+{
+    uint8_t mac[] = {2, 0x12, 0x34, 0x56, 0x78, 0x9a};
+    uint8_t bssid[] = {2, 0xaa, 0xbb, 0xcc, 0xdd, 0xee};
+    uint32_t create[NcmPeerCreateVdevWords];
+    uint32_t up[NcmVdevUpWords];
+    uint32_t auth[NcmPeerAuthorizeWords];
+    uint8_t event[28];
+
+    assert(NcmWmiBuildPeerCreateVdev(create, NcmPeerCreateVdevWords, 3, mac, 0) == 0);
+    assert(create[0] == 0x00610010 && create[1] == 3);
+    assert(create[2] == 0x56341202 && create[3] == 0x9a78 && create[4] == 0);
+    assert(NcmWmiBuildPeerCreateVdev(create, NcmPeerCreateVdevWords - 1, 3, mac, 0) != 0);
+    assert(NcmWmiBuildPeerCreateVdev(create, NcmPeerCreateVdevWords, 0x10000, mac, 0) != 0);
+
+    assert(NcmWmiBuildVdevUp(up, NcmVdevUpWords, 3, 0x1234, bssid) == 0);
+    assert(up[0] == 0x005c0020 && up[1] == 3 && up[2] == 0x1234);
+    assert(up[3] == 0xccbbaa02 && up[4] == 0xeedd);
+    assert(up[5] == up[3] && up[6] == up[4] && up[7] == 0 && up[8] == 0);
+    assert(NcmWmiBuildVdevUp(up, NcmVdevUpWords, 3, 0x4000, bssid) != 0);
+
+    assert(NcmWmiBuildPeerAuthorize(auth, NcmPeerAuthorizeWords, 3, mac) == 0);
+    assert(auth[0] == 0x00640014 && auth[1] == 3);
+    assert(auth[2] == 0x56341202 && auth[3] == 0x9a78);
+    assert(auth[4] == 3 && auth[5] == 1);
+
+    memset(event, 0, sizeof(event));
+    event[0] = 2;
+    event[2] = 20;
+    PutLe32(event + 8, 0x6006);
+    PutLe32(event + 12, (0x1b2u << 16) | 12);
+    PutLe32(event + 16, 3);
+    memcpy(event + 20, mac, 6);
+    assert(NcmWmiMatchPeerAssocConf(event, sizeof(event), 2, 3, mac) == 0);
+    assert(NcmWmiMatchPeerAssocConf(event, sizeof(event), 2, 4, mac) != 0);
+    assert(NcmWmiMatchPeerAssocConf(event, sizeof(event), 1, 3, mac) != 0);
+    assert(NcmWmiMatchPeerAssocConf(event, sizeof(event) - 1, 2, 3, mac) != 0);
+    event[2] = 19;
+    assert(NcmWmiMatchPeerAssocConf(event, sizeof(event), 2, 3, mac) != 0);
+    event[2] = 20; event[1] = 2; event[4] = 1;
+    assert(NcmWmiMatchPeerAssocConf(event, sizeof(event), 2, 3, mac) != 0);
+    event[1] = 0; event[4] = 0;
+    PutLe32(event + 12, (0x1b2u << 16) | 16);
+    assert(NcmWmiMatchPeerAssocConf(event, sizeof(event), 2, 3, mac) != 0);
+    PutLe32(event + 12, (0x1b2u << 16) | 12);
+    event[20] ^= 1;
+    assert(NcmWmiMatchPeerAssocConf(event, sizeof(event), 2, 3, mac) != 0);
+
+    puts("WMI connection tests passed");
+    return 0;
+}

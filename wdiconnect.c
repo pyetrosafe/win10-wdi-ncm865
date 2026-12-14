@@ -1,0 +1,160 @@
+#include "wdiconnect.h"
+#include "rsn.h"
+static uint32_t Le16(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8);
+}
+static uint32_t Le32(const uint8_t *p)
+{
+    return Le16(p) | (Le16(p + 2) << 16);
+}
+int NcmWdiParseConnectBss(const uint8_t *tlv, uint32_t bytes,
+                          NcmWdiConnectBss *out)
+{
+    NcmWdiConnectBss result = {0};
+    uint32_t pos = 4, end, seen = 0, i, any = 0;
+    if (!tlv || !out || bytes < 4 || Le16(tlv) != 0x34)
+        return -1;
+    end = 4 + Le16(tlv + 2);
+    if (end > bytes) return -1;
+    while (pos < end) {
+        uint32_t type, length, bit = 0;
+        const uint8_t *value;
+        if (end - pos < 4) return -1;
+        type = Le16(tlv + pos);
+        length = Le16(tlv + pos + 2);
+        pos += 4;
+        if (length > end - pos) return -1;
+        value = tlv + pos;
+        if (type == 2) {
+            bit = 1;
+            if (length < 6 || (value[0] & 1)) return -1;
+            for (i = 0; i < 6; ++i) {
+                result.bssid[i] = value[i];
+                any |= value[i];
+            }
+            if (!any) return -1;
+        } else if (type == 0x0b) {
+            bit = 2;
+            if (length < 8) return -1;
+            result.rssi = (int32_t)Le32(value);
+            result.linkQuality = Le32(value + 4);
+            if (result.linkQuality > 100) return -1;
+        } else if (type == 0x3a) {
+            bit = 4;
+            if (length < 8) return -1;
+            result.channel = Le32(value);
+            result.band = Le32(value + 4);
+        } else if (type == 0x0a) {
+            bit = 8;
+            if (length < 36) return -1;
+            result.beacon = value;
+            result.beaconBytes = length;
+        } else {
+            /* Parsing may preserve unknown TLVs, but the limited connection
+             * check must not ignore possible per-BSS restrictions. */
+            result.unsupported = 1;
+        }
+        if (bit && (seen & bit)) return -1;
+        seen |= bit;
+        pos += length;
+    }
+    if ((seen & 7) != 7 || result.band != 1 ||
+        result.channel < 1 || result.channel > 11)
+        return -1;
+    if (result.beacon) {
+        uint32_t fc = Le16(result.beacon);
+        if ((fc & 0xfc) != 0x80) return -1;
+        for (i = 0; i < 6; ++i)
+            if (result.beacon[16 + i] != result.bssid[i]) return -1;
+    }
+    *out = result;
+    return 0;
+}
+
+static int Contains32(const uint8_t *p, uint32_t bytes, uint32_t value)
+{
+    uint32_t i;
+    if (!bytes || (bytes % 4)) return -1;
+    for (i = 0; i < bytes; i += 4)
+        if (Le32(p + i) == value) return 1;
+    return 0;
+}
+
+int NcmWdiCheckPskCcmpCore(const uint8_t *parameters, uint32_t bytes,
+                           const NcmWdiConnectBss *candidate)
+{
+    const uint8_t *ssid = 0;
+    uint32_t ssidBytes = 0, pos, end, seen = 0, matchingSsid = 0, i;
+    NcmRsnInfo rsn = {0};
+    int haveRsn = 0;
+    if (!parameters || !candidate || !candidate->beacon ||
+        candidate->beaconBytes < 36 || candidate->unsupported ||
+        candidate->band != 1 || candidate->channel < 1 || candidate->channel > 11 ||
+        (Le16(candidate->beacon) & 0xfc) != 0x80 ||
+        bytes < 4 || Le16(parameters) != 0x33)
+        return -1;
+    for (i = 0; i < 6; ++i)
+        if (candidate->beacon[16 + i] != candidate->bssid[i]) return -1;
+    /* Extract only the SSID and RSN IE from the caller-owned beacon view. */
+    pos = 36;
+    while (pos < candidate->beaconBytes) {
+        uint32_t id, length;
+        if (candidate->beaconBytes - pos < 2) return -1;
+        id = candidate->beacon[pos++];
+        length = candidate->beacon[pos++];
+        if (length > candidate->beaconBytes - pos) return -1;
+        if (id == 0) {
+            if (ssid || !length || length > 32) return -1;
+            ssid = candidate->beacon + pos;
+            ssidBytes = length;
+        } else if (id == 48) {
+            if (haveRsn || NcmParseRsn(candidate->beacon + pos, length, &rsn))
+                return -1;
+            haveRsn = 1;
+        }
+        pos += length;
+    }
+    if (!ssid || !haveRsn || !rsn.groupCcmp || !rsn.pairwiseCcmp ||
+        !rsn.akmPsk || rsn.mfpRequired)
+        return -1;
+    end = 4 + Le16(parameters + 2);
+    if (end > bytes) return -1;
+    pos = 4;
+    while (pos < end) {
+        uint32_t type, length, bit = 0;
+        const uint8_t *value;
+        if (end - pos < 4) return -1;
+        type = Le16(parameters + pos);
+        length = Le16(parameters + pos + 2);
+        pos += 4;
+        if (length > end - pos) return -1;
+        value = parameters + pos;
+        if (type == 0x3b) {
+            if (length > 32) return -1;
+            if (length == ssidBytes) {
+                for (i = 0; i < length && value[i] == ssid[i]; ++i) {}
+                if (i == length) matchingSsid = 1;
+            }
+        } else if (type == 0x3c || type == 0x3d || type == 0x3e) {
+            int found = Contains32(value, length, type == 0x3c ? 7 : 4);
+            bit = type == 0x3c ? 1 : (type == 0x3d ? 2 : 4);
+            if (found != 1) return -1;
+        } else if (type == 0x3f) {
+            bit = 8;
+            /* No roaming, hidden SSID, PMF, FIPS, or BSS transition yet. */
+            if (length != 14 || value[0] || value[1] || value[2] > 1 ||
+                value[3] || value[4] || Le32(value + 5) || Le32(value + 9) ||
+                value[13])
+                return -1;
+        } else {
+            /* Includes allowed/disallowed lists, extra IEs and PMKID-related
+             * configuration until explicit handling is implemented. */
+            return -1;
+        }
+        if (bit && (seen & bit)) return -1;
+        seen |= bit;
+        pos += length;
+    }
+    return seen == 15 && matchingSsid ? 0 : -1;
+}

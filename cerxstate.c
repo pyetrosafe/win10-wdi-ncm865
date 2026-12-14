@@ -19,10 +19,15 @@ int NcmCeRxAdopt(NcmCeRxState *state, uint32_t consumed)
 int NcmCeRxPeek(const NcmCeRxState *state, uint32_t head,
                 uint32_t *bufferIndex)
 {
+    uint32_t pending;
     if (!state || !bufferIndex || state->consumer >= 32 ||
-        state->producer >= 32 || head >= 128 || (head & 3))
+        state->producer >= 32 || head >= 128 || (head & 3) ||
+        (state->producer + 32 - state->consumer) % 32 != 30)
         return -1;
-    if (state->consumer == head / 4)
+    pending = (head / 4 + 32 - state->consumer) % 32;
+    if (pending > 30)
+        return -1;
+    if (!pending)
         return 0;
     if (state->bufferMap[state->consumer] >= 30)
         return -1;
@@ -30,11 +35,21 @@ int NcmCeRxPeek(const NcmCeRxState *state, uint32_t head,
     return 1;
 }
 
+int NcmCeRxCompletionLength(uint32_t statusWord, uint32_t *bytes)
+{
+    uint32_t length = statusWord >> 16;
+    if (!bytes || length < 8 || length > 2048)
+        return -1;
+    *bytes = length;
+    return 0;
+}
+
 int NcmCeRxAdvance(NcmCeRxState *state, uint32_t bufferIndex,
                    uint32_t *descriptorSlot)
 {
     if (!state || !descriptorSlot || state->consumer >= 32 ||
         state->producer >= 32 || bufferIndex >= 30 ||
+        (state->producer + 32 - state->consumer) % 32 != 30 ||
         state->bufferMap[state->consumer] != bufferIndex)
         return -1;
     *descriptorSlot = state->producer;

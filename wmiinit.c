@@ -1,5 +1,19 @@
 #include "wmiinit.h"
 
+int NcmWmiProbeComplete(const uint32_t *status, const uint32_t *ack)
+{
+    uint32_t i;
+    if (!status || !ack)
+        return 0;
+    for (i = 0; i < NcmWmiProbeStatusCount; ++i)
+        if (status[i] != 0)
+            return 0;
+    for (i = 0; i < NcmWmiProbeAckCount; ++i)
+        if (ack[i] != 1)
+            return 0;
+    return 1;
+}
+
 /* Linux v6.12 ath12k_wmi_init_wcn7850 and ath12k_init_cmd_send.
  * This is serialization only, not a claim that the datapath is ready.
  * uint32_t words are little-endian on the supported Windows x64 target.
