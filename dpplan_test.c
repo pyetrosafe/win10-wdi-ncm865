@@ -90,6 +90,18 @@ int main(void)
         assert(tx[5] == 0x71);
         assert(NcmDpBuildStationTx(tx, 0x900000, 1, NcmDpStationTxMaxBytes + 1, 1, 0, 0));
         assert(NcmDpBuildStationTx(tx, 0x900000, 1, 36, 1, 0, 16));
+        {
+            uint32_t ext[NcmDpStationTxExtBytes / 4];
+            assert(!NcmDpBuildStationTxExt(tx, 0x900080, 0x43, 1, 0, 0, 0x0403));
+            assert(tx[0] == 0x900080 && tx[1] == 0x43500 && tx[2] == 2);
+            assert(tx[3] == 0x04030000 && tx[4] == (104 | (1u << 21)) && tx[5] == 1);
+            assert(!NcmDpBuildStationTxExtData(ext, 0x900000, 131));
+            assert(ext[6] == 0x900000 && ext[7] == (131u << 16 | 0x3900u));
+            assert(ext[18] == 0x80000100u && ext[25] == 0);
+            assert(NcmDpBuildStationTxExtData(ext, 0, 131));
+            assert(NcmDpBuildStationTxExtData(ext, 0x900000, 2305));
+            assert(NcmDpBuildStationTxExt(tx, 0x900001, 0x43, 1, 0, 0, 0x0403));
+        }
         assert(!NcmDpReadStationTxCompletion(reply, 0x42, token, &source, &reason, &peer));
         assert(!source && !reason && peer == 7);
         reply[0] ^= 1;

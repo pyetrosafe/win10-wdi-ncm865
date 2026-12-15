@@ -5675,10 +5675,12 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker)
 // Only a matching WBM release returns this staging buffer to the worker.
 static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerId,
                                     const UCHAR *packet, ULONG bytes, BOOLEAN protectedFrame,
-                                    BOOLEAN ethernet, ULONG tid, NcmStationEapolTx *tx)
+                                    BOOLEAN ethernet, BOOLEAN rawExtended, ULONG tid,
+                                    NcmStationEapolTx *tx)
 {
     enum { Entries = 16, RingWords = Entries * NcmDpTxWords, FrameOffset = 0x10e000,
-           TclOffset = 0x58000, TclRemote = 0x59000, WbmOffset = 0, WbmRemote = 0x1000,
+           ExtOffset = 0x10f000, TclOffset = 0x58000, TclRemote = 0x59000,
+           WbmOffset = 0, WbmRemote = 0x1000,
            BankRegister = 0x00a4408c, BankOpenCipher = 7 << 3,
            BankCcmpCipher = 6 << 3, BankNative = 1 << 1, BankEthernet = 2 << 1,
            BankStation = (1 << 11) | (1 << 14), MapBytes = 0x100000 };
@@ -5696,21 +5698,25 @@ static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerI
     ULONG bankConfig = BankStation | (ethernet ? BankEthernet : BankNative) |
                        (protectedFrame ? BankCcmpCipher : BankOpenCipher);
     ULONG frameBytes = packet && bytes >= 26 && packet[0] == 0x88 ? bytes - 2 : bytes;
+    uint32_t *extension = NULL;
     NTSTATUS status;
 
     C_ASSERT(FrameOffset + NcmDpStationTxMaxBytes <= 0x110000);
     tx->inFlight = FALSE;
     tx->firmwareDiscard = FALSE;
     if (!packet || bytes < 24 || bytes > NcmDpStationTxMaxBytes ||
-        (ethernet && (protectedFrame || !NcmDot11IsWpa2FinalEapol(packet, bytes))))
+        (ethernet && (protectedFrame || rawExtended || !NcmDot11IsWpa2FinalEapol(packet, bytes))) ||
+        (rawExtended && (protectedFrame || ethernet ||
+                         !NcmDot11IsWpa2FinalEapol(packet, bytes))))
         return STATUS_INVALID_PARAMETER;
     if (ethernet)
         frameBytes = bytes - NcmEapolEthernetHeaderDelta;
+    C_ASSERT(ExtOffset + NcmDpStationTxExtBytes <= 0x110000);
     if (InterlockedCompareExchange(resources->removed, 0, 0) || KeReadStateEvent(&worker->stopEvent))
         return STATUS_CANCELLED;
     if (worker->wire->cmemSptAddressLow < contexts->dpDevice ||
         !contexts->dpArena || !contexts->arena || !contexts->dpExtraArena ||
-        contexts->dpExtraBytes < FrameOffset + NcmDpStationTxMaxBytes ||
+        contexts->dpExtraBytes < ExtOffset + NcmDpStationTxExtBytes ||
         NcmDpLocateRing(&tcl, NcmDpTclData, 0) || NcmDpLocateRing(&wbm, NcmDpTxCompletion, 0))
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     sptOffset = worker->wire->cmemSptAddressLow - contexts->dpDevice;
@@ -5763,8 +5769,18 @@ static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerI
         NcmTraceWdi(NcmTraceStationTxPrepare, (ULONG)status, 3);
         goto restore;
     }
-    if (NcmDpBuildStationTx(descriptor, contexts->dpExtraDevice + FrameOffset,
-                            cookie, frameBytes, worker->wire->vdevPdevId, bankId, tid)) {
+    if (rawExtended) {
+        extension = (uint32_t *)(contexts->dpExtraArena + ExtOffset);
+        if (NcmDpBuildStationTxExtData(extension, contexts->dpExtraDevice + FrameOffset,
+                                       frameBytes) ||
+            NcmDpBuildStationTxExt(descriptor, contexts->dpExtraDevice + ExtOffset,
+                                   cookie, worker->wire->vdevPdevId, bankId, tid, 0x0403)) {
+            status = STATUS_INVALID_PARAMETER;
+            goto restore;
+        }
+        NcmTraceWdi(NcmTraceStationTxPrepare, (ULONG)STATUS_SUCCESS, 7);
+    } else if (NcmDpBuildStationTx(descriptor, contexts->dpExtraDevice + FrameOffset,
+                                   cookie, frameBytes, worker->wire->vdevPdevId, bankId, tid)) {
         status = STATUS_INVALID_PARAMETER;
         goto restore;
     }
@@ -5788,6 +5804,8 @@ static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerI
             status = STATUS_INVALID_PARAMETER;
             goto restore;
         }
+    } else if (rawExtended) {
+        RtlCopyMemory(frame, packet, frameBytes);
     } else if (frameBytes != bytes) {
         RtlCopyMemory(frame, packet, 24);
         RtlCopyMemory(frame + 24, packet + 26, bytes - 26);
@@ -5832,6 +5850,8 @@ static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerI
             resources->stationTxProducer = txNext;
             resources->stationTxConsumer = rxNext;
             RtlSecureZeroMemory(frame, frameBytes);
+            if (extension)
+                RtlSecureZeroMemory(extension, NcmDpStationTxExtBytes);
             spt[cookie] = 0;
             tx->inFlight = FALSE;
             tx->firmwareDiscard = kind == 3 && reason == 1;
@@ -5845,6 +5865,8 @@ static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerI
     } while (KeQueryInterruptTime() - started < 500ULL * 10000);
 
 restore:
+    if (extension && !tx->inFlight)
+        RtlSecureZeroMemory(extension, NcmDpStationTxExtBytes);
     if (!InterlockedCompareExchange(resources->removed, 0, 0)) {
         WRITE_REGISTER_ULONG((PULONG)(mmio + 0x310c), oldWindow);
         if (READ_REGISTER_ULONG((PULONG)(mmio + 0x310c)) != oldWindow)
@@ -5903,13 +5925,7 @@ static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, U
     if (final && !(worker->link.installedKeys & 1))
         return NDIS_STATUS_PENDING;
     sendStatus = NcmSendStationFrame(worker, tx->peerId, packet, bytes, protectedFrame,
-                                      FALSE, (ULONG)tid, tx);
-    if (final && sendStatus == STATUS_NETWORK_UNREACHABLE && tx->firmwareDiscard) {
-        // The firmware can classify the Ethernet EtherType directly when it
-        // rejected the Native Wi-Fi copy of the final handshake frame.
-        NcmTraceWdi(NcmTraceStationTxPrepare, (ULONG)sendStatus, 6);
-        sendStatus = NcmSendStationFrame(worker, tx->peerId, packet, bytes, FALSE, TRUE, 0, tx);
-    }
+                                      FALSE, final, (ULONG)tid, tx);
     tx->status = sendStatus;
     NcmTraceWdi(NcmTraceTalSend, (ULONG)sendStatus, bytes);
     if (sendStatus == STATUS_SUCCESS)

@@ -196,6 +196,43 @@ int NcmDpBuildStationTx(uint32_t out[NcmDpTxWords], uint64_t address, uint32_t c
     return 0;
 }
 
+int NcmDpBuildStationTxExt(uint32_t out[NcmDpTxWords], uint64_t address,
+                           uint32_t cookie, uint32_t pdev, uint32_t bank,
+                           uint32_t tid, uint32_t metadataFlags)
+{
+    NcmDpLinkAddress link;
+    if (!out || !cookie || pdev == 0 || pdev > 3 || bank >= NcmDpStationTxBanks ||
+        tid > 15 || metadataFlags > 0xffff ||
+        NcmDpEncodeLinkAddress(&link, address, cookie, NcmDpTxReturnManager))
+        return -1;
+    out[0] = link.addressLow;
+    out[1] = link.addressInfo;
+    out[2] = (bank << 2) | 2u; /* TCL points to an MSDU extension descriptor. */
+    out[3] = metadataFlags << 16;
+    out[4] = NcmDpStationTxExtBytes | (1u << 21); /* To firmware, with HTT metadata. */
+    out[5] = 1u | (tid << 4);
+    out[6] = 0;
+    out[7] = 0;
+    return 0;
+}
+
+int NcmDpBuildStationTxExtData(uint32_t out[NcmDpStationTxExtBytes / 4],
+                               uint64_t frameAddress, uint32_t frameBytes)
+{
+    if (!out || !frameAddress || (frameAddress >> 40) || frameBytes < 24 ||
+        frameBytes > NcmDpStationTxMaxBytes)
+        return -1;
+    for (uint32_t i = 0; i < NcmDpStationTxExtBytes / 4; ++i)
+        out[i] = 0;
+    /* HAL_TX_MSDU_EXT_INFO*: packet address, override to RAW, OPEN cipher. */
+    out[6] = (uint32_t)frameAddress;
+    out[7] = (uint32_t)(frameAddress >> 32) | (1u << 8) | (7u << 11) |
+             (frameBytes << 16);
+    /* HTT metadata: valid-encrypt-type and host-owned TX descriptor pool. */
+    out[18] = 0x80000100u;
+    return 0;
+}
+
 int NcmDpReadStationTxCompletion(const uint32_t in[NcmDpTxWords], uint32_t cookie,
                                   uint64_t token, uint32_t *source, uint32_t *reason,
                                   uint32_t *peer)
