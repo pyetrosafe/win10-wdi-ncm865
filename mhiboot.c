@@ -6113,6 +6113,8 @@ static NTSTATUS NcmIpcrWorkerServiceKeys(NcmIpcrDiagnosticWorker *worker)
         }
         reply.match = NcmMatchStationKey;
         reply.context = &keyReply;
+        /* Record only the key class, never its contents or index. */
+        NcmTraceWdi(NcmTraceStationTxPrepare, 0, key->group ? 9 : 8);
         transport = NcmWmiRuntimeCommand(worker->resources, worker->stopFlag, worker,
                                         worker->dump, worker->wire, 0x5009, command,
                                         words, &reply);
