@@ -46,3 +46,22 @@ int NcmHttBuildRxError(uint32_t *out, uint32_t words, uint64_t ring,
     out[11] = (32u << 16) | 8u;
     return 0;
 }
+
+int NcmHttBuildMacRxFilter(uint32_t *out, uint32_t words, uint32_t pdev,
+                           uint32_t bufferBytes)
+{
+    uint32_t i;
+    if (!out || words < NcmHttRxFilterWords || pdev < 1 || pdev > 2 ||
+        bufferBytes <= NcmHttRxPayloadOffset || bufferBytes > 0xffff)
+        return -1;
+    for (i = 0; i < NcmHttRxFilterWords; ++i)
+        out[i] = 0;
+    out[0] = (1u << 26) | (pdev << 8) | 0x0c; /* MAC buffer ring, offsets valid */
+    out[1] = bufferBytes;
+    out[4] = 1u << 24; /* block acknowledgement requests */
+    out[5] = (1u << 18) | (1u << 21) | (1u << 24); /* multicast, unicast, null */
+    out[6] = (1u << 0) | (1u << 2) | (1u << 3); /* MPDU start, packet, MSDU end */
+    out[7] = (NcmHttRxHeaderOffset << 16) | NcmHttRxPayloadOffset;
+    out[8] = NcmHttRxMpduStartOffset << 16;
+    return 0;
+}

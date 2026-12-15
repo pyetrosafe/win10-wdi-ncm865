@@ -845,14 +845,14 @@ restore:
     return status;
 }
 
-enum { NcmRxBufferCount = 256 };
+enum { NcmRxBufferCount = 256, NcmRxBufferBytes = 2048 };
 
 // Construct an LMAC RX refill ring without publishing its producer pointer.
 static NTSTATUS NcmPrepareRxRing(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
                                  NcmRxRecord records[NcmRxBufferCount])
 {
     enum { RingOffset = 0x61000, BuffersOffset = 0x70000,
-           RingEntries = 512, BufferBytes = 2048, RxPptIndex = 256 };
+           RingEntries = 512, RxPptIndex = 256 };
     ULONGLONG buffers, sptAddress, sptOffset, bufferOffset;
     NcmDpLinkAddress *ring;
     uint64_t *spt;
@@ -870,13 +870,13 @@ static NTSTATUS NcmPrepareRxRing(NcmMhiContexts *contexts, NcmQmiWireEvidence *w
     buffers = (contexts->dpExtraDevice + BuffersOffset + 127) & ~127ULL;
     bufferOffset = buffers - contexts->dpExtraDevice;
     if (bufferOffset > contexts->dpExtraBytes ||
-        NcmRxBufferCount * BufferBytes > contexts->dpExtraBytes - bufferOffset)
+        NcmRxBufferCount * NcmRxBufferBytes > contexts->dpExtraBytes - bufferOffset)
         return STATUS_BUFFER_TOO_SMALL;
     ring = (NcmDpLinkAddress *)(contexts->dpExtraArena + RingOffset);
     spt = (uint64_t *)(contexts->dpArena + (SIZE_T)sptOffset);
-    RtlZeroMemory(contexts->dpExtraArena + (SIZE_T)bufferOffset, NcmRxBufferCount * BufferBytes);
+    RtlZeroMemory(contexts->dpExtraArena + (SIZE_T)bufferOffset, NcmRxBufferCount * NcmRxBufferBytes);
     if (NcmRxPrepare(ring, RingEntries, records, spt, NcmRxBufferCount,
-                     buffers, BufferBytes, RxPptIndex, 6))
+                     buffers, NcmRxBufferBytes, RxPptIndex, 6))
         return STATUS_INVALID_PARAMETER;
     for (i = 0; i < NcmRxBufferCount; ++i) {
         if (!spt[i] || NcmRxFindRecord(records, NcmRxBufferCount, &ring[i], spt[i]) != (int)i)
@@ -4508,6 +4508,7 @@ struct NcmBootResources {
     BOOLEAN wmiProbeAttempted;
     BOOLEAN ce2ServiceReady;
     BOOLEAN quickWmiStartup;
+    BOOLEAN httMacFilterTransferred;
     ULONG wmiRuntimeTail;
     NcmMgmtTxState managementTx;
     NcmRxRecord rxRecords[NcmRxBufferCount];
@@ -5182,6 +5183,67 @@ static BOOLEAN NcmMatchStationPeerAssoc(PVOID context, const UCHAR *frame,
     return NcmWmiMatchPeerAssocConf(frame, bytes, endpoint, peer->vdevId, peer->mac) == 0;
 }
 
+static NTSTATUS NcmConfigureStationRxFilter(NcmIpcrDiagnosticWorker *worker)
+{
+    enum { SourceRing = 0x104000, ConsumerOffset = 0x10c000, FilterOffset = 0x10d180,
+           SourceSlot = 3, PreviousTail = SourceSlot * 4, NextTail = PreviousTail + 4 };
+    NcmBootResources *resources = worker->resources;
+    NcmMhiContexts *contexts = &resources->contexts;
+    NcmQmiWireEvidence *wire = worker->wire;
+    const ULONG endpoint = (NcmReadLe32(wire->htcConnectResponse + 12) >> 8) & 0xffu;
+    uint32_t message[NcmHttRxFilterWords + 2];
+    volatile ULONG *consumer;
+    ULONG *descriptor;
+    ULONGLONG dma, deadline;
+
+    if (resources->httMacFilterTransferred)
+        return STATUS_SUCCESS;
+    if (!endpoint || wire->httAuxStatus[0] != STATUS_SUCCESS ||
+        !contexts->dpExtraArena || contexts->dpExtraBytes < FilterOffset + sizeof(message) ||
+        !resources->window.map || resources->window.mapped < 0x918)
+        return STATUS_DEVICE_NOT_READY;
+    if (NcmHttBuildMacRxFilter(message + 2, NcmHttRxFilterWords, 1, NcmRxBufferBytes))
+        return STATUS_INVALID_PARAMETER;
+    if (InterlockedCompareExchange(resources->removed, 0, 0))
+        return STATUS_DEVICE_REMOVED;
+    if (KeReadStateEvent(&worker->stopEvent) ||
+        (worker->stopFlag && InterlockedCompareExchange(worker->stopFlag, 0, 0)))
+        return STATUS_CANCELLED;
+    consumer = (volatile ULONG *)(contexts->dpExtraArena + ConsumerOffset);
+    KeMemoryBarrier();
+    if (*consumer != PreviousTail)
+        return STATUS_INVALID_DEVICE_STATE;
+
+    dma = contexts->dpExtraDevice + FilterOffset;
+    message[0] = ((sizeof(message) - 8) << 16) | endpoint;
+    message[1] = SourceSlot << 8;
+    RtlCopyMemory(contexts->dpExtraArena + FilterOffset, message, sizeof(message));
+    descriptor = (ULONG *)(contexts->dpExtraArena + SourceRing) + SourceSlot * 4;
+    descriptor[0] = (ULONG)dma;
+    descriptor[1] = (ULONG)(dma >> 32) | ((ULONG)sizeof(message) << 16);
+    descriptor[2] = endpoint;
+    descriptor[3] = 0;
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)(resources->window.map + 0x914), NextTail);
+
+    deadline = KeQueryInterruptTime() + 1000ULL * 10000;
+    do {
+        NTSTATUS status;
+        if (KeReadStateEvent(&worker->stopEvent))
+            return STATUS_CANCELLED;
+        status = NcmBootResourcesServiceIpcr(resources, worker->stopFlag, worker->dump, wire);
+        if (status != STATUS_SUCCESS)
+            return status;
+        KeMemoryBarrier();
+        if (*consumer == NextTail) {
+            resources->httMacFilterTransferred = TRUE;
+            return STATUS_SUCCESS;
+        }
+        NcmDelayMs(1);
+    } while (KeQueryInterruptTime() < deadline);
+    return STATUS_IO_TIMEOUT;
+}
+
 static NTSTATUS NcmConfirmStationPeer(NcmIpcrDiagnosticWorker *worker,
                                       const NcmDot11AssocRates *rates, ULONG aid)
 {
@@ -5297,6 +5359,10 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
     startReply.context = &ack;
     removeReply.match = NcmMatchStationPeerDelete;
     removeReply.context = (PVOID)target->bssid;
+
+    status = NcmConfigureStationRxFilter(worker);
+    if (status != STATUS_SUCCESS)
+        goto failedTransport;
 
     for (ring = 0; ring < NcmReoDestinationRings; ++ring) {
         NcmReoSnapshot snapshot;
