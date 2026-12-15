@@ -167,6 +167,25 @@ int main(void)
         assert(!NcmWdiParseStationFilter(filter, sizeof(filter), &value) && value == 0);
     }
     {
+        uint8_t tlv[4 + (NcmWdiMulticastLimit + 1) * 6] = {0x6a, 0, 12, 0,
+            0x33, 0x33, 0, 0, 0, 1, 0x01, 0, 0x5e, 0, 0, 1};
+        const uint8_t absent[6] = {0x33, 0x33, 0, 0, 0, 2};
+        NcmWdiMulticastList list;
+        assert(!NcmWdiParseMulticastList(tlv, 16, &list) && list.count == 2);
+        assert(NcmWdiFindMulticast(&list, tlv + 4));
+        assert(NcmWdiFindMulticast(&list, tlv + 10));
+        assert(!NcmWdiFindMulticast(&list, absent));
+        assert(NcmWdiParseMulticastList(tlv, 15, &list) && list.count == 2);
+        tlv[2] = 0;
+        assert(NcmWdiParseMulticastList(tlv, 4, &list) && list.count == 2);
+        tlv[2] = NcmWdiMulticastLimit * 6;
+        assert(!NcmWdiParseMulticastList(tlv, sizeof(tlv) - 6, &list) && list.count == NcmWdiMulticastLimit);
+        tlv[2] += 6;
+        assert(NcmWdiParseMulticastList(tlv, sizeof(tlv), &list) && list.count == NcmWdiMulticastLimit);
+        assert(!NcmWdiParseMulticastList(NULL, 0, &list) && !list.count);
+        assert(!NcmWdiFindMulticast(&list, tlv + 4));
+    }
+    {
         uint8_t keyTlv[] = {0x52,0,57,0, 0x4c,0,6,0, 2,0,0,0,0,1,
             0x4e,0,13,0, 4,0,0,0, 3,0,0,0, 0, 1,0,0,0,
             0x4f,0,6,0, 6,5,4,3,2,1,

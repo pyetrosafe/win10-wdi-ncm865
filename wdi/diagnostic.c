@@ -114,6 +114,7 @@ typedef struct {
     BOOLEAN stationAssocReported;
     volatile LONG stationRxFilter;
     volatile LONG stationEapolExempt;
+    NcmWdiMulticastList stationMulticast;
     PNDIS_OID_REQUEST stationKeyRequest;
     TAL_TXRX_HANDLE tal;
     UCHAR mac[6]; /* per-boot locally administered; never persisted */
@@ -1153,6 +1154,8 @@ static VOID NcmWdiStationComplete(PVOID context, NTSTATUS status)
             size = sizeof(bytes);
         }
     }
+    if (status == STATUS_SUCCESS && (task == NcmStationReset || task == NcmStationDelete))
+        RtlZeroMemory(&adapter->stationMulticast, sizeof(adapter->stationMulticast));
     adapter->portTaskPending = FALSE;
     KeReleaseSpinLock(&adapter->portLock, irql);
     header.Status = status == STATUS_CANCELLED ? NDIS_STATUS_REQUEST_ABORTED
@@ -1249,16 +1252,24 @@ static NDIS_STATUS NcmWdiStationDatapathReceive(PVOID context, const UCHAR *fram
     if (!frame || bytes < 24)
         return NDIS_STATUS_INVALID_PARAMETER;
     accepted = NcmWdiRxDirected | NcmWdiRxNativeData;
+    filter = (ULONG)InterlockedCompareExchange(&adapter->stationRxFilter, 0, 0);
     if (frame[1] & 0x40) {
         static const UCHAR broadcast[6] = {255, 255, 255, 255, 255, 255};
         if (RtlCompareMemory(frame + 4, broadcast, sizeof(broadcast)) == sizeof(broadcast))
             accepted = NcmWdiRxBroadcast;
-        else if (frame[4] & 1)
-            accepted = NcmWdiRxAllMulticast; /* Selective multicast requires an address list. */
+        else if (frame[4] & 1) {
+            accepted = NcmWdiRxAllMulticast;
+            if ((filter & NcmWdiRxMulticast) && !(filter & NcmWdiRxAllMulticast)) {
+                KIRQL irql;
+                KeAcquireSpinLock(&adapter->portLock, &irql);
+                if (NcmWdiFindMulticast(&adapter->stationMulticast, frame + 4))
+                    accepted |= NcmWdiRxMulticast;
+                KeReleaseSpinLock(&adapter->portLock, irql);
+            }
+        }
     } else if (!InterlockedCompareExchange(&adapter->stationEapolExempt, 0, 0)) {
         return NDIS_STATUS_NOT_ACCEPTED;
     }
-    filter = (ULONG)InterlockedCompareExchange(&adapter->stationRxFilter, 0, 0);
     if (!(filter & accepted))
         return NDIS_STATUS_NOT_ACCEPTED;
     tal = NcmReferenceStationTal(adapter, FALSE);
@@ -1892,6 +1903,42 @@ static NDIS_STATUS NcmWdiSetStationRxPolicy(NcmAdapter *adapter, PNDIS_OID_REQUE
     return NDIS_STATUS_SUCCESS;
 }
 
+static NDIS_STATUS NcmWdiSetMulticastList(NcmAdapter *adapter, PNDIS_OID_REQUEST request)
+{
+    WDI_MESSAGE_HEADER header;
+    NcmWdiMulticastList list;
+    KIRQL irql;
+    PUCHAR buffer = request->DATA.METHOD_INFORMATION.InformationBuffer;
+    ULONG input = request->DATA.METHOD_INFORMATION.InputBufferLength;
+
+    request->DATA.METHOD_INFORMATION.BytesRead = 0;
+    request->DATA.METHOD_INFORMATION.BytesWritten = 0;
+    request->DATA.METHOD_INFORMATION.BytesNeeded = 0;
+    if (!buffer || input < sizeof(header))
+        return NDIS_STATUS_INVALID_LENGTH;
+    if (request->DATA.METHOD_INFORMATION.OutputBufferLength < sizeof(header)) {
+        request->DATA.METHOD_INFORMATION.BytesNeeded = sizeof(header);
+        return NDIS_STATUS_BUFFER_TOO_SHORT;
+    }
+    RtlCopyMemory(&header, buffer, sizeof(header));
+    if (header.PortId != 0)
+        return NDIS_STATUS_INVALID_PARAMETER;
+    if (NcmWdiParseMulticastList(buffer + sizeof(header), input - sizeof(header), &list))
+        return NDIS_STATUS_INVALID_DATA;
+    KeAcquireSpinLock(&adapter->portLock, &irql);
+    if (adapter->portClosing || !adapter->portActive) {
+        KeReleaseSpinLock(&adapter->portLock, irql);
+        return NDIS_STATUS_INVALID_STATE;
+    }
+    adapter->stationMulticast = list;
+    KeReleaseSpinLock(&adapter->portLock, irql);
+    header.Status = NDIS_STATUS_SUCCESS;
+    RtlCopyMemory(buffer, &header, sizeof(header));
+    request->DATA.METHOD_INFORMATION.BytesRead = input;
+    request->DATA.METHOD_INFORMATION.BytesWritten = sizeof(header);
+    return NDIS_STATUS_SUCCESS;
+}
+
 static VOID NcmWdiCompleteCipherKeys(PVOID context, NTSTATUS status)
 {
     NcmAdapter *adapter = context;
@@ -2006,6 +2053,9 @@ static NDIS_STATUS NcmHandleOid(NcmAdapter *adapter, PNDIS_OID_REQUEST request)
     if (request->RequestType == NdisRequestMethod &&
         request->DATA.METHOD_INFORMATION.Oid == OID_WDI_SET_ADD_CIPHER_KEYS)
         return NcmWdiSetCipherKeys(adapter, request);
+    if (request->RequestType == NdisRequestMethod &&
+        request->DATA.METHOD_INFORMATION.Oid == OID_WDI_SET_MULTICAST_LIST)
+        return NcmWdiSetMulticastList(adapter, request);
     if (request->RequestType == NdisRequestMethod &&
         request->DATA.METHOD_INFORMATION.Oid == OID_WDI_ABORT_TASK)
         return NcmWdiAbortTask(adapter, request);

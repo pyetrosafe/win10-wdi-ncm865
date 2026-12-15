@@ -1,4 +1,5 @@
 #include "wdicaps.h"
+#include "wdiconnect.h"
 #include "wifichannel.h"
 #include <stddef.h>
 
@@ -93,7 +94,7 @@ static void interfaceCapabilities(Builder *b, const uint8_t mac[6])
     uint32_t t = tlvBegin(b, WdiTlvInterfaceCapabilities);
     uint8_t zeroMask[6] = {0};
     put32(b, 1500);          /* MTU */
-    put32(b, 32);            /* multicast list size */
+    put32(b, NcmWdiMulticastLimit);
     put16(b, 0);             /* backfill */
     put(b, mac, 6);          /* permanent MAC (per-boot LAA) */
     put32(b, 54000);         /* max advertised TX rate (ERP), kbps */

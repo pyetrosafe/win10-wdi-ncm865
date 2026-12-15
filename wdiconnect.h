@@ -68,11 +68,20 @@ enum { NcmWdiDisassociationBytes = 14 };
 int NcmWdiParseDisconnect(const uint8_t *tlv, uint32_t bytes, uint8_t bssid[6]);
 int NcmWdiBuildDisassociation(uint8_t *out, uint32_t bytes, const uint8_t bssid[6], uint32_t reason);
 
-enum { NcmWdiRxDirected = 1, NcmWdiRxAllMulticast = 4,
+enum { NcmWdiRxDirected = 1, NcmWdiRxMulticast = 2, NcmWdiRxAllMulticast = 4,
        NcmWdiRxBroadcast = 8, NcmWdiRxNativeData = 0x00010000,
        NcmWdiRxBroadcastManagement = 0x00040000 };
 int NcmWdiParseStationPrivacy(const uint8_t *tlv, uint32_t bytes, uint32_t *eapolExempt);
 int NcmWdiParseStationFilter(const uint8_t *tlv, uint32_t bytes, uint32_t *mask);
+
+enum { NcmWdiMulticastLimit = 32 };
+typedef struct {
+    uint32_t count;
+    uint8_t addresses[NcmWdiMulticastLimit][6];
+} NcmWdiMulticastList;
+
+int NcmWdiParseMulticastList(const uint8_t *tlv, uint32_t bytes, NcmWdiMulticastList *list);
+int NcmWdiFindMulticast(const NcmWdiMulticastList *list, const uint8_t address[6]);
 
 enum { NcmCcmpKeyBytes = 16, NcmWdiMaxCcmpKeys = 2 };
 typedef struct {

@@ -416,6 +416,37 @@ int NcmWdiParseStationFilter(const uint8_t *tlv, uint32_t bytes, uint32_t *mask)
     return (requested & ~(0x0fu | NcmWdiRxNativeData | NcmWdiRxBroadcastManagement)) != 0;
 }
 
+int NcmWdiParseMulticastList(const uint8_t *tlv, uint32_t bytes, NcmWdiMulticastList *list)
+{
+    uint32_t addressBytes = 0, row, col;
+    if (!list)
+        return -1;
+    if (bytes) {
+        if (!tlv || bytes < 4 || Le16(tlv) != 0x6a)
+            return -1;
+        addressBytes = Le16(tlv + 2);
+        if (addressBytes != bytes - 4 || !addressBytes || addressBytes % 6 ||
+            addressBytes / 6 > NcmWdiMulticastLimit)
+            return -1;
+    }
+    list->count = addressBytes / 6;
+    for (row = 0; row < NcmWdiMulticastLimit; ++row)
+        for (col = 0; col < 6; ++col)
+            list->addresses[row][col] = row < list->count ? tlv[4 + row * 6 + col] : 0;
+    return 0;
+}
+
+int NcmWdiFindMulticast(const NcmWdiMulticastList *list, const uint8_t address[6])
+{
+    uint32_t row, col;
+    for (row = 0; row < list->count; ++row) {
+        for (col = 0; col < 6 && list->addresses[row][col] == address[col]; ++col) {}
+        if (col == 6)
+            return 1;
+    }
+    return 0;
+}
+
 static int NcmWdiParseCcmpKey(const uint8_t *tlvs, uint32_t bytes, NcmWdiCcmpKey *key)
 {
     enum { Peer = 1, Index = 2, Type = 4, Sequence = 8, Material = 16 };
