@@ -1075,6 +1075,7 @@ static VOID NcmWdiStationComplete(PVOID context, NTSTATUS status)
     KIRQL irql;
     NcmStationTask task;
     NcmStationAttempt attempt = {0};
+    UCHAR bssid[6] = {0};
     HANDLE metricsKey = NULL;
     ULONG size = sizeof(header);
 
@@ -1085,6 +1086,8 @@ static VOID NcmWdiStationComplete(PVOID context, NTSTATUS status)
         status = STATUS_CANCELLED;
     if (task == NcmStationConnect) {
         attempt = adapter->stationAttempt;
+        RtlCopyMemory(bssid, adapter->portTaskMac, sizeof(bssid));
+        RtlSecureZeroMemory(adapter->portTaskMac, sizeof(adapter->portTaskMac));
         if (adapter->session && !adapter->portClosing)
             metricsKey = adapter->session->metricsKey;
     }
@@ -1120,6 +1123,20 @@ static VOID NcmWdiStationComplete(PVOID context, NTSTATUS status)
         indication.StatusCode = NDIS_STATUS_WDI_INDICATION_DOT11_RESET_COMPLETE;
     }
     else if (task == NcmStationConnect) {
+        UCHAR rejection[sizeof(header) + NcmWdiAssocRejectionBytes];
+        if (status != STATUS_CANCELLED && (attempt.stage == 4 || attempt.stage == 5) &&
+            NcmWdiBuildAssocRejection(rejection + sizeof(header), NcmWdiAssocRejectionBytes,
+                                      bssid, attempt.dot11Status, attempt.stage == 4) == 0) {
+            WDI_MESSAGE_HEADER notice = {0};
+            notice.PortId = header.PortId;
+            RtlCopyMemory(rejection, &notice, sizeof(notice));
+            indication.StatusCode = NDIS_STATUS_WDI_INDICATION_ASSOCIATION_RESULT;
+            indication.StatusBuffer = rejection;
+            indication.StatusBufferSize = sizeof(rejection);
+            NdisMIndicateStatusEx(adapter->handle, &indication);
+            RtlSecureZeroMemory(rejection, sizeof(rejection));
+        }
+        RtlSecureZeroMemory(bssid, sizeof(bssid));
         indication.StatusCode = NDIS_STATUS_WDI_INDICATION_CONNECT_COMPLETE;
         NcmWriteStationAttempt(metricsKey, &attempt);
     }
@@ -1152,6 +1169,7 @@ static NDIS_STATUS NcmWdiQueueStation(NcmAdapter *adapter, NcmStationTask task,
     if (mac)
         RtlCopyMemory(adapter->portTaskMac, mac, sizeof(adapter->portTaskMac));
     if (task == NcmStationConnect) {
+        RtlCopyMemory(adapter->portTaskMac, target->bssid, sizeof(adapter->portTaskMac));
         RtlZeroMemory(&adapter->stationAttempt, sizeof(adapter->stationAttempt));
         adapter->stationAttempt.dot11Status = MAXULONG;
         adapter->stationAttempt.exchangeStatus = STATUS_DEVICE_NOT_READY;
@@ -1160,8 +1178,11 @@ static NDIS_STATUS NcmWdiQueueStation(NcmAdapter *adapter, NcmStationTask task,
     status = NcmIpcrWorkerQueueStation(adapter->session->worker, task, mac,
                                       scanTimeMs, target, &adapter->stationAttempt,
                                       NcmWdiStationComplete, adapter);
-    if (status != STATUS_SUCCESS)
+    if (status != STATUS_SUCCESS) {
         adapter->portTaskPending = FALSE;
+        if (task == NcmStationConnect)
+            RtlSecureZeroMemory(adapter->portTaskMac, sizeof(adapter->portTaskMac));
+    }
     KeReleaseSpinLock(&adapter->portLock, irql);
     return (NDIS_STATUS)status;
 }

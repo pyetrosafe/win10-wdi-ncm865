@@ -5253,9 +5253,13 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
     status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker, worker->dump,
                                    wire, 0x6002, remove, RTL_NUMBER_OF(remove), &removeReply);
     attempt->cleanupStatus = status;
+    if (status != STATUS_SUCCESS)
+        return status;
+    if (attempt->exchangeStatus != STATUS_SUCCESS)
+        return attempt->exchangeStatus;
     // This probe stops after firmware peer confirmation. The data path must be
     // able to carry EAPOL and keys before WDI can keep this association.
-    return status == STATUS_SUCCESS ? STATUS_NOT_SUPPORTED : status;
+    return STATUS_NOT_SUPPORTED;
 
 failedTransport:
     attempt->exchangeStatus = status;

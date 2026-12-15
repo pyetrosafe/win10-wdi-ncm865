@@ -104,6 +104,20 @@ int main(void)
         Put32(params + 49, 4); Put16(params + 45, 0xc2); /* Unhandled policy. */
         assert(NcmWdiCheckPskCcmpCore(params, sizeof(params), &out) != 0);
     }
+    {
+        static const uint8_t bssid[6] = {2, 0, 0, 0, 0, 1};
+        uint8_t result[NcmWdiAssocRejectionBytes];
+        assert(NcmWdiBuildAssocRejection(result, sizeof(result), bssid, 0, 1) != 0);
+        assert(NcmWdiBuildAssocRejection(result, sizeof(result), bssid, UINT32_MAX, 1) != 0);
+        assert(NcmWdiBuildAssocRejection(result, sizeof(result) - 1, bssid, 17, 1) != 0);
+        assert(!NcmWdiBuildAssocRejection(result, sizeof(result), bssid, 17, 1));
+        assert(result[0] == 0x35 && result[2] == sizeof(result) - 4);
+        assert(result[4] == 2 && result[6] == 6 && !memcmp(result + 8, bssid, 6));
+        assert(result[14] == 0x2d && result[16] == 44 && result[18] == 44 && result[22] == 17);
+        assert(result[62] == 0x19 && result[64] == 4 && result[66] == 6);
+        assert(!NcmWdiBuildAssocRejection(result, sizeof(result), bssid, 0x0123, 0));
+        assert(result[18] == 54 && result[22] == 0x23 && result[23] == 1);
+    }
     puts("WDI connection candidate parser tests passed");
     return 0;
 }

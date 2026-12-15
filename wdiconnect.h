@@ -41,4 +41,10 @@ int NcmWdiCheckPskCcmpCore(const uint8_t *parameters, uint32_t bytes,
  * The output owns its bytes and may be copied into an in-memory worker. */
 int NcmWdiSelectPskCcmp(const uint8_t *tlvs, uint32_t bytes,
                          NcmWdiStationTarget *out);
+
+enum { NcmWdiAssocRejectionBytes = 70 };
+
+/* Build the WDI 1.x result TLVs for an explicit peer rejection. */
+int NcmWdiBuildAssocRejection(uint8_t *out, uint32_t bytes, const uint8_t bssid[6],
+                              uint32_t dot11Status, int duringAuthentication);
 #endif
