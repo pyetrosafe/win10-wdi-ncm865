@@ -17,13 +17,26 @@ typedef struct {
     uint32_t unsupported;
 } NcmWdiConnectBss;
 
+enum { NcmWdiAssocBodyMax = 2304 };
+
 typedef struct {
     uint8_t bssid[6];
     uint8_t ssid[32];
     uint32_t ssidBytes;
     uint32_t frequency;
     uint16_t beaconInterval;
+    uint32_t beaconBytes;
+    uint8_t beacon[NcmWdiAssocBodyMax];
 } NcmWdiStationTarget;
+
+typedef struct {
+    const uint8_t *request;
+    uint32_t requestBytes;
+    const uint8_t *response;
+    uint32_t responseBytes;
+    const uint8_t *beacon;
+    uint32_t beaconBytes;
+} NcmWdiAssocFrames;
 
 /* Parse one WDI_TLV_CONNECT_BSS_ENTRY including its four-byte TLV header.
  * Parsing a candidate does not authorize a connection: caller must also
@@ -48,6 +61,8 @@ enum { NcmWdiAssocResultBytes = 70 };
  * or a peer rejection carrying the received 802.11 status. */
 int NcmWdiBuildAssocResult(uint8_t *out, uint32_t bytes, const uint8_t bssid[6],
                             uint32_t dot11Status, int duringAuthentication);
+int NcmWdiBuildAssocSuccess(uint8_t *out, uint32_t bytes, const uint8_t bssid[6],
+                             const NcmWdiAssocFrames *frames, uint32_t *written);
 
 enum { NcmWdiDisassociationBytes = 14 };
 int NcmWdiParseDisconnect(const uint8_t *tlv, uint32_t bytes, uint8_t bssid[6]);

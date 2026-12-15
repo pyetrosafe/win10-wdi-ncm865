@@ -221,17 +221,21 @@ static int CheckPskCcmp(const uint8_t *parameters, uint32_t bytes,
     if (!matchingSsid)
         return ConnectUnmatchedSsid;
     if (target) {
-        NcmWdiStationTarget selected = {0};
-        selected.beaconInterval = (uint16_t)Le16(frame + BeaconIntervalOffset);
-        if (!selected.beaconInterval)
+        uint16_t interval = (uint16_t)Le16(frame + BeaconIntervalOffset);
+        if (!interval || frameBytes > sizeof(target->beacon))
             return ConnectInvalidInterval;
-        selected.ssidBytes = ssidBytes;
-        selected.frequency = 2407 + 5 * candidate->channel;
+        for (i = 0; i < sizeof(*target); ++i)
+            ((uint8_t *)target)[i] = 0;
+        target->beaconInterval = interval;
+        target->ssidBytes = ssidBytes;
+        target->frequency = 2407 + 5 * candidate->channel;
         for (i = 0; i < 6; ++i)
-            selected.bssid[i] = candidate->bssid[i];
+            target->bssid[i] = candidate->bssid[i];
         for (i = 0; i < ssidBytes; ++i)
-            selected.ssid[i] = ssid[i];
-        *target = selected;
+            target->ssid[i] = ssid[i];
+        target->beaconBytes = frameBytes;
+        for (i = 0; i < frameBytes; ++i)
+            target->beacon[i] = frame[i];
     }
     return 0;
 }
@@ -312,6 +316,40 @@ int NcmWdiBuildAssocResult(uint8_t *out, uint32_t bytes, const uint8_t bssid[6],
     out[PhyList] = 0x19;
     out[PhyList + 2] = 4;
     out[PhyList + 4] = 6; /* ERP */
+    return 0;
+}
+
+int NcmWdiBuildAssocSuccess(uint8_t *out, uint32_t bytes, const uint8_t bssid[6],
+                             const NcmWdiAssocFrames *frames, uint32_t *written)
+{
+    uint32_t i, j, required = NcmWdiAssocResultBytes;
+    if (!frames || !written)
+        return -1;
+    {
+        const uint8_t *bodies[] = {frames->request, frames->response, frames->beacon};
+        const uint32_t lengths[] = {frames->requestBytes, frames->responseBytes, frames->beaconBytes};
+        const uint32_t minimum[] = {4, 6, 12};
+        for (i = 0; i < 3; ++i) {
+            if (!bodies[i] || lengths[i] < minimum[i] || lengths[i] > NcmWdiAssocBodyMax)
+                return -1;
+            required += 4 + lengths[i];
+        }
+        if (required > bytes || NcmWdiBuildAssocResult(out, bytes, bssid, 0, 0))
+            return -1;
+        required = NcmWdiAssocResultBytes;
+        for (i = 0; i < 3; ++i) {
+            uint32_t length = lengths[i];
+            out[required++] = (uint8_t)(0x2e + i);
+            out[required++] = 0;
+            out[required++] = (uint8_t)length;
+            out[required++] = (uint8_t)(length >> 8);
+            for (j = 0; j < length; ++j)
+                out[required++] = bodies[i][j];
+        }
+    }
+    out[2] = (uint8_t)(required - 4);
+    out[3] = (uint8_t)((required - 4) >> 8);
+    *written = required;
     return 0;
 }
 

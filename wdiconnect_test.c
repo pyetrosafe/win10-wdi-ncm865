@@ -85,6 +85,7 @@ int main(void)
             assert(!NcmWdiSelectPskCcmp(task, sizeof(task), &target));
             assert(target.frequency == 2447 && target.beaconInterval == 100);
             assert(target.ssidBytes == 3 && !memcmp(target.ssid, "abc", 3));
+            assert(target.beaconBytes == sizeof(beacon) && !memcmp(target.beacon, beacon, sizeof(beacon)));
             assert(!memcmp(target.bssid, out.bssid, sizeof(target.bssid)));
             Put32(selection + 4, 4);
             assert(NcmWdiSelectPskCcmp(task, sizeof(task), &target) != 0);
@@ -110,6 +111,12 @@ int main(void)
         uint8_t result[NcmWdiAssocResultBytes];
         uint8_t disconnect[] = {0x36, 0, 8, 0, 2, 0, 0, 0, 0, 1, 3, 0};
         uint8_t peer[6];
+        static const uint8_t request[4] = {1, 0, 10, 0};
+        static const uint8_t response[6] = {1, 0, 0, 0, 1, 0xc0};
+        static const uint8_t beacon[12] = {0};
+        NcmWdiAssocFrames frames = {request, sizeof(request), response, sizeof(response), beacon, sizeof(beacon)};
+        uint8_t complete[NcmWdiAssocResultBytes + 12 + sizeof(request) + sizeof(response) + sizeof(beacon)];
+        uint32_t written;
         assert(NcmWdiBuildAssocResult(result, sizeof(result), bssid, 0, 1) != 0);
         assert(NcmWdiBuildAssocResult(result, sizeof(result), bssid, UINT32_MAX, 1) != 0);
         assert(NcmWdiBuildAssocResult(result, sizeof(result) - 1, bssid, 17, 1) != 0);
@@ -122,6 +129,12 @@ int main(void)
         assert(result[18] == 54 && result[22] == 0x23 && result[23] == 1);
         assert(!NcmWdiBuildAssocResult(result, sizeof(result), bssid, 0, 0));
         assert(!result[18] && !result[22] && !result[44]); /* port authorization remains unset */
+        assert(!NcmWdiBuildAssocSuccess(complete, sizeof(complete), bssid, &frames, &written));
+        assert(written == sizeof(complete) && complete[2] == sizeof(complete) - 4);
+        assert(complete[70] == 0x2e && !memcmp(complete + 74, request, sizeof(request)));
+        assert(complete[78] == 0x2f && !memcmp(complete + 82, response, sizeof(response)));
+        assert(complete[88] == 0x30 && !memcmp(complete + 92, beacon, sizeof(beacon)));
+        assert(NcmWdiBuildAssocSuccess(complete, sizeof(complete) - 1, bssid, &frames, &written));
         assert(!NcmWdiParseDisconnect(disconnect, sizeof(disconnect), peer));
         assert(!memcmp(peer, bssid, sizeof(peer)));
         assert(NcmWdiParseDisconnect(disconnect, sizeof(disconnect) - 1, peer));

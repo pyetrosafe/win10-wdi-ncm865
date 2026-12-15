@@ -24,6 +24,11 @@ static const GUID WdiScanMessage =
 static const GUID WdiConnectMessage =
     {0x19d5fc0b, 0xfd9e, 0x3153, {0x03, 0x76, 0x49, 0xb9, 0x6c, 0x78, 0xe7, 0x62}};
 
+typedef struct {
+    GUID interfaceId;
+    BOOL connect;
+} TraceTarget;
+
 static void OnWdiScanMessage(USHORT id)
 {
     const char *message;
@@ -66,14 +71,14 @@ static void OnWdiConnectMessage(USHORT id)
     fflush(stdout);
 }
 
-static void OnWindowsEvent(const EVENT_RECORD *event, const GUID *target)
+static void OnWindowsEvent(const EVENT_RECORD *event, const TraceTarget *target)
 {
     const GUID *provider = &event->EventHeader.ProviderId;
     const BYTE *data = event->UserData;
     USHORT id = event->EventHeader.EventDescriptor.Id;
     ULONG pointerBytes = event->EventHeader.Flags & EVENT_HEADER_FLAG_32_BIT_HEADER ? 4 : 8;
     ULONG guidOffset = 0, statusOffset = 0;
-    ULONG status, oid;
+    ULONG status, oid = 0;
     GUID interfaceId;
 
     if (IsEqualGUID(provider, &AutoConfigProvider) && (id == 20022 || id == 20023)) {
@@ -88,7 +93,7 @@ static void OnWindowsEvent(const EVENT_RECORD *event, const GUID *target)
         if (event->UserDataLength != statusOffset + 2 * sizeof(ULONG))
             return;
         CopyMemory(&oid, data + statusOffset + sizeof(ULONG), sizeof(oid));
-        if (oid != 0xe4400004)
+        if (oid != 0xe4400004 && (!target->connect || (oid & 0xff000000u) != 0xe4000000u))
             return;
     } else {
         return;
@@ -97,13 +102,16 @@ static void OnWindowsEvent(const EVENT_RECORD *event, const GUID *target)
         (statusOffset && event->UserDataLength < statusOffset + sizeof(status)))
         return;
     CopyMemory(&interfaceId, data + guidOffset, sizeof(interfaceId));
-    if (!IsEqualGUID(&interfaceId, target))
+    if (!IsEqualGUID(&interfaceId, &target->interfaceId))
         return;
     if (!statusOffset) {
         printf("windows-scan-start event=%u\n", id);
     } else {
         CopyMemory(&status, data + statusOffset, sizeof(status));
-        printf("windows-scan event=%u status=0x%08lx\n", id, status);
+        if (oid && target->connect)
+            printf("windows-oid oid=0x%08lx status=0x%08lx\n", oid, status);
+        else
+            printf("windows-scan event=%u status=0x%08lx\n", id, status);
     }
     fflush(stdout);
 }
@@ -118,7 +126,7 @@ static VOID WINAPI OnEvent(PEVENT_RECORD event)
         "htt-peer-event", "peer-delete-timeout", "htt-peer-confirmed", "station-tx-release",
         "station-tx-result", "station-tx-cursors", "station-tx-bank", "station-tx-prepare",
         "tal-receive-prepare", "tal-receive-indicate", "tal-send", "tal-peer-start", "tal-peer-stop",
-        "station-link-closed"
+        "station-link-closed", "station-oid"
     };
     ULONG values[2];
     USHORT id = event->EventHeader.EventDescriptor.Id;
@@ -158,6 +166,7 @@ static int RunWithHostTrace(GUID *target, BOOL wpp, const WCHAR *profile)
         WCHAR name[48];
     } config = {0};
     EVENT_TRACE_LOGFILEW log = {0};
+    TraceTarget filter = {*target, profile != NULL};
     TRACEHANDLE session = 0, trace = INVALID_PROCESSTRACE_HANDLE;
     HANDLE reader = NULL, wlan = NULL;
     ULONG status, wlanVersion;
@@ -196,7 +205,7 @@ static int RunWithHostTrace(GUID *target, BOOL wpp, const WCHAR *profile)
     log.LoggerName = config.name;
     log.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
     log.EventRecordCallback = OnEvent;
-    log.Context = target;
+    log.Context = &filter;
     trace = OpenTraceW(&log);
     if (trace == INVALID_PROCESSTRACE_HANDLE)
         goto finish;
@@ -241,16 +250,16 @@ int wmain(int argc, wchar_t **argv)
     EVENT_TRACE_LOGFILEW log = {0};
     TRACEHANDLE trace;
     ULONG status;
-    GUID target;
+    TraceTarget target = {0};
     if (argc == 3 &&
         (wcscmp(argv[1], L"--host") == 0 || wcscmp(argv[1], L"--host-wpp") == 0) &&
-        SUCCEEDED(CLSIDFromString(argv[2], &target)))
-        return RunWithHostTrace(&target, wcscmp(argv[1], L"--host-wpp") == 0, NULL);
+        SUCCEEDED(CLSIDFromString(argv[2], &target.interfaceId)))
+        return RunWithHostTrace(&target.interfaceId, wcscmp(argv[1], L"--host-wpp") == 0, NULL);
     if (argc == 4 && wcscmp(argv[1], L"--connect-wpp") == 0 &&
-        SUCCEEDED(CLSIDFromString(argv[2], &target)))
-        return RunWithHostTrace(&target, TRUE, argv[3]);
+        SUCCEEDED(CLSIDFromString(argv[2], &target.interfaceId)))
+        return RunWithHostTrace(&target.interfaceId, TRUE, argv[3]);
     if (argc == 4 && wcscmp(argv[1], L"--live") == 0 &&
-        SUCCEEDED(CLSIDFromString(argv[3], &target))) {
+        SUCCEEDED(CLSIDFromString(argv[3], &target.interfaceId))) {
         log.LoggerName = argv[2];
         log.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME;
         log.Context = &target;

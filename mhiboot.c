@@ -5093,6 +5093,10 @@ struct NcmIpcrDiagnosticWorker {
     const NcmWmiStationDatapath *stationDatapath;
     NcmStationLink link;
     UCHAR stationDisconnectBssid[6];
+    UCHAR stationAssocRequest[512];
+    UCHAR stationAssocResponse[NcmWdiAssocBodyMax];
+    ULONG stationAssocRequestBytes;
+    ULONG stationAssocResponseBytes;
     PVOID stationContext;
     ULONG scanSequence;
     ULONG scanTimeMs;
@@ -5221,6 +5225,8 @@ typedef struct {
     BOOLEAN txDone;
     BOOLEAN responseReceived;
     NcmDot11AssocRates rates;
+    PUCHAR responseBody;
+    ULONG responseBodyBytes;
 } NcmMgmtExchange;
 
 enum { NcmStationListenInterval = 10 };
@@ -5244,8 +5250,13 @@ static BOOLEAN NcmMatchManagementExchange(PVOID context, const UCHAR *frame,
             : NcmDot11MatchAuthResponse(frame + rx.offset, rx.bytes, exchange->target->bssid,
                                         exchange->mac, &exchange->dot11Status);
         exchange->responseReceived = match == 0;
-        if (exchange->responseReceived && exchange->association && !exchange->dot11Status)
+        if (exchange->responseReceived && exchange->association && !exchange->dot11Status) {
             (void)NcmDot11ParseAssocRates(frame + rx.offset, rx.bytes, &exchange->rates);
+            if (rx.bytes >= 24 && rx.bytes - 24 <= NcmWdiAssocBodyMax) {
+                exchange->responseBodyBytes = rx.bytes - 24;
+                RtlCopyMemory(exchange->responseBody, frame + rx.offset + 24, exchange->responseBodyBytes);
+            }
+        }
     }
     return exchange->txDone && (exchange->firmwareStatus || exchange->responseReceived);
 }
@@ -5269,6 +5280,8 @@ static NTSTATUS NcmExchangeManagement(NcmIpcrDiagnosticWorker *worker, BOOLEAN a
     exchange.mac = worker->stationMac;
     exchange.association = association;
     exchange.pdev = worker->wire->vdevPdevId;
+    if (association)
+        exchange.responseBody = worker->stationAssocResponse;
     if (NcmMgmtTxReserve(&resources->managementTx, &slot, &exchange.descriptor))
         return STATUS_INSUFFICIENT_RESOURCES;
     frame = resources->contexts.arena + FramesOffset + slot * FrameCapacity;
@@ -5288,6 +5301,11 @@ static NTSTATUS NcmExchangeManagement(NcmIpcrDiagnosticWorker *worker, BOOLEAN a
     }
     if (NcmMgmtTxPublish(&resources->managementTx, slot, exchange.descriptor))
         return STATUS_INVALID_DEVICE_STATE;
+    if (association) {
+        C_ASSERT(FrameCapacity <= sizeof(worker->stationAssocRequest));
+        worker->stationAssocRequestBytes = (ULONG)length - 24;
+        RtlCopyMemory(worker->stationAssocRequest, frame + 24, worker->stationAssocRequestBytes);
+    }
     reply.match = NcmMatchManagementExchange;
     reply.context = &exchange;
     status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker, worker->dump,
@@ -5309,6 +5327,8 @@ static NTSTATUS NcmExchangeManagement(NcmIpcrDiagnosticWorker *worker, BOOLEAN a
         if (rates)
             *rates = exchange.rates;
     }
+    if (association)
+        worker->stationAssocResponseBytes = exchange.responseBodyBytes;
     if (status == STATUS_SUCCESS && (exchange.dot11Status || exchange.firmwareStatus))
         return STATUS_CONNECTION_REFUSED;
     if (status == STATUS_IO_TIMEOUT && reply.transferComplete && exchange.txDone &&
@@ -5860,7 +5880,10 @@ static NTSTATUS NcmAssociateStation(NcmIpcrDiagnosticWorker *worker)
             goto failedTransport;
         attempt->exchangeStatus = status;
         if (attempt->stage == 8) {
-            NDIS_STATUS ready = worker->stationDatapath->start(worker->stationContext, target->bssid);
+            NcmWdiAssocFrames frames = {worker->stationAssocRequest, worker->stationAssocRequestBytes,
+                                       worker->stationAssocResponse, worker->stationAssocResponseBytes,
+                                       target->beacon, target->beaconBytes};
+            NDIS_STATUS ready = worker->stationDatapath->start(worker->stationContext, target->bssid, &frames);
             NcmTraceWdi(NcmTraceTalPeerStart, (ULONG)ready, 0);
             if (ready == NDIS_STATUS_SUCCESS) {
                 link->datapath = worker->stationDatapath;
@@ -5947,6 +5970,10 @@ static VOID NcmIpcrWorkerCompleteStation(NcmIpcrDiagnosticWorker *worker,
     worker->stationAttempt = NULL;
     RtlSecureZeroMemory(&worker->stationTarget, sizeof(worker->stationTarget));
     RtlSecureZeroMemory(worker->stationDisconnectBssid, sizeof(worker->stationDisconnectBssid));
+    RtlSecureZeroMemory(worker->stationAssocRequest, worker->stationAssocRequestBytes);
+    RtlSecureZeroMemory(worker->stationAssocResponse, worker->stationAssocResponseBytes);
+    worker->stationAssocRequestBytes = 0;
+    worker->stationAssocResponseBytes = 0;
     KeReleaseSpinLock(&worker->stationLock, irql);
     if (complete)
         complete(context, status);

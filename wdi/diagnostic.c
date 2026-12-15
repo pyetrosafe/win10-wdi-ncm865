@@ -1068,16 +1068,32 @@ static VOID NcmWriteStationAttempt(HANDLE key, const NcmStationAttempt *attempt)
         ZwSetValueKey(key, &name, 0, REG_BINARY, (PVOID)metrics, sizeof(metrics));
 }
 
-static VOID NcmWdiIndicateAssocResult(NcmAdapter *adapter, WDI_PORT_ID port, const UCHAR bssid[6],
-                                      ULONG dot11Status, BOOLEAN duringAuthentication)
+static BOOLEAN NcmWdiIndicateAssocResult(NcmAdapter *adapter, WDI_PORT_ID port, const UCHAR bssid[6],
+                                         ULONG dot11Status, BOOLEAN duringAuthentication,
+                                         const NcmWdiAssocFrames *frames)
 {
     NDIS_STATUS_INDICATION indication = {0};
     WDI_MESSAGE_HEADER header = {0};
-    UCHAR bytes[sizeof(header) + NcmWdiAssocResultBytes];
+    UCHAR local[sizeof(header) + NcmWdiAssocResultBytes];
+    PUCHAR bytes = local;
+    UINT capacity = sizeof(local);
+    uint32_t written = NcmWdiAssocResultBytes;
+    BOOLEAN succeeded = FALSE;
 
-    if (NcmWdiBuildAssocResult(bytes + sizeof(header), NcmWdiAssocResultBytes, bssid,
-                               dot11Status, duringAuthentication))
-        return;
+    if (frames) {
+        if (frames->requestBytes > NcmWdiAssocBodyMax || frames->responseBytes > NcmWdiAssocBodyMax ||
+            frames->beaconBytes > NcmWdiAssocBodyMax)
+            return FALSE;
+        capacity += 12 + frames->requestBytes + frames->responseBytes + frames->beaconBytes;
+        bytes = NdisAllocateMemoryWithTagPriority(adapter->handle, capacity, 'cmcN', NormalPoolPriority);
+        if (!bytes)
+            return FALSE;
+        if (NcmWdiBuildAssocSuccess(bytes + sizeof(header), capacity - sizeof(header), bssid, frames, &written))
+            goto cleanup;
+    } else if (NcmWdiBuildAssocResult(bytes + sizeof(header), NcmWdiAssocResultBytes, bssid,
+                                     dot11Status, duringAuthentication)) {
+        return FALSE;
+    }
     header.PortId = port;
     RtlCopyMemory(bytes, &header, sizeof(header));
     indication.Header.Type = NDIS_OBJECT_TYPE_STATUS_INDICATION;
@@ -1087,9 +1103,14 @@ static VOID NcmWdiIndicateAssocResult(NcmAdapter *adapter, WDI_PORT_ID port, con
     indication.PortNumber = NDIS_DEFAULT_PORT_NUMBER;
     indication.StatusCode = NDIS_STATUS_WDI_INDICATION_ASSOCIATION_RESULT;
     indication.StatusBuffer = bytes;
-    indication.StatusBufferSize = sizeof(bytes);
+    indication.StatusBufferSize = written + sizeof(header);
     NdisMIndicateStatusEx(adapter->handle, &indication);
-    RtlSecureZeroMemory(bytes, sizeof(bytes));
+    succeeded = TRUE;
+cleanup:
+    RtlSecureZeroMemory(bytes, capacity);
+    if (bytes != local)
+        NdisFreeMemory(bytes, capacity, 0);
+    return succeeded;
 }
 
 static VOID NcmWdiStationComplete(PVOID context, NTSTATUS status)
@@ -1151,8 +1172,8 @@ static VOID NcmWdiStationComplete(PVOID context, NTSTATUS status)
     else if (task == NcmStationConnect) {
         if (status != STATUS_CANCELLED && (attempt.stage == 4 || attempt.stage == 5) &&
             attempt.dot11Status && attempt.dot11Status <= 0xffff)
-            NcmWdiIndicateAssocResult(adapter, header.PortId, bssid, attempt.dot11Status,
-                                      attempt.stage == 4);
+            (void)NcmWdiIndicateAssocResult(adapter, header.PortId, bssid, attempt.dot11Status,
+                                            attempt.stage == 4, NULL);
         RtlSecureZeroMemory(bssid, sizeof(bssid));
         indication.StatusCode = NDIS_STATUS_WDI_INDICATION_CONNECT_COMPLETE;
         NcmTraceWdi(NcmTraceConnectComplete, header.Status, attempt.stage);
@@ -1169,7 +1190,7 @@ static VOID NcmWdiStationComplete(PVOID context, NTSTATUS status)
     NdisMIndicateStatusEx(adapter->handle, &indication);
 }
 
-static VOID NcmWdiStationPeerReady(PVOID context, const UCHAR bssid[6])
+static BOOLEAN NcmWdiStationPeerReady(PVOID context, const UCHAR bssid[6], const NcmWdiAssocFrames *frames)
 {
     NcmAdapter *adapter = context;
     KIRQL irql;
@@ -1179,12 +1200,12 @@ static VOID NcmWdiStationPeerReady(PVOID context, const UCHAR bssid[6])
     if (adapter->portClosing || !adapter->portTaskPending || adapter->portTask != NcmStationConnect ||
         adapter->stationAssocReported) {
         KeReleaseSpinLock(&adapter->portLock, irql);
-        return;
+        return FALSE;
     }
     adapter->stationAssocReported = TRUE;
     port = adapter->portTaskHeader.PortId;
     KeReleaseSpinLock(&adapter->portLock, irql);
-    NcmWdiIndicateAssocResult(adapter, port, bssid, 0, FALSE);
+    return NcmWdiIndicateAssocResult(adapter, port, bssid, 0, FALSE, frames);
 }
 
 static NcmTal *NcmReferenceStationTal(NcmAdapter *adapter, BOOLEAN stopping)
@@ -1200,15 +1221,17 @@ static NcmTal *NcmReferenceStationTal(NcmAdapter *adapter, BOOLEAN stopping)
     return tal;
 }
 
-static NDIS_STATUS NcmWdiStationDatapathStart(PVOID context, const UCHAR bssid[6])
+static NDIS_STATUS NcmWdiStationDatapathStart(PVOID context, const UCHAR bssid[6], const NcmWdiAssocFrames *frames)
 {
     NcmTal *tal = NcmReferenceStationTal(context, FALSE);
     NDIS_STATUS status;
     if (!tal)
         return NDIS_STATUS_ADAPTER_NOT_READY;
     status = NcmTalStartStation(tal, bssid);
-    if (status == NDIS_STATUS_SUCCESS)
-        NcmWdiStationPeerReady(context, bssid);
+    if (status == NDIS_STATUS_SUCCESS && !NcmWdiStationPeerReady(context, bssid, frames)) {
+        (void)NcmTalStopStation(tal);
+        status = NDIS_STATUS_FAILURE;
+    }
     ExReleaseRundownProtection(&tal->receiveAccess);
     return status;
 }
@@ -1889,6 +1912,9 @@ NcmOid(NDIS_HANDLE context, PNDIS_OID_REQUEST request)
         NcmTraceWdi(NcmTraceScanOid, status, request->RequestType);
     if (oid == OID_WDI_ABORT_TASK)
         NcmTraceWdi(NcmTraceScanAbort, status, request->RequestType);
+    if (request->RequestType == NdisRequestMethod && oid != OID_WDI_TASK_SCAN &&
+        (oid & 0xff000000u) == 0xe4000000u)
+        NcmTraceWdi(NcmTraceStationOid, (ULONG)status, oid);
     if (oid && status == NDIS_STATUS_NOT_SUPPORTED) {
         InterlockedCompareExchange(&adapter->firstUnsupportedOid, (LONG)oid, 0);
     }
