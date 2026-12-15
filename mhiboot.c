@@ -5484,7 +5484,7 @@ static ULONG NcmTraceStationReceive(NcmIpcrDiagnosticWorker *worker,
                         ++copied;
                         if (worker->stationReceive) {
                             NDIS_STATUS status = worker->stationReceive(worker->stationContext,
-                                resources->stationRxFrame, frameBytes);
+                                worker->stationTarget.bssid, resources->stationRxFrame, frameBytes);
                             NcmTraceWdi(NcmTraceTalReceiveIndicate, (ULONG)status, frameBytes);
                         }
                         RtlSecureZeroMemory(resources->stationRxFrame, frameBytes);

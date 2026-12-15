@@ -1,7 +1,7 @@
 #include "tal.h"
 
-enum { NcmTalReceiveBytes = 2304 };
-static const WDI_PEER_ID NcmReceiveAnyPeer = (WDI_PEER_ID)0xffff;
+enum { NcmTalReceiveBytes = 2304, NcmTalStationPort = 0, NcmTalStationPeer = 1 };
+enum { NcmTalPeerIdle, NcmTalPeerActive, NcmTalPeerDeleting, NcmTalPeerUnavailable };
 
 static VOID NcmFreeReceive(NcmTal *tal, PNET_BUFFER_LIST nbl)
 {
@@ -32,7 +32,7 @@ static PNET_BUFFER_LIST NcmTakeReceive(NcmTal *tal, BOOLEAN flushing)
     return nbl;
 }
 
-NDIS_STATUS NcmTalIndicateReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes)
+static NDIS_STATUS NcmIndicateReceiveNbl(NcmTal *tal, const UCHAR *frame, ULONG bytes)
 {
     PNET_BUFFER_LIST nbl;
     PMDL mdl;
@@ -41,13 +41,6 @@ NDIS_STATUS NcmTalIndicateReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes)
     NDIS_STATUS status = NDIS_STATUS_RESOURCES;
     KIRQL irql;
     ULONG resumes;
-    if (!tal || !frame || bytes < 24 || bytes > NcmTalReceiveBytes)
-        return NDIS_STATUS_INVALID_PARAMETER;
-    if (InterlockedCompareExchange(&tal->removed, 0, 0))
-        return NDIS_STATUS_ADAPTER_REMOVED;
-    if (!tal->api->AllocateWiFiFrameMetaData || !tal->api->FreeWiFiFrameMetaData ||
-        !tal->api->RxInorderDataIndication)
-        return NDIS_STATUS_NOT_SUPPORTED;
     if (!ExAcquireRundownProtection(&tal->receiveAccess))
         return NDIS_STATUS_ADAPTER_NOT_READY;
     data = NdisAllocateMemoryWithTagPriority(tal->adapter, bytes, 'RmcN', NormalPoolPriority);
@@ -83,7 +76,7 @@ NDIS_STATUS NcmTalIndicateReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes)
 
     status = NDIS_STATUS_NOT_ACCEPTED;
     tal->api->RxInorderDataIndication(tal->dataPathHandle,
-        WDI_RX_INDICATION_PASSIVE_WITH_LOW_RESOURCES, NcmReceiveAnyPeer,
+        WDI_RX_INDICATION_PASSIVE_WITH_LOW_RESOURCES, NcmTalStationPeer,
         WDI_EXT_TID_UNKNOWN, NULL, &status);
     KeAcquireSpinLock(&tal->receiveLock, &irql);
     if (status == NDIS_STATUS_PAUSED && resumes == tal->receiveResumes)
@@ -106,6 +99,42 @@ freeData:
 releaseAccess:
     ExReleaseRundownProtection(&tal->receiveAccess);
     return status;
+}
+
+NDIS_STATUS NcmTalIndicateReceive(NcmTal *tal, const UCHAR bssid[6], const UCHAR *frame, ULONG bytes)
+{
+    WDI_MAC_ADDRESS peer;
+    NDIS_STATUS status, deleted = NDIS_STATUS_FAILURE;
+    LARGE_INTEGER timeout;
+
+    C_ASSERT(sizeof(peer) == 6);
+    if (!tal || !bssid || (bssid[0] & 1) || !frame || bytes < 24 || bytes > NcmTalReceiveBytes)
+        return NDIS_STATUS_INVALID_PARAMETER;
+    if (InterlockedCompareExchange(&tal->removed, 0, 0))
+        return NDIS_STATUS_ADAPTER_REMOVED;
+    if (!tal->api->AllocateWiFiFrameMetaData || !tal->api->FreeWiFiFrameMetaData ||
+        !tal->api->RxInorderDataIndication || !tal->api->PeerCreateIndication ||
+        !tal->api->PeerDeleteIndication)
+        return NDIS_STATUS_NOT_SUPPORTED;
+    if (InterlockedCompareExchange(&tal->receivePeerState, NcmTalPeerActive,
+                                    NcmTalPeerIdle) != NcmTalPeerIdle)
+        return NDIS_STATUS_ADAPTER_NOT_READY;
+    RtlCopyMemory(&peer, bssid, sizeof(peer));
+    tal->api->PeerCreateIndication(tal->dataPathHandle, NcmTalStationPort, NcmTalStationPeer, peer);
+    status = NcmIndicateReceiveNbl(tal, frame, bytes);
+
+    KeClearEvent(&tal->receivePeerDeleted);
+    InterlockedExchange(&tal->receivePeerState, NcmTalPeerDeleting);
+    tal->api->PeerDeleteIndication(tal->dataPathHandle, NcmTalStationPort, NcmTalStationPeer, &deleted);
+    if (deleted == NDIS_STATUS_PENDING) {
+        timeout.QuadPart = -500LL * 10000;
+        if (KeWaitForSingleObject(&tal->receivePeerDeleted, Executive, KernelMode, FALSE, &timeout) != STATUS_SUCCESS)
+            return NDIS_STATUS_ADAPTER_NOT_READY;
+    } else {
+        InterlockedExchange(&tal->receivePeerState,
+                            deleted == NDIS_STATUS_SUCCESS ? NcmTalPeerIdle : NcmTalPeerUnavailable);
+    }
+    return deleted == NDIS_STATUS_SUCCESS || deleted == NDIS_STATUS_PENDING ? status : deleted;
 }
 
 /* TX handlers remain fail-closed until the worker carries host traffic. */
@@ -235,7 +264,7 @@ static VOID NcmRxRestart(TAL_TXRX_HANDLE ctx, WDI_PORT_ID port)
 static VOID NcmRxGetMpdus(TAL_TXRX_HANDLE ctx, WDI_PEER_ID peer,
                           WDI_EXTENDED_TID tid, PNET_BUFFER_LIST *nbl)
 {
-    *nbl = peer == NcmReceiveAnyPeer && tid == WDI_EXT_TID_UNKNOWN ? NcmTakeReceive(ctx, FALSE) : NULL;
+    *nbl = peer == NcmTalStationPeer && tid == WDI_EXT_TID_UNKNOWN ? NcmTakeReceive(ctx, FALSE) : NULL;
 }
 
 static VOID NcmRxReturnFrames(TAL_TXRX_HANDLE ctx, PNET_BUFFER_LIST nbl)
@@ -337,9 +366,10 @@ static VOID NcmTalPeerConfig(TAL_TXRX_HANDLE ctx, WDI_PORT_ID port,
 static VOID NcmTalPeerDeleteConfirm(TAL_TXRX_HANDLE ctx, WDI_PORT_ID port,
                                     WDI_PEER_ID peer)
 {
-    UNREFERENCED_PARAMETER(ctx);
-    UNREFERENCED_PARAMETER(port);
-    UNREFERENCED_PARAMETER(peer);
+    NcmTal *tal = ctx;
+    if (port == NcmTalStationPort && peer == NcmTalStationPeer &&
+        InterlockedCompareExchange(&tal->receivePeerState, NcmTalPeerIdle, NcmTalPeerDeleting) == NcmTalPeerDeleting)
+        KeSetEvent(&tal->receivePeerDeleted, IO_NO_INCREMENT, FALSE);
 }
 
 _IRQL_requires_(PASSIVE_LEVEL)
@@ -374,6 +404,7 @@ NcmTalInitialize(NDIS_HANDLE adapterHandle, NDIS_HANDLE path, PNDIS_WDI_DATA_API
     data->talStartCalls = startCalls;
     ExInitializeRundownProtection(&data->receiveAccess);
     KeInitializeSpinLock(&data->receiveLock);
+    KeInitializeEvent(&data->receivePeerDeleted, NotificationEvent, FALSE);
     pool.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
     pool.Header.Revision = NET_BUFFER_LIST_POOL_PARAMETERS_REVISION_1;
     pool.Header.Size = NDIS_SIZEOF_NET_BUFFER_LIST_POOL_PARAMETERS_REVISION_1;

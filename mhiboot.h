@@ -656,7 +656,7 @@ NTSTATUS NcmIpcrWorkerStart(NcmBootResources *resources, volatile LONG *stopFlag
                             VOID (*completed)(PVOID), PVOID completedContext,
                             NcmIpcrDiagnosticWorker **result);
 typedef VOID (*NcmWmiStationComplete)(PVOID context, NTSTATUS status);
-typedef NDIS_STATUS (*NcmWmiStationReceive)(PVOID context, const UCHAR *frame, ULONG bytes);
+typedef NDIS_STATUS (*NcmWmiStationReceive)(PVOID context, const UCHAR bssid[6], const UCHAR *frame, ULONG bytes);
 typedef enum {
     NcmStationCreate,
     NcmStationDelete,

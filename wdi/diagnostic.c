@@ -1151,7 +1151,8 @@ static VOID NcmWdiStationComplete(PVOID context, NTSTATUS status)
     NdisMIndicateStatusEx(adapter->handle, &indication);
 }
 
-static NDIS_STATUS NcmWdiIndicateStationReceive(PVOID context, const UCHAR *frame, ULONG bytes)
+static NDIS_STATUS NcmWdiIndicateStationReceive(PVOID context, const UCHAR bssid[6],
+                                               const UCHAR *frame, ULONG bytes)
 {
     NcmAdapter *adapter = context;
     NcmTal *tal;
@@ -1165,7 +1166,7 @@ static NDIS_STATUS NcmWdiIndicateStationReceive(PVOID context, const UCHAR *fram
         return NDIS_STATUS_ADAPTER_NOT_READY;
     }
     KeReleaseSpinLock(&adapter->portLock, irql);
-    status = NcmTalIndicateReceive(tal, frame, bytes);
+    status = NcmTalIndicateReceive(tal, bssid, frame, bytes);
     ExReleaseRundownProtection(&tal->receiveAccess);
     return status;
 }

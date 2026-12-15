@@ -18,6 +18,8 @@ typedef struct NcmTal {
     BOOLEAN receiveStopped;
     BOOLEAN receivePaused;
     ULONG receiveResumes;
+    volatile LONG receivePeerState;
+    KEVENT receivePeerDeleted;
     volatile LONG removed;
     /* Scalar counters only; safe to log without redaction. */
     volatile LONG txDataSendCalls;
@@ -40,7 +42,7 @@ VOID
 NcmTalDeinitialize(TAL_TXRX_HANDLE tal);
 
 /* Indicate one received MSDU while the worker holds receiveAccess. */
-NDIS_STATUS NcmTalIndicateReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes);
+NDIS_STATUS NcmTalIndicateReceive(NcmTal *tal, const UCHAR bssid[6], const UCHAR *frame, ULONG bytes);
 
 /* Surprise-removal signal from the adapter: fail every handler promptly. */
 VOID NcmTalMarkRemoved(TAL_TXRX_HANDLE tal);
