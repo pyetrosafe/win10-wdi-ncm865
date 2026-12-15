@@ -72,11 +72,11 @@
   - `build.cmd` compila e liga os dois módulos; todos os 16 testes offline passam.
 - **Novo em `v0.100.1` (offline):** serialização WMI de associação de peer legada e de TX de gerenciamento, validação de conclusão, estado de posse DMA por descritor e parser limitado de candidato WDI. A resposta de associação verifica limites HTC/TLV. As capturas são apagadas antes da persistência; o coletor rejeita formato antigo. Os testes passaram; nenhum comando novo foi enviado ao hardware.
 - **Próximo Passo Imediato:**
-  - Validar a pausa PnP e a varredura da v0.100.65 em hardware. Correlacionar OID, publicação CE3, eventos WMI e conclusão no ETW.
-  - Em rede própria de 2,4 GHz, validar o TX de gerenciamento, autenticação e associação WPA2-PSK/CCMP pela porta WDI.
+  - Atualizar a partir da v0.100.65 e observar a conclusão da pausa PnP durante a instalação.
+  - Em rede própria de 2,4 GHz, validar o TX de gerenciamento, autenticação, associação WPA2-PSK/CCMP e entrada EAPOL na versão preparada.
   - Negociar capacidades para `WMI_PEER_ASSOC_COMPLETE` e `VDEV_UP`; implementar EAPOL e quadros TAL TX/RX, chaves PTK/GTK e autorização do peer.
   - Verificar DHCP e tráfego pela NCM865, além de falhas de boot WLFW, reset, remoção concorrente e wrap.
-- **Estado físico atual:** a v0.100.65 está selecionada para a próxima enumeração. O PCIe segue sem a NCM865 presente e a coleta agendada aguarda sua chegada. O build local mais recente é v0.100.74.
+- **Estado físico atual:** a v0.100.65 carregou com Código 0 e listou três redes em três varreduras confirmadas por WDI e WMI. A varredura foi marcada no plano. O build local mais recente é v0.100.74.
 
 ---
 
@@ -1929,3 +1929,5 @@ nem testado em hardware.
 **v0.100.74 — identificação de EAPOL no RX:** a sonda só consulta o conteúdo do buffer depois de resolver o descritor REO contra a tabela do host. Confere o bit de conclusão, os indicadores de erro, o comprimento e o preenchimento WCN7850. Reconhece EAPOL em Ethernet II e Native Wi-Fi e registra apenas contagens. Build, assinatura, Inf2Cat, leitor ETW e 29 testes passaram. A entrega ao TAL continua pendente.
 
 **Teste físico da v0.100.65:** após a seleção com Código 45, o serviço do miniport foi confirmado em estado `Stopped`. Uma nova tentativa de enumeração pode então começar por reinício normal com a v0.100.65 já selecionada e sem precisar pausar o miniport antigo. A coleta periódica permanece registrada para o retorno do dispositivo.
+
+**v0.100.65 — varredura confirmada em hardware:** após reinício com o miniport antigo parado, a NCM865 enumerou no PCIe com Código 0. A coleta agendada e duas repetições explícitas registraram envio de OID ao miniport, conclusão WMI, indicação WDI e evento WLAN AutoConfig de sucesso. Cada execução retornou três redes. Marquei a varredura nas duas cópias do plano. A conexão e o acesso à internet seguem pendentes.
