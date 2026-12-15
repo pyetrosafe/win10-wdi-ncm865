@@ -4,9 +4,10 @@
 - **Conexão:** o serviço WLAN aceitou a solicitação com a v0.100.77. A tentativa terminou com evento 8002, razão 163851, interface desconectada, sem gateway e sem métrica do worker de associação. O perfil manual foi criado no armazenamento WLAN do Windows.
 - **v0.100.80 em hardware:** código PnP 0, varredura preservada e OID de conexão aceito em 2447 MHz. A sonda expirou na etapa 3 (`WMI_VDEV_START`) com `0xC00000B5`.
 - **v0.100.81 em hardware:** o reinício normal recuperou o PnP código 0 e a varredura após a falha WLFW. A métrica persistida avançou para a etapa 5, confirmando que a autenticação retornou sucesso e o pedido de associação expirou. O perfil manual estava ausente na consulta e a nova chamada WLAN retornou 87.
-- **v0.100.82:** identifica separadamente consumo CE3, conclusão do envio e resposta 802.11. Aceita retransmissões de respostas válidas. A ausência da resposta permite limpar a tentativa apenas se as duas confirmações de transporte existirem. Build, leitor ETW, assinatura, catálogo e 29 testes passaram.
+- **v0.100.82 em hardware:** PnP 0, `VDEV_START` confirmado, autenticação e associação 802.11 com status 0, AID recebido e um quadro EAPOL em REO. A sonda expirou durante a limpeza. O Windows permaneceu desconectado.
+- **v0.100.83:** converte a entrada EAPOL em quadro 802.11 para a futura entrega TAL, validando o AP e a estação e apagando a cópia de diagnóstico. Registra o status de cada comando de limpeza. Build, leitor ETW, assinatura, catálogo e 29 testes passaram.
 - **Plano:** detecção, ativação e varredura verificadas. Associação e tráfego pela NCM865 seguem pendentes.
-- **Próxima validação:** testar as confirmações de associação e a limpeza da v0.100.82. Manter a associação exige entrega TAL, instalação de chaves e autorização do peer.
+- **Próxima validação:** conferir a conversão do EAPOL real e o comando que expira na limpeza. Manter a associação exige entrega TAL, instalação de chaves e autorização do peer.
 
 ---
 
@@ -1966,3 +1967,7 @@ nem testado em hardware.
 **v0.100.81 após reinício:** a coleta de inicialização confirmou PnP 0, interface WLAN e conclusão WMI/WLAN da varredura. A métrica persistida passou da etapa 3 para a etapa 5 com status `0xC00000B5`, indicando sucesso no início do vdev e na autenticação antes do timeout na associação. Uma chamada posterior retornou 87 e não criou uma tentativa nova, pois o perfil manual estava ausente no escopo consultado.
 
 **v0.100.82 — confirmações dos quadros de associação:** o ETW registra consumo CE3, conclusão de TX e resposta 802.11, com códigos escalares. Aceita o bit Retry na resposta de autenticação e associação sem afrouxar a validação dos endereços. Quando apenas a resposta pelo ar falta, o worker encerra o vdev e preserva a sessão se o transporte e a limpeza estiverem confirmados. Build, leitor ETW, assinatura, catálogo e 29 scripts passaram.
+
+**v0.100.82 — associação 802.11 em hardware:** a instalação a quente manteve PnP 0. A tentativa confirmou o início do vdev, recebeu autenticação e associação com código 802.11 zero, recebeu AID e avançou até o `VDEV_UP`. O REO forneceu um quadro EAPOL válido. A sonda expirou na limpeza com `0xC00000B5`, sem completar a conexão WLAN. A associação e a internet seguem abertas no plano.
+
+**v0.100.83 — cópia EAPOL e limpeza do vdev:** a sonda valida os endereços da estação e do AP, verifica o tamanho EAPOL e preserva o quadro Native Wi-Fi ou converte Ethernet II em 802.11 com LLC/SNAP. A cópia de diagnóstico é apagada antes do retorno. O ETW registra a contagem e os códigos de `VDEV_DOWN`, `VDEV_STOP` e `PEER_DELETE`. Build, leitor ETW, assinatura, catálogo e 29 scripts passaram.

@@ -114,7 +114,7 @@ static VOID WINAPI OnEvent(PEVENT_RECORD event)
         "unknown", "scan-oid", "scan-rejected", "scan-published",
         "scan-firmware", "scan-result", "scan-indicated", "scan-abort", "reo-receive", "reo-eapol",
         "scan-channel", "connect-oid", "connect-complete", "vdev-start-response", "vdev-start-timeout",
-        "auth-exchange", "assoc-exchange", "mgmt-tx-completion"
+        "auth-exchange", "assoc-exchange", "mgmt-tx-completion", "wdi-eapol", "station-cleanup"
     };
     ULONG values[2];
     USHORT id = event->EventHeader.EventDescriptor.Id;

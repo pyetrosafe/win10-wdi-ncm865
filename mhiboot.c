@@ -4514,6 +4514,7 @@ struct NcmBootResources {
     ULONG scanChannelCount;
     NcmMgmtTxState managementTx;
     NcmRxRecord rxRecords[NcmRxBufferCount];
+    UCHAR stationRxFrame[NcmRxBufferBytes + 18]; // 802.3 to three-address 802.11 + SNAP
 };
 
 static ULONG NcmCe2HoldMs(const NcmBootResources *resources)
@@ -5311,11 +5312,12 @@ static BOOLEAN NcmReadReoSnapshot(NcmBootResources *resources, ULONG ring,
 
 // These buffers belong to the host after REO completion. Inspect the format
 // and protocol only; leave the consumers and refill producer unchanged.
-static VOID NcmTraceStationReceive(NcmBootResources *resources,
+static VOID NcmTraceStationReceive(NcmIpcrDiagnosticWorker *worker,
                                    const ULONG previous[NcmReoDestinationRings])
 {
     enum { SampleLimit = 16 };
-    ULONG ring, sampled = 0, valid = 0, eapol = 0;
+    NcmBootResources *resources = worker->resources;
+    ULONG ring, sampled = 0, valid = 0, eapol = 0, copied = 0;
     for (ring = 0; ring < NcmReoDestinationRings && sampled < SampleLimit; ++ring) {
         NcmReoSnapshot snapshot;
         ULONG cursor = previous[ring];
@@ -5337,8 +5339,16 @@ static VOID NcmTraceStationReceive(NcmBootResources *resources,
                 if (contexts->dpExtraArena && offset <= contexts->dpExtraBytes &&
                     record->bytes <= contexts->dpExtraBytes - offset &&
                     NcmRxReadMsdu(contexts->dpExtraArena + (SIZE_T)offset, record->bytes,
-                                   bytes, &msdu) == 0 && NcmRxIsEapol(&msdu))
+                                   bytes, &msdu) == 0 && NcmRxIsEapol(&msdu)) {
+                    ULONG frameBytes = NcmRxCopyStationEapol(resources->stationRxFrame,
+                        sizeof(resources->stationRxFrame), &msdu, worker->stationMac,
+                        worker->stationTarget.bssid);
                     ++eapol;
+                    if (frameBytes) {
+                        ++copied;
+                        RtlSecureZeroMemory(resources->stationRxFrame, frameBytes);
+                    }
+                }
             }
             ++sampled;
             cursor = (cursor + NcmReoDestinationWords) % snapshot.words;
@@ -5346,6 +5356,7 @@ static VOID NcmTraceStationReceive(NcmBootResources *resources,
     }
     NcmTraceWdi(NcmTraceReoReceive, valid, sampled);
     NcmTraceWdi(NcmTraceReoEapol, eapol, valid);
+    NcmTraceWdi(NcmTraceWdiEapol, copied, eapol);
 }
 
 static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
@@ -5437,10 +5448,11 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
             goto failedTransport;
         attempt->exchangeStatus = status;
         if (attempt->stage == 8) {
-            NcmTraceStationReceive(resources, initialRx);
+            NcmTraceStationReceive(worker, initialRx);
             status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker,
                                            worker->dump, wire, 0x5007, down,
                                            RTL_NUMBER_OF(down), NULL);
+            NcmTraceWdi(NcmTraceStationCleanup, (ULONG)status, 0x5007);
             if (status != STATUS_SUCCESS) {
                 attempt->cleanupStatus = status;
                 return status;
@@ -5448,6 +5460,7 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
         }
         status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker, worker->dump,
                                        wire, 0x5006, stop, RTL_NUMBER_OF(stop), &stopReply);
+        NcmTraceWdi(NcmTraceStationCleanup, (ULONG)status, 0x5006);
         if (status != STATUS_SUCCESS) {
             attempt->cleanupStatus = status;
             return status;
@@ -5456,6 +5469,7 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
     // WCN7850 deletes a station peer after stopping the vdev.
     status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker, worker->dump,
                                    wire, 0x6002, remove, RTL_NUMBER_OF(remove), &removeReply);
+    NcmTraceWdi(NcmTraceStationCleanup, (ULONG)status, 0x6002);
     attempt->cleanupStatus = status;
     if (status != STATUS_SUCCESS)
         return status;

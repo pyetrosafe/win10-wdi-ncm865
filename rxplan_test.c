@@ -2,6 +2,7 @@
 #include "httplan.h"
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 
 int main(void)
 {
@@ -79,6 +80,36 @@ int main(void)
         assert(NcmRxIsEapol(&msdu));
         payload[1] |= 0x40;
         assert(!NcmRxIsEapol(&msdu));
+    }
+    {
+        static const uint8_t sta[] = {2, 0, 0, 0, 0, 1};
+        static const uint8_t ap[] = {2, 0, 0, 0, 0, 2};
+        static const uint8_t snap[] = {0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e};
+        uint8_t eth[24] = {0}, native[48], copy[48];
+        NcmRxMsdu msdu = {eth, sizeof(eth), 2};
+        memcpy(eth, sta, sizeof(sta));
+        memcpy(eth + 6, ap, sizeof(ap));
+        eth[12] = 0x88; eth[13] = 0x8e;
+        eth[14] = 2; eth[15] = 3; eth[17] = 3;
+        eth[18] = 0x17; eth[19] = 0x18; eth[20] = 0x19;
+        memset(native, 0xa5, sizeof(native));
+        assert(NcmRxCopyStationEapol(native, 38, &msdu, sta, ap) == 0);
+        assert(native[0] == 0xa5);
+        assert(NcmRxCopyStationEapol(native, sizeof(native), &msdu, sta, ap) == 39);
+        assert(native[0] == 8 && native[1] == 2 && !memcmp(native + 4, sta, sizeof(sta)));
+        assert(!memcmp(native + 10, ap, sizeof(ap)) && !memcmp(native + 16, ap, sizeof(ap)));
+        assert(!memcmp(native + 24, snap, sizeof(snap)));
+        assert(!memcmp(native + 32, eth + 14, 7) && native[39] == 0xa5);
+        assert(NcmRxCopyStationEapol(native, sizeof(native), &msdu, ap, sta) == 0);
+        eth[17] = 12;
+        assert(NcmRxCopyStationEapol(native, sizeof(native), &msdu, sta, ap) == 0);
+        msdu.payload = native;
+        msdu.bytes = 39;
+        msdu.format = 1;
+        assert(NcmRxCopyStationEapol(copy, sizeof(copy), &msdu, sta, ap) == 39);
+        assert(!memcmp(native, copy, 39));
+        native[21] ^= 1;
+        assert(NcmRxCopyStationEapol(copy, sizeof(copy), &msdu, sta, ap) == 0);
     }
     puts("RX descriptor preparation tests passed");
     return 0;

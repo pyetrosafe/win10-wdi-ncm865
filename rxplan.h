@@ -33,5 +33,11 @@ typedef struct {
 int NcmRxReadMsdu(const uint8_t *buffer, uint32_t capacity, uint32_t reoBytes,
                    NcmRxMsdu *out);
 int NcmRxIsEapol(const NcmRxMsdu *msdu);
+/* Copy an unencrypted WPA2 station EAPOL frame into host-owned 802.11 format.
+ * Source and destination must match the associated AP and STA. Returns zero
+ * if the frame is unsupported, truncated or exceeds output capacity. */
+uint32_t NcmRxCopyStationEapol(uint8_t *out, uint32_t capacity,
+                               const NcmRxMsdu *msdu, const uint8_t station[6],
+                               const uint8_t bssid[6]);
 
 #endif

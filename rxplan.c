@@ -107,11 +107,12 @@ int NcmRxReadMsdu(const uint8_t *buffer, uint32_t capacity, uint32_t reoBytes,
     return 0;
 }
 
-int NcmRxIsEapol(const NcmRxMsdu *msdu)
+static const uint8_t NcmEapolSnap[] = {0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e};
+
+static uint32_t NcmRxEapolOffset(const NcmRxMsdu *msdu, uint32_t *bytes)
 {
-    static const uint8_t snap[] = {0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e};
     const uint8_t *frame;
-    uint32_t offset;
+    uint32_t offset, length;
     if (!msdu || !msdu->payload)
         return 0;
     frame = msdu->payload;
@@ -125,15 +126,75 @@ int NcmRxIsEapol(const NcmRxMsdu *msdu)
             (frame[1] & 0xc7) != 2 || (frame[22] & 0x0f))
             return 0;
         header = frame[0] == 0x88 ? 26 : 24;
-        offset = header + sizeof(snap);
+        offset = header + sizeof(NcmEapolSnap);
         if (msdu->bytes < offset)
             return 0;
-        for (i = 0; i < sizeof(snap); ++i)
-            if (frame[header + i] != snap[i])
+        for (i = 0; i < sizeof(NcmEapolSnap); ++i)
+            if (frame[header + i] != NcmEapolSnap[i])
                 return 0;
     } else {
         return 0;
     }
-    return msdu->bytes - offset >= 4 &&
-           (((uint32_t)frame[offset + 2] << 8) | frame[offset + 3]) <= msdu->bytes - offset - 4;
+    if (msdu->bytes - offset < 4)
+        return 0;
+    length = 4 + (((uint32_t)frame[offset + 2] << 8) | frame[offset + 3]);
+    if (length > msdu->bytes - offset)
+        return 0;
+    *bytes = length;
+    return offset;
+}
+
+int NcmRxIsEapol(const NcmRxMsdu *msdu)
+{
+    uint32_t bytes;
+    return NcmRxEapolOffset(msdu, &bytes) != 0;
+}
+
+static int NcmRxMatchesMac(const uint8_t *first, const uint8_t *second)
+{
+    uint32_t i;
+    for (i = 0; i < 6 && first[i] == second[i]; ++i) {}
+    return i == 6;
+}
+
+uint32_t NcmRxCopyStationEapol(uint8_t *out, uint32_t capacity,
+                               const NcmRxMsdu *msdu, const uint8_t station[6],
+                               const uint8_t bssid[6])
+{
+    enum { Dot11Header = 24, Receiver = 4, Transmitter = 10, Source = 16 };
+    uint32_t offset, bytes, header, i;
+    const uint8_t *frame;
+    if (!out || !station || !bssid || ((station[0] | bssid[0]) & 1))
+        return 0;
+    offset = NcmRxEapolOffset(msdu, &bytes);
+    if (!offset)
+        return 0;
+    frame = msdu->payload;
+    header = msdu->format == 1 ? offset : Dot11Header + sizeof(NcmEapolSnap);
+    if (capacity < header || bytes > capacity - header)
+        return 0;
+    if (msdu->format == 1) {
+        if (!NcmRxMatchesMac(frame + Receiver, station) ||
+            !NcmRxMatchesMac(frame + Transmitter, bssid) ||
+            !NcmRxMatchesMac(frame + Source, bssid))
+            return 0;
+        for (i = 0; i < header; ++i)
+            out[i] = frame[i];
+    } else {
+        if (!NcmRxMatchesMac(frame, station) || !NcmRxMatchesMac(frame + 6, bssid))
+            return 0;
+        for (i = 0; i < Dot11Header; ++i)
+            out[i] = 0;
+        out[0] = 0x08; /* 802.11 data */
+        out[1] = 0x02; /* From DS */
+        for (i = 0; i < 6; ++i) {
+            out[Receiver + i] = station[i];
+            out[Transmitter + i] = out[Source + i] = bssid[i];
+        }
+        for (i = 0; i < sizeof(NcmEapolSnap); ++i)
+            out[Dot11Header + i] = NcmEapolSnap[i];
+    }
+    for (i = 0; i < bytes; ++i)
+        out[header + i] = frame[offset + i];
+    return header + bytes;
 }
