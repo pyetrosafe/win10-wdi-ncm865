@@ -5094,6 +5094,8 @@ struct NcmIpcrDiagnosticWorker {
     NcmStationTask stationTask;
     BOOLEAN stationExists;
     UCHAR stationMac[6];
+    UCHAR stationPendingMac[6];
+    BOOLEAN stationMacPending;
     NcmWmiStationComplete stationComplete;
     const NcmWmiStationDatapath *stationDatapath;
     NcmStationLink link;
@@ -6217,8 +6219,9 @@ NTSTATUS NcmIpcrWorkerQueueStation(NcmIpcrDiagnosticWorker *worker,
         worker->scanTimeMs = scanTimeMs;
         if (task == NcmStationScan)
             InterlockedExchange(&worker->scanCancelRequested, 0);
-        if (task == NcmStationCreate || (task == NcmStationReset && mac))
-            RtlCopyMemory(worker->stationMac, mac, sizeof(worker->stationMac));
+        worker->stationMacPending = (task == NcmStationCreate || task == NcmStationReset) && mac;
+        if (worker->stationMacPending)
+            RtlCopyMemory(worker->stationPendingMac, mac, sizeof(worker->stationPendingMac));
         if (task == NcmStationConnect)
             worker->stationTarget = *target;
         if (task == NcmStationDisconnect)
@@ -6258,6 +6261,8 @@ static VOID NcmIpcrWorkerCompleteStation(NcmIpcrDiagnosticWorker *worker,
     worker->stationContext = NULL;
     worker->stationAttempt = NULL;
     RtlSecureZeroMemory(&worker->stationTarget, sizeof(worker->stationTarget));
+    RtlSecureZeroMemory(worker->stationPendingMac, sizeof(worker->stationPendingMac));
+    worker->stationMacPending = FALSE;
     RtlSecureZeroMemory(worker->stationDisconnectBssid, sizeof(worker->stationDisconnectBssid));
     RtlSecureZeroMemory(worker->stationAssocRequest, worker->stationAssocRequestBytes);
     RtlSecureZeroMemory(worker->stationAssocResponse, worker->stationAssocResponseBytes);
@@ -6358,12 +6363,17 @@ static NTSTATUS NcmIpcrWorkerServiceStation(NcmIpcrDiagnosticWorker *worker)
         }
     }
     if (task == NcmStationCreate || task == NcmStationDelete) {
+        if (task == NcmStationCreate)
+            RtlCopyMemory(worker->stationMac, worker->stationPendingMac, sizeof(worker->stationMac));
         status = NcmChangeFirmwareStation(worker, task == NcmStationCreate);
     } else if (task == NcmStationReset) {
         // Retire the firmware vdev before applying a fresh MAC/PHY state.
         status = NcmChangeFirmwareStation(worker, FALSE);
-        if (status == STATUS_SUCCESS)
+        if (status == STATUS_SUCCESS) {
+            if (worker->stationMacPending)
+                RtlCopyMemory(worker->stationMac, worker->stationPendingMac, sizeof(worker->stationMac));
             status = NcmChangeFirmwareStation(worker, TRUE);
+        }
     } else if (task == NcmStationScan) {
         uint32_t scan[NcmScanFullStartWords], words;
         NcmWmiRuntimeReply reply = {0x3001, 0, 0, FALSE, FALSE, FALSE};

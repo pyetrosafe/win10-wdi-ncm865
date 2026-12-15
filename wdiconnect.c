@@ -447,6 +447,50 @@ int NcmWdiFindMulticast(const NcmWdiMulticastList *list, const uint8_t address[6
     return 0;
 }
 
+int NcmWdiParseReset(const uint8_t *tlv, uint32_t bytes, NcmWdiResetParameters *out,
+                      uint32_t *unknownType)
+{
+    enum { ResetParameters = 0xa2, ConfiguredMac = 0x99 };
+    static const uint8_t zero[6] = {0};
+    NcmWdiResetParameters result = {0};
+    uint32_t seenParameters = 0;
+    if (!tlv || !out || !unknownType)
+        return NcmWdiResetInvalid;
+    *unknownType = 0;
+    while (bytes) {
+        uint32_t type, length, i;
+        if (bytes < 4)
+            return NcmWdiResetTruncated;
+        type = Le16(tlv);
+        length = Le16(tlv + 2);
+        tlv += 4;
+        bytes -= 4;
+        if (length > bytes)
+            return NcmWdiResetTruncated;
+        if (type == ResetParameters) {
+            if (seenParameters || length != 1 || tlv[0] > 1)
+                return NcmWdiResetInvalid;
+            seenParameters = 1;
+            result.defaultMib = tlv[0];
+        } else if (type == ConfiguredMac) {
+            if (result.hasMac || length != sizeof(result.mac) || (tlv[0] & 1) || SameBssid(tlv, zero))
+                return NcmWdiResetInvalid;
+            for (i = 0; i < sizeof(result.mac); ++i)
+                result.mac[i] = tlv[i];
+            result.hasMac = 1;
+        } else {
+            *unknownType = type;
+            return NcmWdiResetUnknownTlv;
+        }
+        tlv += length;
+        bytes -= length;
+    }
+    if (!seenParameters)
+        return NcmWdiResetInvalid;
+    *out = result;
+    return 0;
+}
+
 int NcmWdiBuildMacStatistics(uint8_t *out, uint32_t bytes, const uint8_t peer[6],
                              const NcmWdiMacStatistics *statistics)
 {

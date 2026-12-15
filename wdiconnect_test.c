@@ -186,6 +186,24 @@ int main(void)
         assert(!NcmWdiFindMulticast(&list, tlv + 4));
     }
     {
+        uint8_t reset[] = {0xa2, 0, 1, 0, 0, 0x99, 0, 6, 0, 2, 0, 0, 0, 0, 1};
+        NcmWdiResetParameters params;
+        uint32_t unknown;
+        assert(!NcmWdiParseReset(reset, 5, &params, &unknown) && !params.defaultMib && !params.hasMac);
+        reset[4] = 1;
+        assert(!NcmWdiParseReset(reset, sizeof(reset), &params, &unknown));
+        assert(params.defaultMib && params.hasMac && !memcmp(params.mac, reset + 9, 6));
+        assert(NcmWdiParseReset(reset, sizeof(reset) - 1, &params, &unknown) == NcmWdiResetTruncated);
+        assert(NcmWdiParseReset(reset + 5, sizeof(reset) - 5, &params, &unknown) == NcmWdiResetInvalid);
+        reset[9] |= 1;
+        assert(NcmWdiParseReset(reset, sizeof(reset), &params, &unknown) == NcmWdiResetInvalid);
+        reset[5] = 0x98;
+        assert(NcmWdiParseReset(reset, sizeof(reset), &params, &unknown) == NcmWdiResetUnknownTlv);
+        assert(unknown == 0x98);
+        reset[4] = 2;
+        assert(NcmWdiParseReset(reset, 5, &params, &unknown) == NcmWdiResetInvalid);
+    }
+    {
         NcmWdiMacStatistics statistics = {UINT64_C(0x0102030405060708), 9, 2, 6};
         const uint8_t bssid[6] = {2, 0, 0, 0, 0, 7};
         uint8_t tlv[NcmWdiMacStatisticsBytes + 1] = {0};

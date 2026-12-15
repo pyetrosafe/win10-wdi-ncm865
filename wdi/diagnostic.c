@@ -107,6 +107,7 @@ typedef struct {
     BOOLEAN portClosing;
     BOOLEAN portActive;
     BOOLEAN portTaskPending;
+    BOOLEAN portResetDefaultMib;
     NcmStationTask portTask;
     WDI_MESSAGE_HEADER portTaskHeader;
     UCHAR portTaskMac[6];
@@ -1157,8 +1158,14 @@ static VOID NcmWdiStationComplete(PVOID context, NTSTATUS status)
             size = sizeof(bytes);
         }
     }
-    if (status == STATUS_SUCCESS && (task == NcmStationReset || task == NcmStationDelete))
+    if (status == STATUS_SUCCESS && (task == NcmStationReset || task == NcmStationDelete)) {
         RtlZeroMemory(&adapter->stationMulticast, sizeof(adapter->stationMulticast));
+        if (task == NcmStationDelete || adapter->portResetDefaultMib) {
+            InterlockedExchange(&adapter->stationRxFilter, 0);
+            InterlockedExchange(&adapter->stationEapolExempt, 0);
+        }
+    }
+    adapter->portResetDefaultMib = FALSE;
     adapter->portTaskPending = FALSE;
     KeReleaseSpinLock(&adapter->portLock, irql);
     header.Status = status == STATUS_CANCELLED ? NDIS_STATUS_REQUEST_ABORTED
@@ -1395,7 +1402,7 @@ static const NcmWmiStationDatapath NcmWdiStationDatapath = {
 
 static NDIS_STATUS NcmWdiQueueStation(NcmAdapter *adapter, NcmStationTask task,
                                       const WDI_MESSAGE_HEADER *header,
-                                      const UCHAR *mac, ULONG scanTimeMs,
+                                      const UCHAR *mac, ULONG scanTimeMs, BOOLEAN resetDefaultMib,
                                       const NcmWdiStationTarget *target)
 {
     NTSTATUS status;
@@ -1408,6 +1415,7 @@ static NDIS_STATUS NcmWdiQueueStation(NcmAdapter *adapter, NcmStationTask task,
         return NDIS_STATUS_INVALID_STATE;
     }
     adapter->portTaskPending = TRUE;
+    adapter->portResetDefaultMib = resetDefaultMib;
     adapter->portTask = task;
     adapter->portTaskHeader = *header;
     if (mac)
@@ -1426,6 +1434,7 @@ static NDIS_STATUS NcmWdiQueueStation(NcmAdapter *adapter, NcmStationTask task,
                                       NcmWdiStationComplete, adapter);
     if (status != STATUS_SUCCESS) {
         adapter->portTaskPending = FALSE;
+        adapter->portResetDefaultMib = FALSE;
         if (task == NcmStationConnect)
             RtlSecureZeroMemory(adapter->portTaskMac, sizeof(adapter->portTaskMac));
     }
@@ -1504,7 +1513,7 @@ static NDIS_STATUS NcmWdiStationTask(NcmAdapter *adapter, PNDIS_OID_REQUEST requ
         return NDIS_STATUS_INVALID_PARAMETER;
 
     status = NcmWdiQueueStation(adapter, create ? NcmStationCreate : NcmStationDelete,
-                                &header, mac, 0, NULL);
+                                &header, mac, 0, FALSE, NULL);
     if (status != NDIS_STATUS_SUCCESS)
         return status;
 
@@ -1519,15 +1528,12 @@ static NDIS_STATUS NcmWdiStationTask(NcmAdapter *adapter, PNDIS_OID_REQUEST requ
 
 static NDIS_STATUS NcmWdiResetTask(NcmAdapter *adapter, PNDIS_OID_REQUEST request)
 {
-    enum { ResetParameters = 0xa2, ResetMac = 0x99 };
-    static const UCHAR zero[6] = {0};
     WDI_MESSAGE_HEADER header;
     PUCHAR buffer = request->DATA.METHOD_INFORMATION.InformationBuffer;
     UINT input = request->DATA.METHOD_INFORMATION.InputBufferLength;
-    PUCHAR tlv;
-    UINT remaining;
-    UCHAR mac[6];
-    BOOLEAN hasParameters = FALSE, hasMac = FALSE;
+    NcmWdiResetParameters reset;
+    uint32_t unknownType;
+    int parsed;
     NDIS_STATUS status;
 
     request->DATA.METHOD_INFORMATION.BytesRead = 0;
@@ -1542,39 +1548,17 @@ static NDIS_STATUS NcmWdiResetTask(NcmAdapter *adapter, PNDIS_OID_REQUEST reques
     RtlCopyMemory(&header, buffer, sizeof(header));
     if (header.PortId != 0)
         return NDIS_STATUS_INVALID_PARAMETER;
-    tlv = buffer + sizeof(header);
-    remaining = input - sizeof(header);
-    while (remaining) {
-        USHORT type, bytes;
-        if (remaining < 4)
-            return NDIS_STATUS_INVALID_LENGTH;
-        RtlCopyMemory(&type, tlv, sizeof(type));
-        RtlCopyMemory(&bytes, tlv + 2, sizeof(bytes));
-        tlv += 4;
-        remaining -= 4;
-        if (bytes > remaining)
-            return NDIS_STATUS_INVALID_LENGTH;
-        if (type == ResetParameters) {
-            if (hasParameters || bytes != 1 || tlv[0] > 1)
-                return NDIS_STATUS_INVALID_PARAMETER;
-            hasParameters = TRUE;
-        } else if (type == ResetMac) {
-            if (hasMac || bytes != sizeof(mac) || (tlv[0] & 1) ||
-                RtlCompareMemory(tlv, zero, sizeof(zero)) == sizeof(zero))
-                return NDIS_STATUS_INVALID_PARAMETER;
-            RtlCopyMemory(mac, tlv, sizeof(mac));
-            hasMac = TRUE;
-        } else {
-            InterlockedExchange(&adapter->resetUnsupportedTlv, (LONG)type);
-            return NDIS_STATUS_NOT_SUPPORTED;
-        }
-        tlv += bytes;
-        remaining -= bytes;
+    parsed = NcmWdiParseReset(buffer + sizeof(header), input - sizeof(header), &reset, &unknownType);
+    if (parsed == NcmWdiResetUnknownTlv) {
+        InterlockedExchange(&adapter->resetUnsupportedTlv, (LONG)unknownType);
+        return NDIS_STATUS_NOT_SUPPORTED;
     }
-    if (!hasParameters)
+    if (parsed == NcmWdiResetTruncated)
+        return NDIS_STATUS_INVALID_LENGTH;
+    if (parsed)
         return NDIS_STATUS_INVALID_PARAMETER;
     status = NcmWdiQueueStation(adapter, NcmStationReset, &header,
-                                hasMac ? mac : NULL, 0, NULL);
+                                reset.hasMac ? reset.mac : NULL, 0, reset.defaultMib, NULL);
     if (status != NDIS_STATUS_SUCCESS)
         return status;
     header.Status = NDIS_STATUS_SUCCESS;
@@ -1672,7 +1656,7 @@ static NDIS_STATUS NcmWdiScanTask(NcmAdapter *adapter, PNDIS_OID_REQUEST request
     if (!mode || !bssid || !timeMs)
         return NcmScanReject(NDIS_STATUS_INVALID_PARAMETER, 0);
     status = NcmWdiQueueStation(adapter, NcmStationScan, &header, NULL,
-                                min(timeMs, 5000u), NULL);
+                                min(timeMs, 5000u), FALSE, NULL);
     if (status != NDIS_STATUS_SUCCESS)
         return NcmScanReject(status, 0);
     header.Status = NDIS_STATUS_SUCCESS;
@@ -1818,7 +1802,7 @@ static NDIS_STATUS NcmWdiProbeConnect(NcmAdapter *adapter, PNDIS_OID_REQUEST req
         NcmTraceWdi(NcmTraceConnectOid, (ULONG)NDIS_STATUS_NOT_SUPPORTED, (ULONG)selection);
         return NDIS_STATUS_NOT_SUPPORTED;
     }
-    status = NcmWdiQueueStation(adapter, NcmStationConnect, &header, NULL, 0, &target);
+    status = NcmWdiQueueStation(adapter, NcmStationConnect, &header, NULL, 0, FALSE, &target);
     NcmTraceWdi(NcmTraceConnectOid, status, target.frequency);
     RtlSecureZeroMemory(&target, sizeof(target));
     if (status != NDIS_STATUS_SUCCESS)
@@ -1850,7 +1834,7 @@ static NDIS_STATUS NcmWdiDisconnectTask(NcmAdapter *adapter, PNDIS_OID_REQUEST r
     RtlCopyMemory(&header, buffer, sizeof(header));
     if (header.PortId != 0 || NcmWdiParseDisconnect(buffer + sizeof(header), input - sizeof(header), bssid))
         return NDIS_STATUS_INVALID_PARAMETER;
-    status = NcmWdiQueueStation(adapter, NcmStationDisconnect, &header, bssid, 0, NULL);
+    status = NcmWdiQueueStation(adapter, NcmStationDisconnect, &header, bssid, 0, FALSE, NULL);
     RtlSecureZeroMemory(bssid, sizeof(bssid));
     if (status != NDIS_STATUS_SUCCESS)
         return status;

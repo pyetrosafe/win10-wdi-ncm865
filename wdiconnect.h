@@ -83,6 +83,16 @@ typedef struct {
 int NcmWdiParseMulticastList(const uint8_t *tlv, uint32_t bytes, NcmWdiMulticastList *list);
 int NcmWdiFindMulticast(const NcmWdiMulticastList *list, const uint8_t address[6]);
 
+enum { NcmWdiResetInvalid = -1, NcmWdiResetTruncated = -2, NcmWdiResetUnknownTlv = 1 };
+typedef struct {
+    uint8_t defaultMib;
+    uint8_t hasMac;
+    uint8_t mac[6];
+} NcmWdiResetParameters;
+
+int NcmWdiParseReset(const uint8_t *tlv, uint32_t bytes, NcmWdiResetParameters *out,
+                      uint32_t *unknownType);
+
 enum { NcmWdiMacStatisticsBytes = 4 + 6 + 13 * 8 };
 typedef struct {
     uint64_t transmitted;
