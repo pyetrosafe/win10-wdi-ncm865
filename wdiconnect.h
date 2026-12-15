@@ -67,4 +67,8 @@ int NcmWdiBuildAssocSuccess(uint8_t *out, uint32_t bytes, const uint8_t bssid[6]
 enum { NcmWdiDisassociationBytes = 14 };
 int NcmWdiParseDisconnect(const uint8_t *tlv, uint32_t bytes, uint8_t bssid[6]);
 int NcmWdiBuildDisassociation(uint8_t *out, uint32_t bytes, const uint8_t bssid[6], uint32_t reason);
+
+enum { NcmWdiRxDirected = 1 };
+int NcmWdiParseStationPrivacy(const uint8_t *tlv, uint32_t bytes, uint32_t *eapolExempt);
+int NcmWdiParseStationFilter(const uint8_t *tlv, uint32_t bytes, uint32_t *mask);
 #endif

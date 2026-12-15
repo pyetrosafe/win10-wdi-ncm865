@@ -383,3 +383,37 @@ int NcmWdiBuildDisassociation(uint8_t *out, uint32_t bytes, const uint8_t bssid[
         out[10 + i] = (uint8_t)(reason >> (8 * i));
     return 0;
 }
+
+int NcmWdiParseStationPrivacy(const uint8_t *tlv, uint32_t bytes, uint32_t *eapolExempt)
+{
+    uint32_t action, match;
+    if (!eapolExempt)
+        return -1;
+    if (!bytes) {
+        *eapolExempt = 0;
+        return 0;
+    }
+    /* The STA advertises one exemption. Allow only the 802.1X control protocol. */
+    if (!tlv || bytes != 14 || Le16(tlv) != 0x48 || Le16(tlv + 2) != 10 ||
+        tlv[4] != 0x88 || tlv[5] != 0x8e)
+        return -1;
+    action = Le32(tlv + 6);
+    match = Le32(tlv + 10);
+    if (action > 2 || !match || match > 3)
+        return -1;
+    /* No key is installed in the preauthorization path. */
+    *eapolExempt = action != 0 && (match & 1);
+    return 0;
+}
+
+int NcmWdiParseStationFilter(const uint8_t *tlv, uint32_t bytes, uint32_t *mask)
+{
+    uint32_t requested;
+    if (!tlv || !mask || bytes != 8 || Le16(tlv) != 0x47 || Le16(tlv + 2) != 4)
+        return -1;
+    requested = Le32(tlv + 4);
+    if (requested & ~0x0fu)
+        return -1;
+    *mask = requested;
+    return 0;
+}

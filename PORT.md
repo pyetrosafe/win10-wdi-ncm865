@@ -20,9 +20,10 @@
 - **v0.100.95 em hardware:** Código 0, varredura, associação física, RX via TAL e envio de sonda via TCL confirmados. O WDI não forneceu um EAPOL de TX durante a janela de teste de 250 ms. A interface permaneceu desconectada.
 - **v0.100.96 em hardware:** código PnP 0, uma associação de sonda, duas indicações EAPOL no mesmo peer com status zero e encerramento confirmado. O WDI não forneceu um EAPOL de saída nesse teste.
 - **v0.100.97 em hardware:** Código 0, varredura, `CONNECT_COMPLETE=0`, evento WLAN 11001 de associação e 11010 de início de segurança WPA2. O Windows encerrou a tentativa por solicitação do host antes de gerar TX EAPOL. O peer e o vdev foram liberados.
-- **v0.100.98:** a indicação inclui o beacon e os corpos reais dos quadros de solicitação e resposta de associação. A coleta registra somente os OIDs WDI e seus status durante o teste. Build WDK, leitor ETW, assinatura, catálogo e 29 testes passaram.
+- **v0.100.98 em hardware:** associação e recepção TAL confirmadas. O rastreio identificou `SET_PRIVACY_EXEMPTION_LIST` e `SET_RECEIVE_PACKET_FILTER` rejeitados pelo miniport durante o fluxo, além de `GET_STATISTICS`. O host encerrou a estação antes de fornecer TX EAPOL.
+- **v0.100.99:** interpreta a exceção EAPOL e o filtro de recepção da porta STA. O recebimento de EAPOL observa o filtro dirigido e a exceção configurada. Build WDK, leitor ETW, assinatura, catálogo e 29 testes passaram.
 - **Plano:** detecção, ativação e varredura verificadas. Associação e tráfego pela NCM865 seguem pendentes.
-- **Próxima validação:** ligar os buffers do TAL ao fluxo EAPOL do Windows e interpretar as duas fontes de conclusão WBM. Manter a associação exige instalação de chaves e autorização do peer.
+- **Próxima validação:** confirmar a aplicação das duas propriedades de recepção e observar se o Windows gera a primeira resposta EAPOL. A sessão ainda requer instalação de chaves e abertura da porta controlada.
 
 ---
 
@@ -2020,3 +2021,5 @@ nem testado em hardware.
 **v0.100.97 — associação mantida para autenticação:** a v0.100.96 entregou dois EAPOL ao WDI no mesmo peer, com encerramento confirmado e sem resposta EAPOL do host. A nova versão mantém o recurso de firmware após concluir a associação física, com a porta controlada sem autorização, e atende EAPOL no worker. Conexão, desconexão, reset, exclusão de porta e timeout agora respeitam a estação ativa. Build, leitor ETW, pacote assinado e 29 testes passaram. [Contrato de desconexão WDI](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/oid-wdi-task-disconnect)
 
 **v0.100.98 — quadros na indicação de associação:** a v0.100.97 obteve `CONNECT_COMPLETE=0` e os eventos WLAN de associação e início de segurança. O host solicitou desconexão antes do TX EAPOL. A nova indicação carrega os corpos dos quadros validados, sem cabeçalhos MAC, e a instrumentação registra somente números de OID e status. As cópias são apagadas após uso. Build, leitor, pacote assinado e 29 testes passaram. [Indicação de resultado WDI](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/wdi-tlv-association-result)
+
+**v0.100.99 — políticas de recepção WDI:** a v0.100.98 registrou `0xE440001C` e `0xE4400024` com `NDIS_STATUS_NOT_SUPPORTED` durante o estabelecimento, mesmo com resultado de associação e EAPOL RX válidos. O driver agora valida as propriedades de privacidade e filtro dirigido e aplica a exceção apenas ao EAPOL unicast da estação associada. Os testes cobrem configuração vazia, tipos não suportados e limites dos TLVs. Build, leitor, assinatura, catálogo e 29 testes passaram. [Exceções de privacidade WDI](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/oid-wdi-set-privacy-exemption-list)

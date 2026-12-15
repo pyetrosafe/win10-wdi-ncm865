@@ -144,6 +144,24 @@ int main(void)
         assert(result[0] == 0xbc && result[2] == 10 && !memcmp(result + 4, bssid, sizeof(peer)));
         assert(result[10] == 61 && !(result[11] | result[12] | result[13]));
     }
+    {
+        uint8_t privacy[] = {0x48, 0, 10, 0, 0x88, 0x8e, 2, 0, 0, 0, 3, 0, 0, 0};
+        uint8_t filter[] = {0x47, 0, 4, 0, 0x0b, 0, 0, 0};
+        uint32_t value = 0;
+        assert(!NcmWdiParseStationPrivacy(privacy, sizeof(privacy), &value) && value == 1);
+        privacy[10] = 2;
+        assert(!NcmWdiParseStationPrivacy(privacy, sizeof(privacy), &value) && value == 0);
+        privacy[4] = 8;
+        assert(NcmWdiParseStationPrivacy(privacy, sizeof(privacy), &value));
+        assert(NcmWdiParseStationPrivacy(privacy, sizeof(privacy) - 1, &value));
+        assert(!NcmWdiParseStationPrivacy(NULL, 0, &value) && value == 0);
+        assert(!NcmWdiParseStationFilter(filter, sizeof(filter), &value) && (value & NcmWdiRxDirected));
+        filter[4] = 0x20;
+        assert(NcmWdiParseStationFilter(filter, sizeof(filter), &value));
+        assert(NcmWdiParseStationFilter(filter, sizeof(filter) - 1, &value));
+        filter[4] = 0;
+        assert(!NcmWdiParseStationFilter(filter, sizeof(filter), &value) && value == 0);
+    }
     puts("WDI connection candidate parser tests passed");
     return 0;
 }

@@ -112,6 +112,8 @@ typedef struct {
     UCHAR portTaskMac[6];
     NcmStationAttempt stationAttempt;
     BOOLEAN stationAssocReported;
+    volatile LONG stationRxFilter;
+    volatile LONG stationEapolExempt;
     TAL_TXRX_HANDLE tal;
     UCHAR mac[6]; /* per-boot locally administered; never persisted */
 } NcmAdapter;
@@ -1238,8 +1240,14 @@ static NDIS_STATUS NcmWdiStationDatapathStart(PVOID context, const UCHAR bssid[6
 
 static NDIS_STATUS NcmWdiStationDatapathReceive(PVOID context, const UCHAR *frame, ULONG bytes)
 {
-    NcmTal *tal = NcmReferenceStationTal(context, FALSE);
+    NcmAdapter *adapter = context;
+    NcmTal *tal;
     NDIS_STATUS status;
+
+    if (!(InterlockedCompareExchange(&adapter->stationRxFilter, 0, 0) & NcmWdiRxDirected) ||
+        !InterlockedCompareExchange(&adapter->stationEapolExempt, 0, 0))
+        return NDIS_STATUS_NOT_ACCEPTED;
+    tal = NcmReferenceStationTal(adapter, FALSE);
     if (!tal)
         return NDIS_STATUS_ADAPTER_NOT_READY;
     status = NcmTalStationReceive(tal, frame, bytes);
@@ -1811,6 +1819,42 @@ static NDIS_STATUS NcmWdiAbortTask(NcmAdapter *adapter, PNDIS_OID_REQUEST reques
     return NDIS_STATUS_SUCCESS;
 }
 
+static NDIS_STATUS NcmWdiSetStationRxPolicy(NcmAdapter *adapter, PNDIS_OID_REQUEST request,
+                                            BOOLEAN privacy)
+{
+    WDI_MESSAGE_HEADER header;
+    PUCHAR buffer = request->DATA.METHOD_INFORMATION.InformationBuffer;
+    ULONG input = request->DATA.METHOD_INFORMATION.InputBufferLength;
+    uint32_t value;
+    int parsed;
+
+    request->DATA.METHOD_INFORMATION.BytesRead = 0;
+    request->DATA.METHOD_INFORMATION.BytesWritten = 0;
+    request->DATA.METHOD_INFORMATION.BytesNeeded = 0;
+    if (!buffer || input < sizeof(header))
+        return NDIS_STATUS_INVALID_LENGTH;
+    if (request->DATA.METHOD_INFORMATION.OutputBufferLength < sizeof(header)) {
+        request->DATA.METHOD_INFORMATION.BytesNeeded = sizeof(header);
+        return NDIS_STATUS_BUFFER_TOO_SHORT;
+    }
+    RtlCopyMemory(&header, buffer, sizeof(header));
+    if (header.PortId != 0)
+        return NDIS_STATUS_INVALID_PARAMETER;
+    parsed = privacy ? NcmWdiParseStationPrivacy(buffer + sizeof(header), input - sizeof(header), &value)
+                     : NcmWdiParseStationFilter(buffer + sizeof(header), input - sizeof(header), &value);
+    if (parsed) {
+        NcmTraceWdi(NcmTraceStationRxPolicy, (ULONG)NDIS_STATUS_NOT_SUPPORTED, input - sizeof(header));
+        return NDIS_STATUS_NOT_SUPPORTED;
+    }
+    InterlockedExchange(privacy ? &adapter->stationEapolExempt : &adapter->stationRxFilter, (LONG)value);
+    NcmTraceWdi(NcmTraceStationRxPolicy, NDIS_STATUS_SUCCESS, value);
+    header.Status = NDIS_STATUS_SUCCESS;
+    RtlCopyMemory(buffer, &header, sizeof(header));
+    request->DATA.METHOD_INFORMATION.BytesRead = input;
+    request->DATA.METHOD_INFORMATION.BytesWritten = sizeof(header);
+    return NDIS_STATUS_SUCCESS;
+}
+
 static NDIS_STATUS NcmHandleOid(NcmAdapter *adapter, PNDIS_OID_REQUEST request)
 {
     WDI_MESSAGE_HEADER header;
@@ -1838,6 +1882,11 @@ static NDIS_STATUS NcmHandleOid(NcmAdapter *adapter, PNDIS_OID_REQUEST request)
     if (request->RequestType == NdisRequestMethod &&
         request->DATA.METHOD_INFORMATION.Oid == OID_WDI_TASK_DISCONNECT)
         return NcmWdiDisconnectTask(adapter, request);
+    if (request->RequestType == NdisRequestMethod &&
+        (request->DATA.METHOD_INFORMATION.Oid == OID_WDI_SET_PRIVACY_EXEMPTION_LIST ||
+         request->DATA.METHOD_INFORMATION.Oid == OID_WDI_SET_RECEIVE_PACKET_FILTER))
+        return NcmWdiSetStationRxPolicy(adapter, request,
+            request->DATA.METHOD_INFORMATION.Oid == OID_WDI_SET_PRIVACY_EXEMPTION_LIST);
     if (request->RequestType == NdisRequestMethod &&
         request->DATA.METHOD_INFORMATION.Oid == OID_WDI_ABORT_TASK)
         return NcmWdiAbortTask(adapter, request);
