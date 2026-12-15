@@ -1139,6 +1139,7 @@ static VOID NcmWdiStationComplete(PVOID context, NTSTATUS status)
         }
         RtlSecureZeroMemory(bssid, sizeof(bssid));
         indication.StatusCode = NDIS_STATUS_WDI_INDICATION_CONNECT_COMPLETE;
+        NcmTraceWdi(NcmTraceConnectComplete, header.Status, attempt.stage);
         NcmWriteStationAttempt(metricsKey, &attempt);
     }
     else
@@ -1549,22 +1550,32 @@ static NDIS_STATUS NcmWdiProbeConnect(NcmAdapter *adapter, PNDIS_OID_REQUEST req
     PUCHAR buffer = request->DATA.METHOD_INFORMATION.InformationBuffer;
     UINT input = request->DATA.METHOD_INFORMATION.InputBufferLength;
     NDIS_STATUS status;
+    int selection;
 
     request->DATA.METHOD_INFORMATION.BytesRead = 0;
     request->DATA.METHOD_INFORMATION.BytesWritten = 0;
     request->DATA.METHOD_INFORMATION.BytesNeeded = 0;
-    if (!buffer || input < sizeof(header))
+    if (!buffer || input < sizeof(header)) {
+        NcmTraceWdi(NcmTraceConnectOid, (ULONG)NDIS_STATUS_INVALID_LENGTH, input);
         return NDIS_STATUS_INVALID_LENGTH;
+    }
     if (request->DATA.METHOD_INFORMATION.OutputBufferLength < sizeof(header)) {
+        NcmTraceWdi(NcmTraceConnectOid, (ULONG)NDIS_STATUS_BUFFER_TOO_SHORT, 0);
         request->DATA.METHOD_INFORMATION.BytesNeeded = sizeof(header);
         return NDIS_STATUS_BUFFER_TOO_SHORT;
     }
     RtlCopyMemory(&header, buffer, sizeof(header));
-    if (header.PortId != 0)
+    if (header.PortId != 0) {
+        NcmTraceWdi(NcmTraceConnectOid, (ULONG)NDIS_STATUS_INVALID_PARAMETER, header.PortId);
         return NDIS_STATUS_INVALID_PARAMETER;
-    if (NcmWdiSelectPskCcmp(buffer + sizeof(header), input - sizeof(header), &target))
+    }
+    selection = NcmWdiSelectPskCcmp(buffer + sizeof(header), input - sizeof(header), &target);
+    if (selection) {
+        NcmTraceWdi(NcmTraceConnectOid, (ULONG)NDIS_STATUS_NOT_SUPPORTED, (ULONG)selection);
         return NDIS_STATUS_NOT_SUPPORTED;
+    }
     status = NcmWdiQueueStation(adapter, NcmStationConnect, &header, NULL, 0, &target);
+    NcmTraceWdi(NcmTraceConnectOid, status, target.frequency);
     RtlSecureZeroMemory(&target, sizeof(target));
     if (status != NDIS_STATUS_SUCCESS)
         return status;

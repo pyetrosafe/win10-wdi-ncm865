@@ -17,6 +17,20 @@ static int SameBssid(const uint8_t *first, const uint8_t *second)
 }
 
 enum { BeaconIntervalOffset = 8, BeaconFixedBytes = 12 };
+enum {
+    ConnectMalformedBss = 0x10000,
+    ConnectUnsupportedChannel,
+    ConnectNoFrame,
+    ConnectMissingSsidOrRsn,
+    ConnectUnsupportedRsn,
+    ConnectUnmatchedSsid,
+    ConnectInvalidInterval,
+    ConnectNoCandidate,
+    ConnectInvalidPayload,
+    ConnectBssElement = 0x20000,
+    ConnectParameter = 0x30000,
+    ConnectTaskElement = 0x40000
+};
 
 int NcmWdiParseConnectBss(const uint8_t *tlv, uint32_t bytes,
                           NcmWdiConnectBss *out)
@@ -68,15 +82,16 @@ int NcmWdiParseConnectBss(const uint8_t *tlv, uint32_t bytes,
         } else {
             /* Parsing may preserve unknown TLVs, but the limited connection
              * check must not ignore possible per-BSS restrictions. */
-            result.unsupported = 1;
+            result.unsupported = ConnectBssElement | type;
         }
         if (bit && (seen & bit)) return -1;
         seen |= bit;
         pos += length;
     }
-    if ((seen & 7) != 7 || result.band != 1 ||
-        result.channel < 1 || result.channel > 11)
-        return -1;
+    if ((seen & 7) != 7)
+        return ConnectMalformedBss;
+    if (result.band != 1 || result.channel < 1 || result.channel > 11)
+        return ConnectUnsupportedChannel;
     *out = result;
     return 0;
 }
@@ -116,14 +131,16 @@ static int CheckPskCcmp(const uint8_t *parameters, uint32_t bytes,
     uint32_t ssidBytes = 0, frameBytes, pos, end, seen = 0, matchingSsid = 0, i;
     NcmRsnInfo rsn = {0};
     int haveRsn = 0;
-    if (!parameters || !candidate || candidate->unsupported ||
+    if (!parameters || !candidate ||
         candidate->band != 1 || candidate->channel < 1 || candidate->channel > 11 ||
         bytes < 4 || Le16(parameters) != 0x33)
-        return -1;
+        return ConnectInvalidPayload;
+    if (candidate->unsupported)
+        return (int)candidate->unsupported;
     frame = candidate->beacon ? candidate->beacon : candidate->probeResponse;
     frameBytes = candidate->beacon ? candidate->beaconBytes : candidate->probeResponseBytes;
     if (!frame || frameBytes < BeaconFixedBytes)
-        return -1;
+        return ConnectNoFrame;
     /* Extract only the SSID and RSN IE from the caller-owned frame. */
     pos = BeaconFixedBytes;
     while (pos < frameBytes) {
@@ -143,9 +160,10 @@ static int CheckPskCcmp(const uint8_t *parameters, uint32_t bytes,
         }
         pos += length;
     }
-    if (!ssid || !haveRsn || !rsn.groupCcmp || !rsn.pairwiseCcmp ||
-        !rsn.akmPsk || rsn.mfpRequired)
-        return -1;
+    if (!ssid || !haveRsn)
+        return ConnectMissingSsidOrRsn;
+    if (!rsn.groupCcmp || !rsn.pairwiseCcmp || !rsn.akmPsk || rsn.mfpRequired)
+        return ConnectUnsupportedRsn;
     end = 4 + Le16(parameters + 2);
     if (end > bytes) return -1;
     pos = 4;
@@ -167,37 +185,39 @@ static int CheckPskCcmp(const uint8_t *parameters, uint32_t bytes,
         } else if (type == 0x3c || type == 0x3d || type == 0x3e) {
             int found = Contains32(value, length, type == 0x3c ? 7 : 4);
             bit = type == 0x3c ? 1 : (type == 0x3d ? 2 : 4);
-            if (found != 1) return -1;
+            if (found != 1) return ConnectParameter | type;
         } else if (type == 0x3f) {
             bit = 8;
             /* No roaming, hidden SSID, PMF, FIPS, or BSS transition yet. */
             if (length != 14 || value[0] || value[1] || value[2] > 1 ||
                 value[3] || value[4] || Le32(value + 5) || Le32(value + 9) ||
                 value[13])
-                return -1;
+                return ConnectParameter | type;
         } else if (type == 0x19) {
             bit = 16;
-            if (Contains32(value, length, 6) != 1) return -1; /* ERP */
+            if (Contains32(value, length, 6) != 1) return ConnectParameter | type; /* ERP */
         } else if (type == 0xc2 || type == 0xc3) {
             int allowedList = type == 0xc2;
             bit = allowedList ? 32 : 64;
             if (BssidListMatches(value, length, candidate->bssid, allowedList) != allowedList)
-                return -1;
+                return ConnectParameter | type;
         } else {
             /* Extra IEs and other policies require their own handling. */
-            return -1;
+            return ConnectParameter | type;
         }
         if (bit && (seen & bit)) return -1;
         seen |= bit;
         pos += length;
     }
-    if ((seen & 15) != 15 || !matchingSsid)
-        return -1;
+    if ((seen & 15) != 15)
+        return ConnectInvalidPayload;
+    if (!matchingSsid)
+        return ConnectUnmatchedSsid;
     if (target) {
         NcmWdiStationTarget selected = {0};
         selected.beaconInterval = (uint16_t)Le16(frame + BeaconIntervalOffset);
         if (!selected.beaconInterval)
-            return -1;
+            return ConnectInvalidInterval;
         selected.ssidBytes = ssidBytes;
         selected.frequency = 2407 + 5 * candidate->channel;
         for (i = 0; i < 6; ++i)
@@ -219,11 +239,12 @@ int NcmWdiSelectPskCcmp(const uint8_t *tlvs, uint32_t bytes,
                          NcmWdiStationTarget *out)
 {
     uint32_t pos, size, parameters = 0, parametersBytes = 0;
+    int parseError = ConnectNoCandidate, policyError = 0;
     if (!tlvs || !out)
         return -1;
     for (pos = 0; pos < bytes; pos += size) {
         if (bytes - pos < 4)
-            return -1;
+            return ConnectInvalidPayload;
         size = Le16(tlvs + pos + 2) + 4;
         if (size > bytes - pos)
             return -1;
@@ -233,20 +254,27 @@ int NcmWdiSelectPskCcmp(const uint8_t *tlvs, uint32_t bytes,
             parameters = pos;
             parametersBytes = size;
         } else if (Le16(tlvs + pos) != 0x34) {
-            return -1;
+            return ConnectTaskElement | Le16(tlvs + pos);
         }
     }
     if (!parametersBytes)
         return -1;
     for (pos = 0; pos < bytes; pos += size) {
         NcmWdiConnectBss candidate;
+        int error;
         size = Le16(tlvs + pos + 2) + 4;
-        if (Le16(tlvs + pos) == 0x34 &&
-            !NcmWdiParseConnectBss(tlvs + pos, size, &candidate) &&
-            !CheckPskCcmp(tlvs + parameters, parametersBytes, &candidate, out))
+        if (Le16(tlvs + pos) != 0x34)
+            continue;
+        error = NcmWdiParseConnectBss(tlvs + pos, size, &candidate);
+        if (error) {
+            parseError = error;
+            continue;
+        }
+        policyError = CheckPskCcmp(tlvs + parameters, parametersBytes, &candidate, out);
+        if (!policyError)
             return 0;
     }
-    return -1;
+    return policyError ? policyError : parseError;
 }
 
 int NcmWdiBuildAssocRejection(uint8_t *out, uint32_t bytes, const uint8_t bssid[6],

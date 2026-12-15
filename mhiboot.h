@@ -15,7 +15,9 @@ typedef enum {
     NcmTraceScanAbort,
     NcmTraceReoReceive,
     NcmTraceReoEapol,
-    NcmTraceScanChannel
+    NcmTraceScanChannel,
+    NcmTraceConnectOid,
+    NcmTraceConnectComplete
 } NcmWdiTraceEvent;
 
 // Scalar diagnostics only. Never pass an SSID, MAC, or packet buffer.

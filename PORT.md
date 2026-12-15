@@ -1,5 +1,15 @@
 ## Estado Executivo Atual (Handoff)
 
+- **Hardware:** a v0.100.77 está carregada com código PnP 0 após atualização a quente. A varredura completou em 38 frequências e listou quatro redes com nome. A rede autorizada WPA2-Personal foi encontrada por comparação sem distinção de maiúsculas e minúsculas.
+- **Conexão:** o serviço WLAN aceitou a solicitação com a v0.100.77. A tentativa terminou com evento 8002, razão 163851, interface desconectada, sem gateway e sem métrica do worker de associação. O perfil manual foi criado no armazenamento WLAN do Windows.
+- **v0.100.78:** registra apenas códigos de seleção de candidato, retorno do OID e etapa de conclusão. Build WDK, leitor ETW, assinatura, catálogo e 29 testes passaram.
+- **Plano:** detecção, ativação e varredura verificadas. Associação e tráfego pela NCM865 seguem pendentes.
+- **Próxima validação:** repetir a tentativa com a v0.100.78 e identificar a etapa de rejeição. O caminho de sonda ainda encerra o vdev. Manter a associação exige entrega TAL, instalação de chaves e autorização do peer.
+
+---
+
+## Handoff anterior
+
 - **v0.100.74 em hardware:** atualização PnP a quente a partir da v0.100.65 concluída com código 0. A varredura registrou conclusão WMI e WLAN 20023 com status 0 e retornou três redes. A rede autorizada ficou ausente também na comparação sem distinção de maiúsculas e minúsculas.
 - **v0.100.75 em hardware:** PnP informou reinício pendente e já apresentou a versão nova com código 0. O firmware percorreu 22 frequências de 2,4 e 5 GHz e concluiu a varredura. WLAN 20023 retornou status 0 e três redes. A rede autorizada ficou ausente na comparação sem distinção de maiúsculas e minúsculas.
 - **v0.100.76 em hardware:** instalação a quente e código PnP 0. A varredura passiva concluiu nas 38 frequências de 2,4 e 5 GHz, incluindo DFS. A listagem mostrou nomes vazios, então a ausência de correspondência nessa versão não estabelece ausência da rede no rádio.
@@ -1936,3 +1946,9 @@ nem testado em hardware.
 **Teste físico da v0.100.65:** após a seleção com Código 45, o serviço do miniport foi confirmado em estado `Stopped`. Uma nova tentativa de enumeração pode então começar por reinício normal com a v0.100.65 já selecionada e sem precisar pausar o miniport antigo. A coleta periódica permanece registrada para o retorno do dispositivo.
 
 **v0.100.65 — varredura confirmada em hardware:** após reinício com o miniport antigo parado, a NCM865 enumerou no PCIe com Código 0. A coleta agendada e duas repetições explícitas registraram envio de OID ao miniport, conclusão WMI, indicação WDI e evento WLAN AutoConfig de sucesso. Cada execução retornou três redes. Marquei a varredura nas duas cópias do plano. A conexão e o acesso à internet seguem pendentes.
+
+**v0.100.74–0.100.76 — ampliação de varredura:** a atualização a quente a partir da v0.100.65 confirmou a pausa do miniport. Com a v0.100.75 a varredura concluiu em 22 frequências e com a v0.100.76, em 38. A listagem exibia os nomes vazios.
+
+**v0.100.77 — nomes de rede e primeiro teste de conexão:** a instalação a quente concluiu com código 0. A correção do formato do corpo dos beacons mostrou quatro redes com nome. A rede autorizada apareceu com WPA2-Personal e foi selecionada sem distinguir maiúsculas de minúsculas. O perfil manual foi criado pela API WLAN. A tentativa terminou no evento 8002, razão 163851, sem gateway e sem métrica de associação.
+
+**v0.100.78 — observabilidade de conexão WDI:** separa falha de estrutura, seleção e política no diagnóstico do OID e registra o estágio de conclusão. Os eventos contêm apenas escalares. Build WDK, leitor ETW, assinatura, catálogo e 29 testes passaram.
