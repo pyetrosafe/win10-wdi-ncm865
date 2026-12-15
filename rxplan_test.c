@@ -17,6 +17,23 @@ int main(void)
     assert(NcmRxFindRecord(records, 4, &ring[3], spt[2]) < 0);
     assert(NcmRxFindRecord(records, 3, &ring[3], 0) < 0);
     assert(NcmRxFindRecord(records, 4, &ring[4], 0) < 0);
+    {
+        uint32_t length, received[NcmReoDestinationWords] = {0};
+        received[0] = ring[3].addressLow;
+        received[1] = ring[3].addressInfo;
+        received[4] = (100u << 3) | 3u;
+        received[5] = (uint32_t)spt[3];
+        received[6] = (uint32_t)(spt[3] >> 32);
+        received[7] = 2;
+        assert(NcmRxDescribeReo(received, records, 4, &length) == 3 && length == 100);
+        received[7] |= 1;
+        assert(NcmRxDescribeReo(received, records, 4, &length) < 0);
+        received[7] = 2;
+        received[4] |= 4;
+        assert(NcmRxDescribeReo(received, records, 4, &length) < 0);
+        received[4] = (2049u << 3) | 3u;
+        assert(NcmRxDescribeReo(received, records, 4, &length) < 0);
+    }
     ring[3].addressInfo ^= 1u << 21; /* cookie from a different SPT */
     assert(NcmRxFindRecord(records, 4, &ring[3], 0) < 0);
     ring[3].addressInfo ^= 1u << 21;

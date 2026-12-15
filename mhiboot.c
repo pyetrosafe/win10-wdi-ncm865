@@ -545,14 +545,14 @@ static NTSTATUS NcmProbeCommonRing(NDIS_HANDLE adapter, NcmMhiContexts *contexts
     };
     static const ULONG indices[] = {1, 2, 0, 0, 0, 1, 2, 0, 1, 2, 3, 4, 5, 6, 7};
     static const ULONG offsets[] = {
-        0x10000, 0x110000, 0x210000, 0x211000, 0x212000,
-        0x224000, 0x228000, 0x22c000, 0x234000,
-        0, 0x10000, 0x20000, 0x30000, 0x40000, 0x50000
+        0x10000, 0x110000, 0x210000, 0x211000, 0,
+        0x224000, 0x228000, 0x22c000
     };
     NcmDpRingSpec spec;
     PHYSICAL_ADDRESS base;
     ULONGLONG length, ring, pointer;
-    ULONG original, selected, configId, misc, *readback, arenaBytes, pointerOffset;
+    ULONG original, selected, configId, misc, *readback, arenaBytes, pointerOffset, ringOffset;
+    NcmReoDestinationStorage storage;
     ULONGLONG arenaDevice;
     PUCHAR map, regs, ptrRegs, arena;
     NTSTATUS status;
@@ -561,20 +561,30 @@ static NTSTATUS NcmProbeCommonRing(NDIS_HANDLE adapter, NcmMhiContexts *contexts
         return STATUS_INVALID_PARAMETER;
     if (NcmDpCommonRingSpec(&spec, types[which], indices[which]))
         return STATUS_INVALID_PARAMETER;
-    arena = which >= 9 ? contexts->dpExtraArena : contexts->dpArena;
-    arenaBytes = which >= 9 ? contexts->dpExtraBytes : contexts->dpBytes;
-    arenaDevice = which >= 9 ? contexts->dpExtraDevice : contexts->dpDevice;
-    pointerOffset = which >= 9 ? 0x60000 + (which - 9) * sizeof(ULONG) :
-                                0x223000 + which * sizeof(ULONG);
-    if (!arena || offsets[which] > arenaBytes ||
-        spec.ringBytes > arenaBytes - offsets[which] ||
+    if (types[which] == NcmDpReoDestination) {
+        if (NcmDpLocateReoStorage(indices[which], &storage))
+            return STATUS_INVALID_PARAMETER;
+        ringOffset = storage.ringOffset;
+        pointerOffset = storage.producerOffset;
+        arena = storage.extraArena ? contexts->dpExtraArena : contexts->dpArena;
+        arenaBytes = storage.extraArena ? contexts->dpExtraBytes : contexts->dpBytes;
+        arenaDevice = storage.extraArena ? contexts->dpExtraDevice : contexts->dpDevice;
+    } else {
+        ringOffset = offsets[which];
+        pointerOffset = 0x223000 + which * sizeof(ULONG);
+        arena = contexts->dpArena;
+        arenaBytes = contexts->dpBytes;
+        arenaDevice = contexts->dpDevice;
+    }
+    if (!arena || ringOffset > arenaBytes ||
+        spec.ringBytes > arenaBytes - ringOffset ||
         pointerOffset > arenaBytes || sizeof(ULONG) > arenaBytes - pointerOffset)
         return STATUS_BUFFER_TOO_SMALL;
-    ring = arenaDevice + offsets[which];
+    ring = arenaDevice + ringOffset;
     pointer = arenaDevice + pointerOffset;
     if ((ring & 7) || (pointer & 3) || (ring >> 40) || (pointer >> 40))
         return STATUS_INVALID_PARAMETER;
-    RtlZeroMemory(arena + offsets[which], spec.ringBytes);
+    RtlZeroMemory(arena + ringOffset, spec.ringBytes);
     RtlZeroMemory(arena + pointerOffset, sizeof(ULONG));
     status = NcmLocateBar0(adapter, &base, &length);
     if (!NT_SUCCESS(status))
@@ -5195,6 +5205,62 @@ static NTSTATUS NcmConfirmStationPeer(NcmIpcrDiagnosticWorker *worker,
                                  worker->dump, worker->wire, 0x6005, command, words, &reply);
 }
 
+typedef struct {
+    const volatile uint32_t *entries;
+    ULONG producer;
+    ULONG words;
+} NcmReoSnapshot;
+
+static BOOLEAN NcmReadReoSnapshot(NcmBootResources *resources, ULONG ring,
+                                  NcmReoSnapshot *snapshot)
+{
+    NcmReoDestinationStorage storage;
+    NcmDpRingSpec spec;
+    const UCHAR *arena;
+    ULONG bytes;
+    if (InterlockedCompareExchange(resources->removed, 0, 0) ||
+        NcmDpLocateReoStorage(ring, &storage) ||
+        NcmDpCommonRingSpec(&spec, NcmDpReoDestination, ring))
+        return FALSE;
+    arena = storage.extraArena ? resources->contexts.dpExtraArena : resources->contexts.dpArena;
+    bytes = storage.extraArena ? resources->contexts.dpExtraBytes : resources->contexts.dpBytes;
+    if (!arena || storage.ringOffset > bytes || spec.ringBytes > bytes - storage.ringOffset ||
+        storage.producerOffset > bytes || sizeof(uint32_t) > bytes - storage.producerOffset)
+        return FALSE;
+    snapshot->entries = (const volatile uint32_t *)(arena + storage.ringOffset);
+    snapshot->words = spec.ringBytes / sizeof(uint32_t);
+    snapshot->producer = *(const volatile uint32_t *)(arena + storage.producerOffset);
+    KeMemoryBarrier();
+    return snapshot->producer < snapshot->words &&
+           snapshot->producer % NcmReoDestinationWords == 0;
+}
+
+// Observe completed descriptors without advancing the REO consumer or reading
+// packet memory. The probe does not yet return receive buffers to firmware.
+static VOID NcmTraceStationReceive(NcmBootResources *resources,
+                                   const ULONG previous[NcmReoDestinationRings])
+{
+    enum { SampleLimit = 16 };
+    ULONG ring, sampled = 0, valid = 0;
+    for (ring = 0; ring < NcmReoDestinationRings && sampled < SampleLimit; ++ring) {
+        NcmReoSnapshot snapshot;
+        ULONG cursor = previous[ring];
+        if (!NcmReadReoSnapshot(resources, ring, &snapshot) || cursor >= snapshot.words)
+            continue;
+        while (cursor != snapshot.producer && sampled < SampleLimit) {
+            uint32_t descriptor[NcmReoDestinationWords], bytes;
+            ULONG i;
+            for (i = 0; i < NcmReoDestinationWords; ++i)
+                descriptor[i] = snapshot.entries[cursor + i];
+            if (NcmRxDescribeReo(descriptor, resources->rxRecords, NcmRxBufferCount, &bytes) >= 0)
+                ++valid;
+            ++sampled;
+            cursor = (cursor + NcmReoDestinationWords) % snapshot.words;
+        }
+    }
+    NcmTraceWdi(NcmTraceReoReceive, valid, sampled);
+}
+
 static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
 {
     NcmBootResources *resources = worker->resources;
@@ -5210,6 +5276,7 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
     NcmWmiRuntimeReply stopReply = {0x5002, 0x00290004, 0};
     NcmWmiRuntimeReply removeReply = {0};
     NcmDot11AssocRates rates = {0};
+    ULONG initialRx[NcmReoDestinationRings], ring;
     NTSTATUS status;
 
     attempt->stage = 1;
@@ -5230,6 +5297,12 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
     startReply.context = &ack;
     removeReply.match = NcmMatchStationPeerDelete;
     removeReply.context = (PVOID)target->bssid;
+
+    for (ring = 0; ring < NcmReoDestinationRings; ++ring) {
+        NcmReoSnapshot snapshot;
+        initialRx[ring] = NcmReadReoSnapshot(resources, ring, &snapshot)
+            ? snapshot.producer : MAXULONG;
+    }
 
     attempt->stage = 2;
     status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker, worker->dump,
@@ -5272,6 +5345,7 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
             goto failedTransport;
         attempt->exchangeStatus = status;
         if (attempt->stage == 8) {
+            NcmTraceStationReceive(resources, initialRx);
             status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker,
                                            worker->dump, wire, 0x5007, down,
                                            RTL_NUMBER_OF(down), NULL);

@@ -6,6 +6,7 @@ int main(void)
 {
     NcmDpRingLocation p;
     NcmDpRingSpec spec;
+    NcmReoDestinationStorage reo;
     NcmDpArenaPlan arena = {0x100003, 0x1000, 0};
     uint32_t offset = 0;
     uint64_t address = 0;
@@ -56,6 +57,13 @@ int main(void)
     assert(p.r0 == 0x00a3828c && p.r2 == 0x00a3b020 && p.ringId == 20);
     assert(NcmDpLocateRing(&p, NcmDpReoDestination, 1) == 0);
     assert(p.r0 == 0x00a3855c && p.r2 == 0x00a3b050 && p.ringId == 2);
+    assert(!NcmDpLocateReoStorage(0, &reo));
+    assert(!reo.extraArena && reo.ringOffset == 0x212000 && reo.producerOffset == 0x223010);
+    assert(!NcmDpLocateReoStorage(1, &reo));
+    assert(!reo.extraArena && reo.ringOffset == 0x234000 && reo.producerOffset == 0x223020);
+    assert(!NcmDpLocateReoStorage(7, &reo));
+    assert(reo.extraArena && reo.ringOffset == 0x50000 && reo.producerOffset == 0x60014);
+    assert(NcmDpLocateReoStorage(8, &reo) != 0);
     assert(NcmDpLocateRing(&p, NcmDpTclData, 3) != 0);
     assert(NcmDpLocateRing(&p, NcmDpReoCommand, 1) != 0);
     assert(NcmDpCommonRingSpec(&spec, NcmDpTxCompletion, 2) == 0);

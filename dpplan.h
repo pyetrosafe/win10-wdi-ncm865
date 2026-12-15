@@ -37,6 +37,16 @@ typedef struct {
 /* Common SRNG geometry from Linux v6.12 for WCN7850, not hardware setup. */
 int NcmDpCommonRingSpec(NcmDpRingSpec *out, NcmDpRingType type, uint32_t index);
 
+enum { NcmReoDestinationRings = 8, NcmReoDestinationWords = 8 };
+
+typedef struct {
+    uint32_t ringOffset;
+    uint32_t producerOffset;
+    int extraArena;
+} NcmReoDestinationStorage;
+
+int NcmDpLocateReoStorage(uint32_t index, NcmReoDestinationStorage *storage);
+
 /* Pure arena arithmetic: does not allocate, map, or publish device memory. */
 typedef struct {
     uint64_t deviceBase;

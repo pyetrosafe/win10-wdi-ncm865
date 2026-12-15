@@ -59,3 +59,24 @@ int NcmRxFindRecord(const NcmRxRecord *records, uint32_t count,
         return -1;
     return (int)index;
 }
+
+int NcmRxDescribeReo(const uint32_t descriptor[NcmReoDestinationWords],
+                      const NcmRxRecord *records, uint32_t count, uint32_t *bytes)
+{
+    NcmDpLinkAddress address;
+    uint64_t converted;
+    uint32_t length;
+    int slot;
+    if (!descriptor || !bytes || (descriptor[7] & 0x1fff) != 2 ||
+        (descriptor[4] & 0x20007) != 3)
+        return -1;
+    address.addressLow = descriptor[0];
+    address.addressInfo = descriptor[1];
+    converted = descriptor[5] | ((uint64_t)descriptor[6] << 32);
+    slot = NcmRxFindRecord(records, count, &address, converted);
+    length = (descriptor[4] >> 3) & 0x3fff;
+    if (slot < 0 || !length || length > records[slot].bytes)
+        return -1;
+    *bytes = length;
+    return slot;
+}

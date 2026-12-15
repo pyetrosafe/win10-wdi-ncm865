@@ -76,7 +76,7 @@
   - Em rede própria de 2,4 GHz, validar o TX de gerenciamento, autenticação e associação WPA2-PSK/CCMP pela porta WDI.
   - Negociar capacidades para `WMI_PEER_ASSOC_COMPLETE` e `VDEV_UP`; implementar EAPOL e quadros TAL TX/RX, chaves PTK/GTK e autorização do peer.
   - Verificar DHCP e tráfego pela NCM865, além de falhas de boot WLFW, reset, remoção concorrente e wrap.
-- **Estado físico atual:** a v0.100.65 está selecionada para a próxima enumeração. O PCIe segue sem a NCM865 presente e a coleta agendada aguarda sua chegada. O build local mais recente é v0.100.71.
+- **Estado físico atual:** a v0.100.65 está selecionada para a próxima enumeração. O PCIe segue sem a NCM865 presente e a coleta agendada aguarda sua chegada. O build local mais recente é v0.100.72.
 
 ---
 
@@ -1921,3 +1921,5 @@ nem testado em hardware.
 **v0.100.70 — ciclo do vdev associado:** após a confirmação do peer, a sonda emite `WMI_VDEV_UP` com AID e BSSID negociados. Na limpeza emite `WMI_VDEV_DOWN` antes de parar o vdev e remover o peer. O estágio registra consumo CE3 do comando, que ainda precisa de validação funcional em firmware. Em caso de falha de transporte, o proprietário continua retendo o DMA até reset confirmado. Build, pacote assinado e 29 testes passaram. O TAL ainda precisa transportar EAPOL e dados para manter a conexão.
 
 **v0.100.71 — ciclo de vida do buffer de comandos WMI:** o driver limpa o buffer temporário quando o consumidor CE3 confirma a transferência. Se o comando permanece em voo após um erro, a limpeza fica para a desmontagem com posse DMA confirmada. O comando de cancelamento de scan segue a mesma regra. Build, assinatura, Inf2Cat, validade do catálogo e 29 testes passaram. As chaves ainda precisam ser encaminhadas ao firmware.
+
+**v0.100.72 — conclusões RX da associação:** a sonda amostra até 16 conclusões dos anéis REO produzidas durante a tentativa de associação, até o produtor confirmado. A leitura usa o mesmo mapa de memória da configuração dos anéis e valida a identidade do buffer e o comprimento de MSDUs de um único buffer. O ETW registra só contagens. A sonda observa os descritores e deixa a entrega ao TAL e a reciclagem para a integração de RX. Build, assinatura, Inf2Cat, leitor ETW e 29 testes passaram.

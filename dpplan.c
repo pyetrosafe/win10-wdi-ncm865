@@ -120,7 +120,7 @@ int NcmDpLocateRing(NcmDpRingLocation *out, NcmDpRingType type, uint32_t index)
         r0 = Reo + 0xa84; r2 = Reo + 0x30a8; id = 21; isDst = 1;
         break;
     case NcmDpReoDestination:
-        if (index >= 8) return -1;
+        if (index >= NcmReoDestinationRings) return -1;
         r0 = Reo + 0x4e4 + index * 0x78;
         r2 = Reo + 0x3048 + index * 8;
         id = 1 + index; isDst = 1;
@@ -151,12 +151,27 @@ int NcmDpCommonRingSpec(NcmDpRingSpec *out, NcmDpRingType type, uint32_t index)
     case NcmDpReoException: entries = 128; entryBytes = 32; break;
     case NcmDpReoCommand: entries = 128; entryBytes = 48; break;
     case NcmDpReoStatus: entries = 2048; entryBytes = 112; break;
-    case NcmDpReoDestination: entries = 2048; entryBytes = 32; break;
+    case NcmDpReoDestination: entries = 2048; entryBytes = NcmReoDestinationWords * 4; break;
     default: return -1; /* Idle list sizing depends on link descriptor banks. */
     }
     out->location = location;
     out->entries = entries;
     out->entryBytes = entryBytes;
     out->ringBytes = entries * entryBytes;
+    return 0;
+}
+
+int NcmDpLocateReoStorage(uint32_t index, NcmReoDestinationStorage *storage)
+{
+    if (!storage || index >= NcmReoDestinationRings)
+        return -1;
+    storage->extraArena = index >= 2;
+    if (storage->extraArena) {
+        storage->ringOffset = (index - 2) * 0x10000;
+        storage->producerOffset = 0x60000 + (index - 2) * 4;
+    } else {
+        storage->ringOffset = index ? 0x234000 : 0x212000;
+        storage->producerOffset = index ? 0x223020 : 0x223010;
+    }
     return 0;
 }
