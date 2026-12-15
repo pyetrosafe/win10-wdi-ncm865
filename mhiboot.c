@@ -5297,13 +5297,13 @@ static BOOLEAN NcmReadReoSnapshot(NcmBootResources *resources, ULONG ring,
            snapshot->producer % NcmReoDestinationWords == 0;
 }
 
-// Observe completed descriptors without advancing the REO consumer or reading
-// packet memory. The probe does not yet return receive buffers to firmware.
+// These buffers belong to the host after REO completion. Inspect the format
+// and protocol only; leave the consumers and refill producer unchanged.
 static VOID NcmTraceStationReceive(NcmBootResources *resources,
                                    const ULONG previous[NcmReoDestinationRings])
 {
     enum { SampleLimit = 16 };
-    ULONG ring, sampled = 0, valid = 0;
+    ULONG ring, sampled = 0, valid = 0, eapol = 0;
     for (ring = 0; ring < NcmReoDestinationRings && sampled < SampleLimit; ++ring) {
         NcmReoSnapshot snapshot;
         ULONG cursor = previous[ring];
@@ -5312,15 +5312,28 @@ static VOID NcmTraceStationReceive(NcmBootResources *resources,
         while (cursor != snapshot.producer && sampled < SampleLimit) {
             uint32_t descriptor[NcmReoDestinationWords], bytes;
             ULONG i;
+            int slot;
             for (i = 0; i < NcmReoDestinationWords; ++i)
                 descriptor[i] = snapshot.entries[cursor + i];
-            if (NcmRxDescribeReo(descriptor, resources->rxRecords, NcmRxBufferCount, &bytes) >= 0)
+            slot = NcmRxDescribeReo(descriptor, resources->rxRecords, NcmRxBufferCount, &bytes);
+            if (slot >= 0) {
+                const NcmRxRecord *record = &resources->rxRecords[slot];
+                const NcmMhiContexts *contexts = &resources->contexts;
+                ULONGLONG offset = record->deviceAddress - contexts->dpExtraDevice;
+                NcmRxMsdu msdu;
                 ++valid;
+                if (contexts->dpExtraArena && offset <= contexts->dpExtraBytes &&
+                    record->bytes <= contexts->dpExtraBytes - offset &&
+                    NcmRxReadMsdu(contexts->dpExtraArena + (SIZE_T)offset, record->bytes,
+                                   bytes, &msdu) == 0 && NcmRxIsEapol(&msdu))
+                    ++eapol;
+            }
             ++sampled;
             cursor = (cursor + NcmReoDestinationWords) % snapshot.words;
         }
     }
     NcmTraceWdi(NcmTraceReoReceive, valid, sampled);
+    NcmTraceWdi(NcmTraceReoEapol, eapol, valid);
 }
 
 static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)

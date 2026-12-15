@@ -1,4 +1,5 @@
 #include "rxplan.h"
+#include "httplan.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -43,6 +44,42 @@ int main(void)
     assert(NcmRxPrepare(ring, 8, records, spt, 4, 0x400001, 2048, 256, 6) != 0);
     assert(NcmRxPrepare(ring, 8, records, spt, 4, (UINT64_C(1)<<40)-2048,
                         2048, 256, 6) != 0);
+    {
+        uint8_t buffer[NcmHttRxPayloadOffset + 40] = {0};
+        uint8_t *payload = buffer + NcmHttRxPayloadOffset + 2;
+        NcmRxMsdu msdu;
+        buffer[51] = 8; /* two bytes of L3 padding */
+        buffer[80] = 18;
+        buffer[85] = 2; /* Ethernet II */
+        buffer[135] = 0x80;
+        payload[12] = 0x88;
+        payload[13] = 0x8e;
+        assert(!NcmRxReadMsdu(buffer, sizeof(buffer), 18, &msdu));
+        assert(msdu.payload == payload && NcmRxIsEapol(&msdu));
+        payload[17] = 1; /* declared body is longer than the available bytes */
+        assert(!NcmRxIsEapol(&msdu));
+        assert(NcmRxReadMsdu(buffer, NcmHttRxPayloadOffset + 19, 18, &msdu) < 0);
+        assert(NcmRxReadMsdu(buffer, sizeof(buffer), 17, &msdu) < 0);
+        buffer[131] = 0x80; /* FCS error */
+        assert(NcmRxReadMsdu(buffer, sizeof(buffer), 18, &msdu) < 0);
+        buffer[131] = 0;
+        buffer[135] = 0; /* completion bit missing */
+        assert(NcmRxReadMsdu(buffer, sizeof(buffer), 18, &msdu) < 0);
+
+        buffer[135] = 0x80;
+        buffer[80] = 36;
+        buffer[85] = 1; /* Native Wi-Fi, three-address data */
+        payload[0] = 0x08;
+        payload[1] = 2;
+        payload[24] = payload[25] = 0xaa;
+        payload[26] = 3;
+        payload[30] = 0x88;
+        payload[31] = 0x8e;
+        assert(!NcmRxReadMsdu(buffer, sizeof(buffer), 36, &msdu));
+        assert(NcmRxIsEapol(&msdu));
+        payload[1] |= 0x40;
+        assert(!NcmRxIsEapol(&msdu));
+    }
     puts("RX descriptor preparation tests passed");
     return 0;
 }

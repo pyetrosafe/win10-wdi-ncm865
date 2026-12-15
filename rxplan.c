@@ -1,4 +1,5 @@
 #include "rxplan.h"
+#include "httplan.h"
 
 enum { RxSptEntries = 512 };
 
@@ -79,4 +80,60 @@ int NcmRxDescribeReo(const uint32_t descriptor[NcmReoDestinationWords],
         return -1;
     *bytes = length;
     return slot;
+}
+
+static uint32_t NcmRxReadLe32(const uint8_t *p)
+{
+    return p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+int NcmRxReadMsdu(const uint8_t *buffer, uint32_t capacity, uint32_t reoBytes,
+                   NcmRxMsdu *out)
+{
+    enum { LengthOffset = 80, DecapOffset = 84, ErrorOffset = 128, DoneOffset = 132 };
+    const uint32_t errors = 0xfc431000; /* RX truncation, integrity or decryption errors */
+    uint32_t bytes, offset;
+    if (!buffer || !out || capacity < NcmHttRxPayloadOffset ||
+        !(NcmRxReadLe32(buffer + DoneOffset) & 0x80000000u) ||
+        (NcmRxReadLe32(buffer + ErrorOffset) & errors))
+        return -1;
+    bytes = NcmRxReadLe32(buffer + LengthOffset) & 0x3fff;
+    offset = NcmHttRxPayloadOffset + ((buffer[51] >> 2) & 3);
+    if (!bytes || bytes != reoBytes || offset > capacity || bytes > capacity - offset)
+        return -1;
+    out->payload = buffer + offset;
+    out->bytes = bytes;
+    out->format = (NcmRxReadLe32(buffer + DecapOffset) >> 8) & 3;
+    return 0;
+}
+
+int NcmRxIsEapol(const NcmRxMsdu *msdu)
+{
+    static const uint8_t snap[] = {0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e};
+    const uint8_t *frame;
+    uint32_t offset;
+    if (!msdu || !msdu->payload)
+        return 0;
+    frame = msdu->payload;
+    if (msdu->format == 2) { /* Ethernet II */
+        offset = 14;
+        if (msdu->bytes < offset || frame[12] != 0x88 || frame[13] != 0x8e)
+            return 0;
+    } else if (msdu->format == 1) { /* Native Wi-Fi */
+        uint32_t i, header;
+        if (msdu->bytes < 24 || (frame[0] != 0x08 && frame[0] != 0x88) ||
+            (frame[1] & 0xc7) != 2 || (frame[22] & 0x0f))
+            return 0;
+        header = frame[0] == 0x88 ? 26 : 24;
+        offset = header + sizeof(snap);
+        if (msdu->bytes < offset)
+            return 0;
+        for (i = 0; i < sizeof(snap); ++i)
+            if (frame[header + i] != snap[i])
+                return 0;
+    } else {
+        return 0;
+    }
+    return msdu->bytes - offset >= 4 &&
+           (((uint32_t)frame[offset + 2] << 8) | frame[offset + 3]) <= msdu->bytes - offset - 4;
 }

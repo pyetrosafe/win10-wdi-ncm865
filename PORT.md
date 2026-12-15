@@ -76,7 +76,7 @@
   - Em rede própria de 2,4 GHz, validar o TX de gerenciamento, autenticação e associação WPA2-PSK/CCMP pela porta WDI.
   - Negociar capacidades para `WMI_PEER_ASSOC_COMPLETE` e `VDEV_UP`; implementar EAPOL e quadros TAL TX/RX, chaves PTK/GTK e autorização do peer.
   - Verificar DHCP e tráfego pela NCM865, além de falhas de boot WLFW, reset, remoção concorrente e wrap.
-- **Estado físico atual:** a v0.100.65 está selecionada para a próxima enumeração. O PCIe segue sem a NCM865 presente e a coleta agendada aguarda sua chegada. O build local mais recente é v0.100.73.
+- **Estado físico atual:** a v0.100.65 está selecionada para a próxima enumeração. O PCIe segue sem a NCM865 presente e a coleta agendada aguarda sua chegada. O build local mais recente é v0.100.74.
 
 ---
 
@@ -1925,3 +1925,7 @@ nem testado em hardware.
 **v0.100.72 — conclusões RX da associação:** a sonda amostra até 16 conclusões dos anéis REO produzidas durante a tentativa de associação, até o produtor confirmado. A leitura usa o mesmo mapa de memória da configuração dos anéis e valida a identidade do buffer e o comprimento de MSDUs de um único buffer. O ETW registra só contagens. A sonda observa os descritores e deixa a entrega ao TAL e a reciclagem para a integração de RX. Build, assinatura, Inf2Cat, leitor ETW e 29 testes passaram.
 
 **v0.100.73 — filtro HTT do primeiro anel MAC:** antes da associação o worker envia a seleção RXDMA com os offsets WCN7850 e os filtros de dados unicast e multicast, dados nulos e BAR. O comando só segue quando a configuração anterior do anel foi consumida e o cursor CE4 coincide. A confirmação é do transporte CE4. Build, pacote assinado e 29 testes passaram. A seleção da v0.100.65 para validar pausa e scan permanece separada.
+
+**v0.100.74 — identificação de EAPOL no RX:** a sonda só consulta o conteúdo do buffer depois de resolver o descritor REO contra a tabela do host. Confere o bit de conclusão, os indicadores de erro, o comprimento e o preenchimento WCN7850. Reconhece EAPOL em Ethernet II e Native Wi-Fi e registra apenas contagens. Build, assinatura, Inf2Cat, leitor ETW e 29 testes passaram. A entrega ao TAL continua pendente.
+
+**Teste físico da v0.100.65:** após a seleção com Código 45, o serviço do miniport foi confirmado em estado `Stopped`. Uma nova tentativa de enumeração pode então começar por reinício normal com a v0.100.65 já selecionada e sem precisar pausar o miniport antigo. A coleta periódica permanece registrada para o retorno do dispositivo.

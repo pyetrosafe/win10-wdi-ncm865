@@ -24,4 +24,14 @@ int NcmRxFindRecord(const NcmRxRecord *records, uint32_t count,
 int NcmRxDescribeReo(const uint32_t descriptor[NcmReoDestinationWords],
                       const NcmRxRecord *records, uint32_t count, uint32_t *bytes);
 
+typedef struct {
+    const uint8_t *payload;
+    uint32_t bytes;
+    uint32_t format;
+} NcmRxMsdu;
+
+int NcmRxReadMsdu(const uint8_t *buffer, uint32_t capacity, uint32_t reoBytes,
+                   NcmRxMsdu *out);
+int NcmRxIsEapol(const NcmRxMsdu *msdu);
+
 #endif
