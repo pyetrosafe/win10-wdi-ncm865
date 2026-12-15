@@ -28,11 +28,26 @@ int main(void)
            out[30] == 2447 && out[31] == 2447 && out[33] == 0x81);
     assert(out[34] == 0x00282800 && out[35] == 0x2800 && out[36] == 0x00120000);
     assert(NcmWmiBuildStaVdevStart(out, NcmWmiVdevStartWords, 2447, 40, 100, 1, 2) == 0);
-    assert(out[33] == 1 && out[34] == 0x00282800);
+    assert(out[2] == 0 && out[33] == 1 && out[34] == 0x00282800);
     assert(NcmWmiBuildPassiveVdevStart(out, NcmWmiVdevStartWords,
                                        2448, 40, 100, 1, 2) != 0);
     assert(NcmWmiBuildPassiveVdevStart(out, NcmWmiVdevStartWords - 1,
                                        2447, 40, 100, 1, 2) != 0);
+    {
+        uint32_t reply[] = {0x00180002, 0, 0x5001, 0x00280010, 0, 0, 0, 0};
+        uint32_t request, status;
+        const uint8_t *frame = (const uint8_t *)reply;
+        assert(!NcmWmiParseVdevStartResponse(frame, sizeof(reply), 2, 0, &request, &status));
+        assert(request == 0 && status == 0);
+        reply[5] = 1;
+        reply[7] = 4;
+        assert(!NcmWmiParseVdevStartResponse(frame, sizeof(reply), 2, 0, &request, &status));
+        assert(request == 1 && status == 4);
+        assert(NcmWmiParseVdevStartResponse(frame, sizeof(reply), 2, 1, &request, &status));
+        assert(NcmWmiParseVdevStartResponse(frame, sizeof(reply) - 1, 2, 0, &request, &status));
+        reply[3] = 0x00280014;
+        assert(NcmWmiParseVdevStartResponse(frame, sizeof(reply), 2, 0, &request, &status));
+    }
     puts("WMI station creation serialization tests passed");
     return 0;
 }

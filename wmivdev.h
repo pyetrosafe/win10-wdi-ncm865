@@ -16,4 +16,7 @@ int NcmWmiBuildStaVdevStart(uint32_t *out, uint32_t words,
                              uint32_t frequency, uint32_t powerHalfDbm,
                              uint32_t beaconInterval, uint32_t dtim,
                              uint32_t chains);
+int NcmWmiParseVdevStartResponse(const uint8_t *frame, uint32_t bytes,
+                                  uint8_t endpoint, uint32_t vdev,
+                                  uint32_t *request, uint32_t *status);
 #endif

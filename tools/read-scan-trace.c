@@ -113,7 +113,7 @@ static VOID WINAPI OnEvent(PEVENT_RECORD event)
     static const char *const names[] = {
         "unknown", "scan-oid", "scan-rejected", "scan-published",
         "scan-firmware", "scan-result", "scan-indicated", "scan-abort", "reo-receive", "reo-eapol",
-        "scan-channel", "connect-oid", "connect-complete"
+        "scan-channel", "connect-oid", "connect-complete", "vdev-start-response", "vdev-start-timeout"
     };
     ULONG values[2];
     USHORT id = event->EventHeader.EventDescriptor.Id;

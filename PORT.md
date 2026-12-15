@@ -2,9 +2,9 @@
 
 - **Hardware:** a v0.100.77 está carregada com código PnP 0 após atualização a quente. A varredura completou em 38 frequências e listou quatro redes com nome. A rede autorizada WPA2-Personal foi encontrada por comparação sem distinção de maiúsculas e minúsculas.
 - **Conexão:** o serviço WLAN aceitou a solicitação com a v0.100.77. A tentativa terminou com evento 8002, razão 163851, interface desconectada, sem gateway e sem métrica do worker de associação. O perfil manual foi criado no armazenamento WLAN do Windows.
-- **v0.100.79 em hardware:** código PnP 0 e varredura preservada. O Windows enviou o OID de conexão após receber o limite de 8192 bytes. O miniport recusou o TLV `0x10f` do candidato. A v0.100.80 interpreta seus indicadores informativos. Build WDK, assinatura, catálogo e 29 testes passaram.
+- **v0.100.80 em hardware:** código PnP 0, varredura preservada e OID de conexão aceito em 2447 MHz. A sonda expirou na etapa 3 (`WMI_VDEV_START`) com `0xC00000B5`. A v0.100.81 usa requestor zero como na inicialização validada, verifica a resposta e registra o progresso CE3 no timeout. Build WDK, leitor ETW, assinatura, catálogo e 29 testes passaram.
 - **Plano:** detecção, ativação e varredura verificadas. Associação e tráfego pela NCM865 seguem pendentes.
-- **Próxima validação:** verificar a seleção do candidato com a v0.100.80. O caminho de sonda ainda encerra o vdev. Manter a associação exige entrega TAL, instalação de chaves e autorização do peer.
+- **Próxima validação:** observar a confirmação de início do vdev ou seu estágio de timeout. O caminho de sonda ainda encerra o vdev. Manter a associação exige entrega TAL, instalação de chaves e autorização do peer.
 
 ---
 
@@ -1956,3 +1956,5 @@ nem testado em hardware.
 **v0.100.79 — tamanho do comando WDI:** em hardware, a versão anterior chegou a candidatos utilizáveis no WPP, mas o Windows abortou ao tentar ajustar o tamanho do TLV de conexão. A capacidade de comunicação anuncia 8192 bytes e a entrada da tarefa aplica esse limite. O leitor ganhou captura WPP em tempo real no fluxo de conexão com perfil existente, emitindo apenas etapas e escalares. Build, assinatura, catálogo e 29 scripts passaram.
 
 **v0.100.80 — metadados do candidato:** a v0.100.79 carregou com código PnP 0 e chegou ao OID de conexão, com rejeição `0x0002010f`. O WDK identifica `0x10f` como `WDI_TLV_BSS_SELECTION_PARAMETERS`. O parser interpreta os indicadores de preferência e falha recente sem alterar a ordem do host. Valida tamanho, unicidade e recusa transição solicitada pelo AP. Build, assinatura, catálogo e 29 scripts passaram.
+
+**v0.100.81 — início do vdev:** a v0.100.80 selecionou o candidato de 2447 MHz e avançou até `WMI_VDEV_START`, que expirou antes da autenticação. O worker deixou a sessão operacional indisponível após a falha. A versão nova usa requestor zero, espera até três segundos, valida os limites HTC/TLV da resposta e informa se o comando expirou antes ou depois do consumo CE3. Build, leitor ETW, assinatura, catálogo e 29 scripts passaram.

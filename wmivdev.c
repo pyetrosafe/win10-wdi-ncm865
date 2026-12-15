@@ -45,6 +45,28 @@ static uint32_t NcmVdevLe32(const uint8_t *p)
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+int NcmWmiParseVdevStartResponse(const uint8_t *frame, uint32_t bytes,
+                                  uint8_t endpoint, uint32_t vdev,
+                                  uint32_t *request, uint32_t *status)
+{
+    uint32_t payload, trailer, tlv;
+    if (!frame || !request || !status || bytes < 32 || frame[0] != endpoint)
+        return -1;
+    payload = NcmVdevLe32(frame) >> 16;
+    trailer = (frame[1] & 2) ? frame[4] : 0;
+    if (payload < 24 || payload > bytes - 8 || trailer > payload - 24 ||
+        (NcmVdevLe32(frame + 8) & 0xffffffu) != 0x5001)
+        return -1;
+    tlv = NcmVdevLe32(frame + 12);
+    if ((tlv >> 16) != 0x28 || (tlv & 0xffffu) < 16 ||
+        (tlv & 0xffffu) > payload - trailer - 8 ||
+        NcmVdevLe32(frame + 16) != vdev || NcmVdevLe32(frame + 24))
+        return -1;
+    *request = NcmVdevLe32(frame + 20);
+    *status = NcmVdevLe32(frame + 28);
+    return 0;
+}
+
 int NcmWmiFindSinglePdev(const uint8_t *frame, uint32_t bytes, uint32_t *pdevId)
 {
     uint32_t payload, trailer, pos, end;

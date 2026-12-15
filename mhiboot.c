@@ -4974,8 +4974,9 @@ static NTSTATUS NcmWmiRuntimeCommand(NcmBootResources *resources,
     NcmIpcrWorkerStats stats = {0};
     const ULONG endpoint = (NcmReadLe32(wire->wmiConnectResponse + 12) >> 8) & 0xff;
     const BOOLEAN scan = command == 0x3001;
-    ULONGLONG deadline = KeQueryInterruptTime() +
-                        (scan ? 6000ULL : 1000ULL) * 10000;
+    const BOOLEAN vdevStart = command == 0x5003;
+    ULONG timeoutMs = scan ? 6000 : 1000;
+    ULONGLONG deadline;
     volatile ULONG *consumer = (volatile ULONG *)(resources->contexts.arena + 0x57000);
     ULONG tail = resources->wmiRuntimeTail;
     ULONG next = (tail + 4) % RingWords;
@@ -4983,6 +4984,9 @@ static NTSTATUS NcmWmiRuntimeCommand(NcmBootResources *resources,
     BOOLEAN cancelSent = FALSE;
     BOOLEAN bufferInFlight = FALSE;
 
+    if (vdevStart)
+        timeoutMs = 3000;
+    deadline = KeQueryInterruptTime() + (ULONGLONG)timeoutMs * 10000;
     if (!endpoint || !resources->contexts.arena ||
         !resources->window.map || resources->window.mapped < 0x90c ||
         (scan && (!worker || !reply)))
@@ -5048,6 +5052,9 @@ static NTSTATUS NcmWmiRuntimeCommand(NcmBootResources *resources,
         }
         NcmDelayMs(1);
     } while (KeQueryInterruptTime() < deadline);
+    if (vdevStart)
+        NcmTraceWdi(NcmTraceVdevStartTimeout, (ULONG)STATUS_IO_TIMEOUT,
+                     !submitted ? 0 : (bufferInFlight ? 1 : 2));
     return STATUS_IO_TIMEOUT;
 }
 
@@ -5151,26 +5158,16 @@ static NTSTATUS NcmExchangeManagement(NcmIpcrDiagnosticWorker *worker, BOOLEAN a
     return status;
 }
 
-typedef struct {
-    ULONG request;
-    ULONG status;
-} NcmWmiVdevStartAck;
-
 static BOOLEAN NcmMatchVdevStart(PVOID context, const UCHAR *frame, ULONG bytes,
                                   UCHAR endpoint)
 {
-    NcmWmiVdevStartAck *ack = context;
-    ULONG payload = NcmReadLe32(frame) >> 16;
-    ULONG trailer = (frame[1] & 2) ? frame[4] : 0;
-    UNREFERENCED_PARAMETER(endpoint);
-    if (bytes < 32 || payload < 24 || trailer > payload - 24 ||
-        (NcmReadLe32(frame + 8) & 0xffffffu) != 0x5001 ||
-        (NcmReadLe32(frame + 12) >> 16) != 0x28 ||
-        (NcmReadLe32(frame + 12) & 0xffffu) < 16 ||
-        NcmReadLe32(frame + 16) || NcmReadLe32(frame + 20) != ack->request ||
-        NcmReadLe32(frame + 24))
+    uint32_t request, status;
+    if (NcmWmiParseVdevStartResponse(frame, bytes, endpoint, 0, &request, &status))
         return FALSE;
-    ack->status = NcmReadLe32(frame + 28);
+    NcmTraceWdi(NcmTraceVdevStartResponse, status, request);
+    if (request != 0)
+        return FALSE;
+    *(uint32_t *)context = status;
     return TRUE;
 }
 
@@ -5350,7 +5347,7 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
     uint32_t remove[NcmPeerDeleteWords], up[NcmVdevUpWords], power;
     const uint32_t down[] = {0x005e0004, 0};
     const uint32_t stop[] = {0x005d0004, 0};
-    NcmWmiVdevStartAck ack = {++worker->connectionSequence, MAXULONG};
+    uint32_t startStatus = MAXULONG;
     NcmWmiRuntimeReply startReply = {0};
     NcmWmiRuntimeReply stopReply = {0x5002, 0x00290004, 0};
     NcmWmiRuntimeReply removeReply = {0};
@@ -5371,9 +5368,10 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
         attempt->cleanupStatus = STATUS_SUCCESS;
         return STATUS_NOT_SUPPORTED;
     }
-    start[2] = ack.request;
+    // Firmware startup uses requestor zero. This worker serializes commands.
+    ++worker->connectionSequence;
     startReply.match = NcmMatchVdevStart;
-    startReply.context = &ack;
+    startReply.context = &startStatus;
     removeReply.match = NcmMatchStationPeerDelete;
     removeReply.context = (PVOID)target->bssid;
 
@@ -5397,7 +5395,7 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
                                    wire, 0x5003, start, RTL_NUMBER_OF(start), &startReply);
     if (status != STATUS_SUCCESS)
         goto failedTransport;
-    if (ack.status) {
+    if (startStatus) {
         attempt->exchangeStatus = STATUS_DEVICE_CONFIGURATION_ERROR;
     } else {
         attempt->stage = 4;
