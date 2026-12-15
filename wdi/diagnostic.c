@@ -1244,7 +1244,8 @@ static NDIS_STATUS NcmWdiStationDatapathReceive(PVOID context, const UCHAR *fram
     NcmTal *tal;
     NDIS_STATUS status;
 
-    if (!(InterlockedCompareExchange(&adapter->stationRxFilter, 0, 0) & NcmWdiRxDirected) ||
+    if (!(InterlockedCompareExchange(&adapter->stationRxFilter, 0, 0) &
+          (NcmWdiRxDirected | NcmWdiRxNativeData)) ||
         !InterlockedCompareExchange(&adapter->stationEapolExempt, 0, 0))
         return NDIS_STATUS_NOT_ACCEPTED;
     tal = NcmReferenceStationTal(adapter, FALSE);
@@ -1843,7 +1844,8 @@ static NDIS_STATUS NcmWdiSetStationRxPolicy(NcmAdapter *adapter, PNDIS_OID_REQUE
     parsed = privacy ? NcmWdiParseStationPrivacy(buffer + sizeof(header), input - sizeof(header), &value)
                      : NcmWdiParseStationFilter(buffer + sizeof(header), input - sizeof(header), &value);
     if (parsed) {
-        NcmTraceWdi(NcmTraceStationRxPolicy, (ULONG)NDIS_STATUS_NOT_SUPPORTED, input - sizeof(header));
+        NcmTraceWdi(NcmTraceStationRxPolicy, (ULONG)NDIS_STATUS_NOT_SUPPORTED,
+                     !privacy && parsed > 0 ? value : input - sizeof(header));
         return NDIS_STATUS_NOT_SUPPORTED;
     }
     InterlockedExchange(privacy ? &adapter->stationEapolExempt : &adapter->stationRxFilter, (LONG)value);

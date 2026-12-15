@@ -156,8 +156,10 @@ int main(void)
         assert(NcmWdiParseStationPrivacy(privacy, sizeof(privacy) - 1, &value));
         assert(!NcmWdiParseStationPrivacy(NULL, 0, &value) && value == 0);
         assert(!NcmWdiParseStationFilter(filter, sizeof(filter), &value) && (value & NcmWdiRxDirected));
-        filter[4] = 0x20;
-        assert(NcmWdiParseStationFilter(filter, sizeof(filter), &value));
+        Put32(filter + 4, NcmWdiRxNativeData);
+        assert(!NcmWdiParseStationFilter(filter, sizeof(filter), &value) && value == NcmWdiRxNativeData);
+        Put32(filter + 4, 0x20);
+        assert(NcmWdiParseStationFilter(filter, sizeof(filter), &value) == 1 && value == 0x20);
         assert(NcmWdiParseStationFilter(filter, sizeof(filter) - 1, &value));
         filter[4] = 0;
         assert(!NcmWdiParseStationFilter(filter, sizeof(filter), &value) && value == 0);
