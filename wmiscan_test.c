@@ -65,13 +65,21 @@ int main(void)
         event[20] = (5855u << 16) | 5170;
         event[22] = 2; /* passive scanning permitted on a no-initiate-radiation rule */
         count = NcmWmiSelectScanChannels((const uint8_t *)event, sizeof(event), channels);
-        assert(count == 9 && channels[0].frequency == 5180 && channels[8].frequency == 5825);
-        assert(NcmWmiBuildScanListBatch(batch, NcmScanListBatchWords, 1, channels, count, 1)
-               == 5 + count * 7);
+        assert(count == 25 && channels[0].frequency == 5180 && channels[24].frequency == 5825);
+        assert(!NcmWmiBuildScanListBatch(batch, NcmScanListBatchWords, 1, channels, count, 1));
+        assert(NcmWmiBuildScanListBatch(batch, NcmScanListBatchWords, 1, channels, 17, 1)
+               == 5 + 17 * 7);
         assert(batch[2] == 1 && batch[6] == 5180 && batch[9] == 0x80);
         assert(NcmWmiBuildRuntimeScan(newScan, NcmScanFullStartWords, channels, count, 4000)
                == 46 + count);
         assert(newScan[15] == 1 && newScan[13] == 4000 && newScan[41 + count - 1] == 5825);
+        event[20] = (5330u << 16) | 5250;
+        event[22] = (1u << 1) | (1u << 3);
+        count = NcmWmiSelectScanChannels((const uint8_t *)event, sizeof(event), channels);
+        assert(count == 4 && channels[0].frequency == 5260 && channels[0].radar);
+        assert(NcmWmiBuildScanListBatch(batch, NcmScanListBatchWords, 1, channels, count, 0)
+               == 5 + count * 7);
+        assert(batch[9] == 0x480);
         event[22] = 1;
         assert(!NcmWmiSelectScanChannels((const uint8_t *)event, sizeof(event), channels));
     }

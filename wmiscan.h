@@ -3,7 +3,7 @@
 #include <stdint.h>
 enum { NcmScanChannels = 11, NcmScanListWords = 82, NcmScanStartWords = 57 };
 enum {
-    NcmScanMaxChannels = 22,
+    NcmScanMaxChannels = 38,
     NcmScanListBatchChannels = 17,
     NcmScanListBatchWords = 5 + 7 * NcmScanListBatchChannels,
     NcmScanFullStartWords = 46 + NcmScanMaxChannels
@@ -11,6 +11,7 @@ enum {
 typedef struct {
     uint32_t frequency;
     uint32_t power;
+    uint32_t radar;
 } NcmScanChannel;
 enum { NcmScanStarted = 1, NcmScanCompleted = 2, NcmScanStartFailed = 0x40 };
 

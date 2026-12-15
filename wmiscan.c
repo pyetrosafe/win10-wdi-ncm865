@@ -1,6 +1,8 @@
 #include "wmiscan.h"
 #include "wifichannel.h"
 
+enum { NcmRegRadar = 1 << 3, NcmWmiChannelDfs = 1 << 10 };
+
 static uint32_t NcmScanLe32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
@@ -32,7 +34,7 @@ int NcmWmiParseScanEvent(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
 }
 
 static int NcmWmiFindRegRule(const uint8_t *frame, uint32_t bytes, uint32_t freq,
-                             uint32_t rejectedFlags, uint32_t *power)
+                             uint32_t rejectedFlags, uint32_t *power, uint32_t *radar)
 {
     uint32_t payload, trailer, pos, end;
     if (!frame || !power || bytes < 76 || freq < 10 ||
@@ -71,6 +73,8 @@ static int NcmWmiFindRegRule(const uint8_t *frame, uint32_t bytes, uint32_t freq
                     if (!(flags & rejectedFlags) && (bw & 0xffff) >= 20 &&
                         freq - 10 >= (range & 0xffff) && freq + 10 <= (range >> 16)) {
                         *power = (bw >> 16) & 0xff;
+                        if (radar)
+                            *radar = (flags & NcmRegRadar) != 0;
                         return 0;
                     }
                 }
@@ -85,21 +89,21 @@ static int NcmWmiFindRegRule(const uint8_t *frame, uint32_t bytes, uint32_t freq
 int NcmWmiRegAllows(const uint8_t *frame, uint32_t bytes, uint32_t freq,
                     uint32_t *power)
 {
-    return NcmWmiFindRegRule(frame, bytes, freq, 1, power);
+    return NcmWmiFindRegRule(frame, bytes, freq, 1, power, 0);
 }
 
 int NcmWmiRegAllowsStaTx(const uint8_t *frame, uint32_t bytes, uint32_t freq,
                          uint32_t *power)
 {
     enum {
-        Disabled = 1 << 0, NoIr = 1 << 1, Radar = 1 << 3,
+        Disabled = 1 << 0, NoIr = 1 << 1,
         NoOfdm = 1 << 6, IndoorOnly = 1 << 9, No20Mhz = 1 << 11
     };
     if (freq < 2412 || freq > 2462 || (freq - 2412) % 5)
         return -1;
     return NcmWmiFindRegRule(frame, bytes, freq,
-                             Disabled | NoIr | Radar | NoOfdm | IndoorOnly | No20Mhz,
-                             power);
+                             Disabled | NoIr | NcmRegRadar | NoOfdm | IndoorOnly | No20Mhz,
+                             power, 0);
 }
 
 int NcmWmiBuildScanList(uint32_t *out, uint32_t words, uint32_t pdev,
@@ -167,9 +171,10 @@ uint32_t NcmWmiSelectScanChannels(const uint8_t *rules, uint32_t bytes,
         return 0;
     for (band = NcmWifiBand24; band <= NcmWifiBand5; ++band) {
         for (channel = 1; channel <= 165 && count < NcmScanMaxChannels; ++channel) {
-            uint32_t freq = NcmWifiFrequency(band, channel), power;
-            if (freq && NcmWmiRegAllows(rules, bytes, freq, &power) == 0) {
+            uint32_t freq = NcmWifiFrequency(band, channel), power, radar;
+            if (freq && NcmWmiFindRegRule(rules, bytes, freq, 1, &power, &radar) == 0) {
                 channels[count].frequency = freq;
+                channels[count].radar = radar;
                 channels[count++].power = power;
             }
         }
@@ -197,6 +202,8 @@ uint32_t NcmWmiBuildScanListBatch(uint32_t *out, uint32_t words, uint32_t pdev,
         channel[0] = 0x00500018;
         channel[1] = channel[2] = channels[i].frequency;
         channel[4] = channels[i].frequency < 5000 ? 0x81 : 0x80;
+        if (channels[i].radar)
+            channel[4] |= NcmWmiChannelDfs;
         channel[5] = (channels[i].power << 8) | (channels[i].power << 16);
     }
     return total;
