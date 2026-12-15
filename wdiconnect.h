@@ -48,4 +48,8 @@ enum { NcmWdiAssocResultBytes = 70 };
  * or a peer rejection carrying the received 802.11 status. */
 int NcmWdiBuildAssocResult(uint8_t *out, uint32_t bytes, const uint8_t bssid[6],
                             uint32_t dot11Status, int duringAuthentication);
+
+enum { NcmWdiDisassociationBytes = 14 };
+int NcmWdiParseDisconnect(const uint8_t *tlv, uint32_t bytes, uint8_t bssid[6]);
+int NcmWdiBuildDisassociation(uint8_t *out, uint32_t bytes, const uint8_t bssid[6], uint32_t reason);
 #endif

@@ -1158,6 +1158,8 @@ static VOID NcmWdiStationComplete(PVOID context, NTSTATUS status)
         NcmTraceWdi(NcmTraceConnectComplete, header.Status, attempt.stage);
         NcmWriteStationAttempt(metricsKey, &attempt);
     }
+    else if (task == NcmStationDisconnect)
+        indication.StatusCode = NDIS_STATUS_WDI_INDICATION_DISCONNECT_COMPLETE;
     else
         indication.StatusCode = NDIS_STATUS_WDI_INDICATION_SCAN_COMPLETE;
     if (task == NcmStationScan)
@@ -1242,9 +1244,37 @@ static NDIS_STATUS NcmWdiStationDatapathStop(PVOID context)
     return status;
 }
 
+static VOID NcmWdiStationDisassociated(PVOID context, const UCHAR bssid[6], ULONG reason)
+{
+    NcmAdapter *adapter = context;
+    NDIS_STATUS_INDICATION indication = {0};
+    WDI_MESSAGE_HEADER header = {0};
+    UCHAR bytes[sizeof(header) + NcmWdiDisassociationBytes];
+    KIRQL irql;
+    BOOLEAN portActive;
+
+    KeAcquireSpinLock(&adapter->portLock, &irql);
+    portActive = adapter->portActive && !adapter->portClosing;
+    KeReleaseSpinLock(&adapter->portLock, irql);
+    if (!portActive || NcmWdiBuildDisassociation(bytes + sizeof(header), NcmWdiDisassociationBytes,
+                                                  bssid, reason))
+        return;
+    RtlCopyMemory(bytes, &header, sizeof(header));
+    indication.Header.Type = NDIS_OBJECT_TYPE_STATUS_INDICATION;
+    indication.Header.Revision = NDIS_STATUS_INDICATION_REVISION_1;
+    indication.Header.Size = NDIS_SIZEOF_STATUS_INDICATION_REVISION_1;
+    indication.SourceHandle = adapter->handle;
+    indication.PortNumber = NDIS_DEFAULT_PORT_NUMBER;
+    indication.StatusCode = NDIS_STATUS_WDI_INDICATION_DISASSOCIATION;
+    indication.StatusBuffer = bytes;
+    indication.StatusBufferSize = sizeof(bytes);
+    NdisMIndicateStatusEx(adapter->handle, &indication);
+    RtlSecureZeroMemory(bytes, sizeof(bytes));
+}
+
 static const NcmWmiStationDatapath NcmWdiStationDatapath = {
     NcmWdiStationDatapathStart, NcmWdiStationDatapathReceive,
-    NcmWdiStationDatapathServiceTx, NcmWdiStationDatapathStop
+    NcmWdiStationDatapathServiceTx, NcmWdiStationDatapathStop, NcmWdiStationDisassociated
 };
 
 static NDIS_STATUS NcmWdiQueueStation(NcmAdapter *adapter, NcmStationTask task,
@@ -1684,6 +1714,37 @@ static NDIS_STATUS NcmWdiProbeConnect(NcmAdapter *adapter, PNDIS_OID_REQUEST req
     return NDIS_STATUS_SUCCESS;
 }
 
+static NDIS_STATUS NcmWdiDisconnectTask(NcmAdapter *adapter, PNDIS_OID_REQUEST request)
+{
+    WDI_MESSAGE_HEADER header;
+    UCHAR bssid[6];
+    PUCHAR buffer = request->DATA.METHOD_INFORMATION.InformationBuffer;
+    ULONG input = request->DATA.METHOD_INFORMATION.InputBufferLength;
+    NDIS_STATUS status;
+
+    request->DATA.METHOD_INFORMATION.BytesRead = 0;
+    request->DATA.METHOD_INFORMATION.BytesWritten = 0;
+    request->DATA.METHOD_INFORMATION.BytesNeeded = 0;
+    if (!buffer || input < sizeof(header))
+        return NDIS_STATUS_INVALID_LENGTH;
+    if (request->DATA.METHOD_INFORMATION.OutputBufferLength < sizeof(header)) {
+        request->DATA.METHOD_INFORMATION.BytesNeeded = sizeof(header);
+        return NDIS_STATUS_BUFFER_TOO_SHORT;
+    }
+    RtlCopyMemory(&header, buffer, sizeof(header));
+    if (header.PortId != 0 || NcmWdiParseDisconnect(buffer + sizeof(header), input - sizeof(header), bssid))
+        return NDIS_STATUS_INVALID_PARAMETER;
+    status = NcmWdiQueueStation(adapter, NcmStationDisconnect, &header, bssid, 0, NULL);
+    RtlSecureZeroMemory(bssid, sizeof(bssid));
+    if (status != NDIS_STATUS_SUCCESS)
+        return status;
+    header.Status = NDIS_STATUS_SUCCESS;
+    RtlCopyMemory(buffer, &header, sizeof(header));
+    request->DATA.METHOD_INFORMATION.BytesRead = input;
+    request->DATA.METHOD_INFORMATION.BytesWritten = sizeof(header);
+    return NDIS_STATUS_SUCCESS;
+}
+
 static NDIS_STATUS NcmWdiAbortTask(NcmAdapter *adapter, PNDIS_OID_REQUEST request)
 {
     enum { CancelTlv = 0x2b, CancelBytes = 10 };
@@ -1751,6 +1812,9 @@ static NDIS_STATUS NcmHandleOid(NcmAdapter *adapter, PNDIS_OID_REQUEST request)
     if (request->RequestType == NdisRequestMethod &&
         request->DATA.METHOD_INFORMATION.Oid == OID_WDI_TASK_CONNECT)
         return NcmWdiProbeConnect(adapter, request);
+    if (request->RequestType == NdisRequestMethod &&
+        request->DATA.METHOD_INFORMATION.Oid == OID_WDI_TASK_DISCONNECT)
+        return NcmWdiDisconnectTask(adapter, request);
     if (request->RequestType == NdisRequestMethod &&
         request->DATA.METHOD_INFORMATION.Oid == OID_WDI_ABORT_TASK)
         return NcmWdiAbortTask(adapter, request);

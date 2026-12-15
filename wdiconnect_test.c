@@ -108,6 +108,8 @@ int main(void)
     {
         static const uint8_t bssid[6] = {2, 0, 0, 0, 0, 1};
         uint8_t result[NcmWdiAssocResultBytes];
+        uint8_t disconnect[] = {0x36, 0, 8, 0, 2, 0, 0, 0, 0, 1, 3, 0};
+        uint8_t peer[6];
         assert(NcmWdiBuildAssocResult(result, sizeof(result), bssid, 0, 1) != 0);
         assert(NcmWdiBuildAssocResult(result, sizeof(result), bssid, UINT32_MAX, 1) != 0);
         assert(NcmWdiBuildAssocResult(result, sizeof(result) - 1, bssid, 17, 1) != 0);
@@ -120,6 +122,14 @@ int main(void)
         assert(result[18] == 54 && result[22] == 0x23 && result[23] == 1);
         assert(!NcmWdiBuildAssocResult(result, sizeof(result), bssid, 0, 0));
         assert(!result[18] && !result[22] && !result[44]); /* port authorization remains unset */
+        assert(!NcmWdiParseDisconnect(disconnect, sizeof(disconnect), peer));
+        assert(!memcmp(peer, bssid, sizeof(peer)));
+        assert(NcmWdiParseDisconnect(disconnect, sizeof(disconnect) - 1, peer));
+        disconnect[4] |= 1;
+        assert(NcmWdiParseDisconnect(disconnect, sizeof(disconnect), peer));
+        assert(!NcmWdiBuildDisassociation(result, sizeof(result), bssid, 61));
+        assert(result[0] == 0xbc && result[2] == 10 && !memcmp(result + 4, bssid, sizeof(peer)));
+        assert(result[10] == 61 && !(result[11] | result[12] | result[13]));
     }
     puts("WDI connection candidate parser tests passed");
     return 0;

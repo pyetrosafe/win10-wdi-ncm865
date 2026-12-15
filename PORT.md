@@ -18,7 +18,8 @@
 - **v0.100.93 em hardware:** Código 0, varredura e duas associações de sonda. WDI respondeu `NDIS_STATUS_PAUSED` à recepção quando o quadro foi classificado pelo peer, antes da notificação de associação.
 - **v0.100.94 em hardware:** Código 0, varredura, associação física e indicação RX do peer com status zero após o `ASSOCIATION_RESULT`. A porta de dados continuou sem autorização e a sonda encerrou a conexão.
 - **v0.100.95 em hardware:** Código 0, varredura, associação física, RX via TAL e envio de sonda via TCL confirmados. O WDI não forneceu um EAPOL de TX durante a janela de teste de 250 ms. A interface permaneceu desconectada.
-- **v0.100.96:** mantém o mesmo peer WDI por toda a janela de observação, amostra novas conclusões RX e trata TX em passagens do worker. Build WDK, leitor ETW, assinatura, catálogo e 29 testes passaram.
+- **v0.100.96 em hardware:** código PnP 0, uma associação de sonda, duas indicações EAPOL no mesmo peer com status zero e encerramento confirmado. O WDI não forneceu um EAPOL de saída nesse teste.
+- **v0.100.97:** conclui a tarefa de associação física e mantém o vínculo para EAPOL no worker. A janela de autenticação de 8 s encerra a estação quando expira. Desconexão, reset e exclusão da porta passam pela limpeza da estação ativa. Build WDK, leitor ETW, assinatura, catálogo e 29 testes passaram.
 - **Plano:** detecção, ativação e varredura verificadas. Associação e tráfego pela NCM865 seguem pendentes.
 - **Próxima validação:** ligar os buffers do TAL ao fluxo EAPOL do Windows e interpretar as duas fontes de conclusão WBM. Manter a associação exige instalação de chaves e autorização do peer.
 
@@ -2014,3 +2015,5 @@ nem testado em hardware.
 **v0.100.95 — saída EAPOL do host:** a v0.100.94 confirmou em hardware a indicação RX do peer após o resultado de associação. A nova versão recolhe no máximo um EAPOL de TX na janela da sonda. O TAL retorna o NBL ao WDI, e o worker valida o quadro e usa o TCL/WBM para a saída. O mock confirma a ordem de transferência, conclusão e cancelamento. Build, leitor ETW, pacote assinado e 29 testes passaram. [Contrato de transmissão WDI](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/wdi-tx-path)
 
 **v0.100.96 — ciclo da estação no TAL:** a versão anterior aceitou RX em hardware, mas a janela de 250 ms não registrou TX de EAPOL do Windows. A nova sonda registra um único peer, atende CE2, IPCR, RX e TX em passagens durante 1250 ms e encerra o peer ao final. O mock cobre dois quadros RX no mesmo peer. Build, leitor, pacote assinado e 29 testes passaram.
+
+**v0.100.97 — associação mantida para autenticação:** a v0.100.96 entregou dois EAPOL ao WDI no mesmo peer, com encerramento confirmado e sem resposta EAPOL do host. A nova versão mantém o recurso de firmware após concluir a associação física, com a porta controlada sem autorização, e atende EAPOL no worker. Conexão, desconexão, reset, exclusão de porta e timeout agora respeitam a estação ativa. Build, leitor ETW, pacote assinado e 29 testes passaram. [Contrato de desconexão WDI](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/oid-wdi-task-disconnect)

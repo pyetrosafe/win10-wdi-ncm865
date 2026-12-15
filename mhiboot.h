@@ -37,7 +37,8 @@ typedef enum {
     NcmTraceTalReceiveIndicate,
     NcmTraceTalSend,
     NcmTraceTalPeerStart,
-    NcmTraceTalPeerStop
+    NcmTraceTalPeerStop,
+    NcmTraceStationLinkClosed
 } NcmWdiTraceEvent;
 
 // Scalar diagnostics only. Never pass an SSID, MAC, or packet buffer.
@@ -665,14 +666,19 @@ typedef struct {
     NDIS_STATUS (*receive)(PVOID context, const UCHAR *frame, ULONG bytes);
     VOID (*serviceTx)(PVOID context, NcmWmiStationSend send, PVOID sendContext);
     NDIS_STATUS (*stop)(PVOID context);
+    VOID (*disconnected)(PVOID context, const UCHAR bssid[6], ULONG reason);
 } NcmWmiStationDatapath;
 typedef enum {
     NcmStationCreate,
     NcmStationDelete,
     NcmStationScan,
     NcmStationConnect,
+    NcmStationDisconnect,
     NcmStationReset
 } NcmStationTask;
+
+enum { NcmStationDisassociatedByHost = 7, NcmStationDisassociatedByReset = 60,
+       NcmStationDisassociatedUnableToMaintain = 61 };
 typedef struct {
     ULONG stage;
     ULONG dot11Status;

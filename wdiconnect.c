@@ -314,3 +314,34 @@ int NcmWdiBuildAssocResult(uint8_t *out, uint32_t bytes, const uint8_t bssid[6],
     out[PhyList + 4] = 6; /* ERP */
     return 0;
 }
+
+int NcmWdiParseDisconnect(const uint8_t *tlv, uint32_t bytes, uint8_t bssid[6])
+{
+    uint32_t i, any = 0;
+    if (!tlv || !bssid || bytes != 12 || Le16(tlv) != 0x36 || Le16(tlv + 2) != 8 ||
+        (tlv[4] & 1))
+        return -1;
+    for (i = 0; i < 6; ++i)
+        any |= tlv[4 + i];
+    if (!any)
+        return -1;
+    for (i = 0; i < 6; ++i)
+        bssid[i] = tlv[4 + i];
+    return 0;
+}
+
+int NcmWdiBuildDisassociation(uint8_t *out, uint32_t bytes, const uint8_t bssid[6], uint32_t reason)
+{
+    uint32_t i;
+    if (!out || bytes < NcmWdiDisassociationBytes || !bssid || (bssid[0] & 1) || !reason)
+        return -1;
+    out[0] = 0xbc;
+    out[1] = 0;
+    out[2] = 10;
+    out[3] = 0;
+    for (i = 0; i < 6; ++i)
+        out[4 + i] = bssid[i];
+    for (i = 0; i < 4; ++i)
+        out[10 + i] = (uint8_t)(reason >> (8 * i));
+    return 0;
+}
