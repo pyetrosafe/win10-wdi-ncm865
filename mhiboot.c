@@ -5184,7 +5184,8 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
     NcmStationAttempt *attempt = worker->stationAttempt;
     const NcmWdiStationTarget *target = &worker->stationTarget;
     uint32_t create[NcmPeerCreateWords], start[NcmWmiVdevStartWords];
-    uint32_t remove[NcmPeerDeleteWords], power;
+    uint32_t remove[NcmPeerDeleteWords], up[NcmVdevUpWords], power;
+    const uint32_t down[] = {0x005e0004, 0};
     const uint32_t stop[] = {0x005d0004, 0};
     NcmWmiVdevStartAck ack = {++worker->connectionSequence, MAXULONG};
     NcmWmiRuntimeReply startReply = {0};
@@ -5234,14 +5235,33 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
             if (status == STATUS_SUCCESS) {
                 attempt->stage = 6;
                 status = NcmConfirmStationPeer(worker, &rates, attempt->aid);
-                if (status == STATUS_SUCCESS)
+                if (status == STATUS_SUCCESS) {
                     attempt->stage = 7;
+                    if (NcmWmiBuildVdevUp(up, RTL_NUMBER_OF(up), 0, attempt->aid,
+                                           target->bssid))
+                        status = STATUS_NOT_SUPPORTED;
+                    else
+                        status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker,
+                                                       worker->dump, wire, 0x5005, up,
+                                                       RTL_NUMBER_OF(up), NULL);
+                    if (status == STATUS_SUCCESS)
+                        attempt->stage = 8;
+                }
             }
         }
         if (status != STATUS_SUCCESS && status != STATUS_CONNECTION_REFUSED &&
             status != STATUS_NOT_SUPPORTED)
             goto failedTransport;
         attempt->exchangeStatus = status;
+        if (attempt->stage == 8) {
+            status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker,
+                                           worker->dump, wire, 0x5007, down,
+                                           RTL_NUMBER_OF(down), NULL);
+            if (status != STATUS_SUCCESS) {
+                attempt->cleanupStatus = status;
+                return status;
+            }
+        }
         status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker, worker->dump,
                                        wire, 0x5006, stop, RTL_NUMBER_OF(stop), &stopReply);
         if (status != STATUS_SUCCESS) {
@@ -5257,7 +5277,7 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
         return status;
     if (attempt->exchangeStatus != STATUS_SUCCESS)
         return attempt->exchangeStatus;
-    // This probe stops after firmware peer confirmation. The data path must be
+    // The probe closes the firmware vdev. The data path must be
     // able to carry EAPOL and keys before WDI can keep this association.
     return STATUS_NOT_SUPPORTED;
 
