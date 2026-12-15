@@ -72,6 +72,15 @@ int NcmHttMatchPeerUnmap(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
         return -1;
     return 0;
 }
+
+int NcmHttObserveStationUnmap(NcmHttStationPeer *peer, const uint8_t *frame,
+                              uint32_t bytes, uint8_t endpoint)
+{
+    if (!peer->mapped || peer->unmapped || NcmHttMatchPeerUnmap(frame, bytes, endpoint, peer->id))
+        return 0;
+    peer->unmapped = 1;
+    return 1;
+}
 int NcmWmiMatchPeerDelete(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
                           const uint8_t mac[6])
 {

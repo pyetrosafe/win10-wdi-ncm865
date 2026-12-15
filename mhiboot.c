@@ -4530,6 +4530,7 @@ struct NcmBootResources {
     ULONG stationTxConsumer;
     ULONGLONG stationTxSequence;
     NcmMgmtTxState managementTx;
+    NcmHttStationPeer stationPeer;
     NcmRxRecord rxRecords[NcmRxBufferCount];
     NcmRxRefill rxRefill;
     ULONG rxConsumer[NcmReoDestinationRings];
@@ -4959,8 +4960,14 @@ static NTSTATUS NcmBootResourcesServiceCe1(NcmBootResources *resources,
             if (!match) {
                 peerWatch->confirmed = TRUE;
                 NcmTraceWdi(NcmTraceHttPeerConfirmed, 0, peerWatch->mac ? 1 : 2);
+                if (peerWatch->mac) {
+                    resources->stationPeer.id = peerWatch->id;
+                    resources->stationPeer.mapped = 1;
+                    resources->stationPeer.unmapped = 0;
+                }
             }
         }
+        (void)NcmHttObserveStationUnmap(&resources->stationPeer, frame, bytes, (UCHAR)endpoint);
         if (bytes >= 12 && frame[0] == endpoint) {
             ULONG payload = NcmReadLe32(frame) >> 16;
             ULONG trailer = (frame[1] & 2) ? frame[4] : 0;
@@ -5594,7 +5601,7 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker)
             uint32_t descriptor[NcmReoDestinationWords], bytes;
             ULONG i;
             int slot;
-            BOOLEAN deliver = link->datapath && !link->rxSkipWords[ring];
+            BOOLEAN deliver = link->datapath && !link->rxSkipWords[ring] && !resources->stationPeer.unmapped;
             for (i = 0; i < NcmReoDestinationWords; ++i)
                 descriptor[i] = snapshot.entries[cursor + i];
             slot = NcmRxReoBuffer(descriptor, resources->rxRecords, NcmRxBufferCount);
@@ -5841,6 +5848,8 @@ static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, U
     BOOLEAN final = FALSE, protectedFrame = worker->link.authorized;
     int tid = 0;
     NTSTATUS sendStatus;
+    if (worker->resources->stationPeer.unmapped)
+        return NDIS_STATUS_ADAPTER_NOT_READY;
     if (protectedFrame && (worker->link.installedKeys & 1))
         tid = NcmDot11StationDataTid(packet, bytes, worker->link.bssid, worker->stationMac);
     else if (!protectedFrame && NcmDot11IsStationEapol(packet, bytes, worker->link.bssid, worker->stationMac))
@@ -5868,8 +5877,8 @@ static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, U
                                               worker->dump, worker->wire, 0x6004, command,
                                               RTL_NUMBER_OF(command), NULL);
         }
-        worker->link.authorized = tx->status == STATUS_SUCCESS;
-        tx->fatal = !worker->link.authorized;
+        worker->link.authorized = tx->status == STATUS_SUCCESS && !worker->resources->stationPeer.unmapped;
+        tx->fatal = tx->status != STATUS_SUCCESS;
         if (worker->link.authorized)
             worker->link.datapath->authorize(worker->link.context);
         NcmTraceWdi(NcmTraceStationAuthorize, (ULONG)tx->status, 0);
@@ -5909,6 +5918,7 @@ static NTSTATUS NcmCloseFirmwareLink(NcmIpcrDiagnosticWorker *worker, const UCHA
         if (status != STATUS_SUCCESS)
             return status;
     }
+    unmap.confirmed = worker->resources->stationPeer.unmapped && worker->resources->stationPeer.id == peerId;
     status = NcmWmiRuntimeCommand(worker->resources, worker->stopFlag, worker,
                                   worker->dump, worker->wire, 0x6002, remove,
                                   RTL_NUMBER_OF(remove), &removeReply);
@@ -5930,6 +5940,7 @@ static NTSTATUS NcmCloseStationLink(NcmIpcrDiagnosticWorker *worker, ULONG reaso
         status = NcmCloseFirmwareLink(worker, link->bssid, link->peerId, TRUE, TRUE);
     link->datapath->disconnected(link->context, link->bssid, reason);
     RtlSecureZeroMemory(link, sizeof(*link));
+    RtlZeroMemory(&worker->resources->stationPeer, sizeof(worker->resources->stationPeer));
     NcmTraceWdi(NcmTraceStationLinkClosed, (ULONG)status, reason);
     if (status == STATUS_SUCCESS && firmwareCanStop && peerStatus != NDIS_STATUS_SUCCESS &&
         peerStatus != NDIS_STATUS_PENDING)
@@ -5943,6 +5954,10 @@ static NTSTATUS NcmMaintainStationLink(NcmIpcrDiagnosticWorker *worker)
     NcmStationEapolTx tx = {0};
     if (!link->datapath)
         return STATUS_SUCCESS;
+    if (worker->resources->stationPeer.unmapped) {
+        NcmTraceWdi(NcmTraceStationPeerLost, 0, 0);
+        return NcmCloseStationLink(worker, NcmStationDisassociatedUnableToMaintain, TRUE);
+    }
     if (!link->authorized && KeQueryInterruptTime() >= link->deadline)
         return NcmCloseStationLink(worker, NcmStationDisassociatedUnableToMaintain, TRUE);
     tx.worker = worker;
@@ -6119,6 +6134,7 @@ static NTSTATUS NcmAssociateStation(NcmIpcrDiagnosticWorker *worker)
     attempt->stage = 1;
     attempt->dot11Status = MAXULONG;
     attempt->cleanupStatus = STATUS_DEVICE_NOT_READY;
+    RtlZeroMemory(&resources->stationPeer, sizeof(resources->stationPeer));
     if (!resources->ce1ServiceReady ||
         NcmWmiRegAllowsStaTx(wire->postInitEvents[2], wire->postInitEventLengths[2],
                              target->frequency, &power) || power > 127 ||
@@ -6185,7 +6201,10 @@ static NTSTATUS NcmAssociateStation(NcmIpcrDiagnosticWorker *worker)
             status != STATUS_NOT_SUPPORTED && status != STATUS_NETWORK_UNREACHABLE)
             goto failedTransport;
         attempt->exchangeStatus = status;
-        if (attempt->stage == 8) {
+        if (resources->stationPeer.unmapped) {
+            attempt->exchangeStatus = STATUS_NETWORK_UNREACHABLE;
+            NcmTraceWdi(NcmTraceStationPeerLost, 0, 0);
+        } else if (attempt->stage == 8) {
             NcmWdiAssocFrames frames = {worker->stationAssocRequest, worker->stationAssocRequestBytes,
                                        worker->stationAssocResponse, worker->stationAssocResponseBytes,
                                        target->beacon, target->beaconBytes};
@@ -6205,6 +6224,7 @@ static NTSTATUS NcmAssociateStation(NcmIpcrDiagnosticWorker *worker)
         }
     }
     status = NcmCloseFirmwareLink(worker, target->bssid, map.id, startStatus == 0, attempt->stage == 8);
+    RtlZeroMemory(&resources->stationPeer, sizeof(resources->stationPeer));
     attempt->cleanupStatus = status;
     return status == STATUS_SUCCESS ? attempt->exchangeStatus : status;
 
@@ -6457,6 +6477,12 @@ static VOID NcmIpcrDiagnosticThread(PVOID context)
         status = NcmBootResourcesServiceCe1(worker->resources, worker->stopFlag, worker->wire, NULL);
         if (status != STATUS_SUCCESS)
             break;
+        if (worker->link.datapath && worker->resources->stationPeer.unmapped) {
+            NcmTraceWdi(NcmTraceStationPeerLost, 0, 0);
+            status = NcmCloseStationLink(worker, NcmStationDisassociatedUnableToMaintain, TRUE);
+            if (status != STATUS_SUCCESS)
+                break;
+        }
         status = NcmIpcrWorkerServiceKeys(worker);
         if (status != STATUS_SUCCESS)
             break;

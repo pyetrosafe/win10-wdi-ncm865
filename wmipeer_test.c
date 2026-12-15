@@ -8,6 +8,7 @@ int main(void)
     uint32_t map[] = {0x000c0001,0,0x1234001e,0x56341202,0xdead9a78};
     uint32_t unmap[] = {0x00040001,0,0x1234001f};
     uint32_t resp[] = {0x00140002,0,0x6007,0x01c3000c,0,0x56341202,0x00009a78,0};
+    NcmHttStationPeer station = {0};
     assert(NcmWmiBuildPeerCreate(create, 5, mac) == 0);
     assert(create[0] == 0x00610010 && create[2] == 0x56341202 && create[3] == 0x9a78);
     assert(NcmWmiBuildPeerDelete(del, 4, mac) == 0 && del[0] == 0x0062000c);
@@ -18,6 +19,14 @@ int main(void)
     assert(NcmHttMatchPeerUnmap((const uint8_t *)unmap, sizeof(unmap), 2, peer));
     assert(NcmHttMatchPeerUnmap((const uint8_t *)unmap, sizeof(unmap), 1, 0x1235));
     assert(NcmHttMatchPeerUnmap((const uint8_t *)unmap, sizeof(unmap) - 1, 1, peer));
+    assert(!NcmHttObserveStationUnmap(&station, (const uint8_t *)unmap, sizeof(unmap), 1));
+    station.mapped = 1;
+    station.id = 0x1235;
+    assert(!NcmHttObserveStationUnmap(&station, (const uint8_t *)unmap, sizeof(unmap), 1));
+    station.id = peer;
+    assert(NcmHttObserveStationUnmap(&station, (const uint8_t *)unmap, sizeof(unmap), 1));
+    assert(station.unmapped);
+    assert(!NcmHttObserveStationUnmap(&station, (const uint8_t *)unmap, sizeof(unmap), 1));
     unmap[2] |= 1 << 8;
     assert(NcmHttMatchPeerUnmap((const uint8_t *)unmap, sizeof(unmap), 1, peer));
     assert(NcmWmiMatchPeerDelete((const uint8_t *)resp, sizeof(resp), 2, mac) == 0);

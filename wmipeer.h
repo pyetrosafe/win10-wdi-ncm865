@@ -10,6 +10,13 @@ int NcmHttMatchPeerMap(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
 /* Returns zero for an unmap of the same mapped peer ID on station vdev 0. */
 int NcmHttMatchPeerUnmap(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
                          uint32_t peerId);
+typedef struct {
+    uint32_t id;
+    uint8_t mapped;
+    uint8_t unmapped;
+} NcmHttStationPeer;
+int NcmHttObserveStationUnmap(NcmHttStationPeer *peer, const uint8_t *frame,
+                              uint32_t bytes, uint8_t endpoint);
 int NcmWmiMatchPeerDelete(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
                           const uint8_t mac[6]);
 #endif

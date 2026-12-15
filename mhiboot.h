@@ -45,7 +45,8 @@ typedef enum {
     NcmTraceTalTxCallbacks,
     NcmTraceStationKey,
     NcmTraceStationKeyRequest,
-    NcmTraceStationAuthorize
+    NcmTraceStationAuthorize,
+    NcmTraceStationPeerLost
 } NcmWdiTraceEvent;
 
 // Scalar diagnostics only. Never pass an SSID, MAC, or packet buffer.
