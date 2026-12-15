@@ -4853,6 +4853,12 @@ static NTSTATUS NcmBootResourcesServiceIpcr(NcmBootResources *resources,
 // Frames are consumed in-place and recycled only after credit accounting.
 // This is not yet a WDI BSS/data indication path.
 typedef struct {
+    const UCHAR *mac; // A map verifies the MAC. An unmap verifies the known ID.
+    uint32_t id;
+    BOOLEAN confirmed;
+} NcmHttPeerWatch;
+
+typedef struct {
     ULONG event;
     ULONG tag;
     ULONG value;
@@ -4862,7 +4868,17 @@ typedef struct {
     BOOLEAN (*match)(PVOID context, const UCHAR *frame, ULONG bytes, UCHAR endpoint);
     PVOID context;
     BOOLEAN transferComplete;
+    NcmHttPeerWatch *peerWatch;
 } NcmWmiRuntimeReply;
+
+static BOOLEAN NcmWmiRuntimeReplyComplete(const NcmWmiRuntimeReply *reply)
+{
+    if (!reply)
+        return TRUE;
+    if (!reply->peerWatch)
+        return reply->received;
+    return reply->peerWatch->confirmed && (reply->received || (!reply->event && !reply->match));
+}
 
 static NTSTATUS NcmBootResourcesAdoptCe1(NcmBootResources *resources,
                                          volatile LONG *stopFlag, const NcmQmiWireEvidence *wire)
@@ -4903,7 +4919,8 @@ static NTSTATUS NcmBootResourcesAdoptCe1(NcmBootResources *resources,
 }
 
 static NTSTATUS NcmBootResourcesServiceCe1(NcmBootResources *resources,
-                                           volatile LONG *stopFlag, const NcmQmiWireEvidence *wire)
+                                           volatile LONG *stopFlag, const NcmQmiWireEvidence *wire,
+                                           NcmHttPeerWatch *peerWatch)
 {
     const NcmCeRxLayout *layout = &NcmCe1Layout;
     const NcmMhiContexts *contexts = &resources->contexts;
@@ -4931,6 +4948,15 @@ static NTSTATUS NcmBootResourcesServiceCe1(NcmBootResources *resources,
             return STATUS_DEVICE_DATA_ERROR;
         if (!available)
             break;
+        if (peerWatch && !peerWatch->confirmed) {
+            int match = peerWatch->mac
+                ? NcmHttMatchPeerMap(frame, bytes, (UCHAR)endpoint, peerWatch->mac, &peerWatch->id)
+                : NcmHttMatchPeerUnmap(frame, bytes, (UCHAR)endpoint, peerWatch->id);
+            if (!match) {
+                peerWatch->confirmed = TRUE;
+                NcmTraceWdi(NcmTraceHttPeerConfirmed, 0, peerWatch->mac ? 1 : 2);
+            }
+        }
         if (bytes >= 12 && frame[0] == endpoint) {
             ULONG payload = NcmReadLe32(frame) >> 16;
             ULONG trailer = (frame[1] & 2) ? frame[4] : 0;
@@ -5112,7 +5138,8 @@ static NTSTATUS NcmWmiRuntimeCommand(NcmBootResources *resources,
                                             submitted ? reply : NULL);
         if (status != STATUS_SUCCESS)
             return status;
-        status = NcmBootResourcesServiceCe1(resources, stopFlag, wire);
+        status = NcmBootResourcesServiceCe1(resources, stopFlag, wire,
+                                             submitted && reply ? reply->peerWatch : NULL);
         if (status != STATUS_SUCCESS)
             return status;
         KeMemoryBarrier();
@@ -5141,7 +5168,7 @@ static NTSTATUS NcmWmiRuntimeCommand(NcmBootResources *resources,
             resources->wmiRuntimeTail = next;
             if (reply)
                 reply->transferComplete = TRUE;
-            if (!reply || reply->received)
+            if (NcmWmiRuntimeReplyComplete(reply))
                 return cancel ? STATUS_CANCELLED :
                     (scan && reply->scanFailed ? STATUS_UNSUCCESSFUL : STATUS_SUCCESS);
             if (cancel && !cancelSent && wire->wmiCreditsAvailable) {
@@ -5475,6 +5502,8 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
     const uint32_t down[] = {0x005e0004, 0};
     const uint32_t stop[] = {0x005d0004, 0};
     uint32_t startStatus = MAXULONG;
+    NcmHttPeerWatch map = {target->bssid}, unmap = {0};
+    NcmWmiRuntimeReply createReply = {0};
     NcmWmiRuntimeReply startReply = {0};
     NcmWmiRuntimeReply stopReply = {0x5002, 0x00290004, 0};
     NcmWmiRuntimeReply removeReply = {0};
@@ -5485,7 +5514,8 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
     attempt->stage = 1;
     attempt->dot11Status = MAXULONG;
     attempt->cleanupStatus = STATUS_DEVICE_NOT_READY;
-    if (NcmWmiRegAllowsStaTx(wire->postInitEvents[2], wire->postInitEventLengths[2],
+    if (!resources->ce1ServiceReady ||
+        NcmWmiRegAllowsStaTx(wire->postInitEvents[2], wire->postInitEventLengths[2],
                              target->frequency, &power) || power > 127 ||
         NcmWmiBuildStaVdevStart(start, NcmWmiVdevStartWords, target->frequency,
                                  power * 2, target->beaconInterval, 1, 2) ||
@@ -5497,10 +5527,12 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
     }
     // Firmware startup uses requestor zero. This worker serializes commands.
     ++worker->connectionSequence;
+    createReply.peerWatch = &map;
     startReply.match = NcmMatchVdevStart;
     startReply.context = &startStatus;
     removeReply.match = NcmMatchStationPeerDelete;
     removeReply.context = (PVOID)target->bssid;
+    removeReply.peerWatch = &unmap;
 
     status = NcmConfigureStationRxFilter(worker);
     if (status != STATUS_SUCCESS)
@@ -5514,9 +5546,10 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
 
     attempt->stage = 2;
     status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker, worker->dump,
-                                   wire, 0x6001, create, RTL_NUMBER_OF(create), NULL);
+                                   wire, 0x6001, create, RTL_NUMBER_OF(create), &createReply);
     if (status != STATUS_SUCCESS)
         goto failedTransport;
+    unmap.id = map.id;
     attempt->stage = 3;
     status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker, worker->dump,
                                    wire, 0x5003, start, RTL_NUMBER_OF(start), &startReply);
@@ -5794,7 +5827,7 @@ static VOID NcmIpcrDiagnosticThread(PVOID context)
                                              NULL);
         if (status != STATUS_SUCCESS)
             break;
-        status = NcmBootResourcesServiceCe1(worker->resources, worker->stopFlag, worker->wire);
+        status = NcmBootResourcesServiceCe1(worker->resources, worker->stopFlag, worker->wire, NULL);
         if (status != STATUS_SUCCESS)
             break;
         status = KeWaitForSingleObject(&worker->stopEvent, Executive, KernelMode,

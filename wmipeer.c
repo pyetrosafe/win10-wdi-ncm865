@@ -58,6 +58,20 @@ int NcmHttMatchPeerMap(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
     *peerId = info >> 16;
     return 0;
 }
+
+int NcmHttMatchPeerUnmap(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
+                         uint32_t peerId)
+{
+    uint32_t info, type;
+    if (peerId > 0xffff || FramePayload(frame, bytes, endpoint) < 4)
+        return -1;
+    info = Le32(frame + 8);
+    type = info & 0xff;
+    if ((type != 4 && type != 0x1f) || ((info >> 8) & 0xff) != 0 ||
+        (info >> 16) != peerId)
+        return -1;
+    return 0;
+}
 int NcmWmiMatchPeerDelete(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
                           const uint8_t mac[6])
 {

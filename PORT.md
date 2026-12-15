@@ -6,9 +6,10 @@
 - **v0.100.81 em hardware:** o reinício normal recuperou o PnP código 0 e a varredura após a falha WLFW. A métrica persistida avançou para a etapa 5, confirmando que a autenticação retornou sucesso e o pedido de associação expirou. O perfil manual estava ausente na consulta e a nova chamada WLAN retornou 87.
 - **v0.100.82 em hardware:** PnP 0, `VDEV_START` confirmado, autenticação e associação 802.11 com status 0, AID recebido e um quadro EAPOL em REO. A sonda expirou durante a limpeza. O Windows permaneceu desconectado.
 - **v0.100.83 em hardware:** a associação 802.11 voltou a obter AID. Um EAPOL físico foi convertido para o formato 802.11 aceito pelo TAL. `VDEV_DOWN` e `VDEV_STOP` retornaram sucesso, e `PEER_DELETE` expirou.
-- **v0.100.84:** adota e drena o RX HTT em CE1, reciclando os buffers de controle que antes só eram analisados no boot. O parser de remoção valida a extensão do TLV e a janela de espera passa a três segundos. Build, leitor ETW, assinatura, catálogo e 29 testes passaram.
+- **v0.100.84 em hardware:** instalação a quente, PnP 0. Duas tentativas confirmaram associação 802.11, cópia EAPOL, eventos HTT de map/unmap e limpeza WMI completa. A varredura permaneceu funcional entre tentativas.
+- **v0.100.85:** vincula o map HTT ao candidato e aguarda unmap do ID correspondente além da resposta WMI ao remover o peer. Build, leitor ETW, assinatura, catálogo e 29 testes passaram.
 - **Plano:** detecção, ativação e varredura verificadas. Associação e tráfego pela NCM865 seguem pendentes.
-- **Próxima validação:** verificar os eventos de mapeamento HTT e a conclusão da remoção do peer com a v0.100.84. Manter a associação exige entrega TAL, instalação de chaves e autorização do peer.
+- **Próxima validação:** verificar a correspondência do peer em hardware e ligar essa identidade ao transporte de quadros do TAL. Manter a associação exige instalação de chaves e autorização do peer.
 
 ---
 
@@ -1974,3 +1975,5 @@ nem testado em hardware.
 **v0.100.83 — cópia EAPOL e limpeza do vdev:** a sonda valida os endereços da estação e do AP, verifica o tamanho EAPOL e preserva o quadro Native Wi-Fi ou converte Ethernet II em 802.11 com LLC/SNAP. A cópia de diagnóstico é apagada antes do retorno. O ETW registra a contagem e os códigos de `VDEV_DOWN`, `VDEV_STOP` e `PEER_DELETE`. Build, leitor ETW, assinatura, catálogo e 29 scripts passaram.
 
 **v0.100.84 — recepção de controle HTT:** a v0.100.83 confirmou a conversão de um EAPOL físico. O timeout de limpeza ocorreu em `PEER_DELETE`, após `VDEV_DOWN` e `VDEV_STOP` com status zero. A versão nova adota os cursores iniciais CE1, recicla os 30 buffers de controle HTT e conta eventos de mapeamento usando somente o tipo numérico. O parser de remoção aceita TLV estendido dentro do tamanho confirmado e continua conferindo vdev e endereço em memória. A espera de até três segundos segue o fluxo de remoção do ath12k. Build, leitor ETW, assinatura, catálogo e 29 scripts passaram. [ath12k v6.12](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/ath/ath12k/peer.c)
+
+**v0.100.85 — identidade do peer:** a v0.100.84 repetiu duas associações 802.11, com eventos HTT map/unmap, EAPOL convertido e limpeza WMI completa. A varredura voltou a completar entre tentativas. A versão nova exige map correspondente ao candidato para concluir a criação, e o unmap do mesmo peer/vdev acompanhado da confirmação WMI para concluir a remoção. O ETW registra só se houve confirmação de map/unmap. Build, leitor ETW, assinatura, catálogo e 29 scripts passaram.
