@@ -221,7 +221,7 @@ int main(void)
             0x4f,0,6,0, 6,5,4,3,2,1,
             0x50,0,16,0, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
         NcmWdiCcmpKeys keys;
-        assert(!NcmWdiParseCcmpKeys(keyTlv, sizeof(keyTlv), &keys));
+        assert(!NcmWdiParseCcmpKeys(keyTlv, sizeof(keyTlv), &keys) && !keys.remove);
         assert(keys.count == 1 && !keys.keys[0].group && keys.keys[0].hasPeer && !keys.keys[0].index);
         assert(keys.keys[0].receiveSequence == UINT64_C(0x010203040506) && keys.keys[0].material[15] == 16);
         assert(NcmWdiParseCcmpKeys(keyTlv, sizeof(keyTlv) - 1, &keys));
@@ -230,6 +230,24 @@ int main(void)
         keyTlv[27] = 1;
         keyTlv[26] = 1;
         assert(NcmWdiParseCcmpKeys(keyTlv, sizeof(keyTlv), &keys)); /* Static keys are a different lifetime. */
+    }
+    {
+        uint8_t removals[] = {
+            0x53,0,27,0, 0x4c,0,6,0, 2,0,0,0,0,7,
+            0x4e,0,13,0, 4,0,0,0, 3,0,0,0, 0, 1,0,0,0,
+            0x53,0,25,0, 0x4d,0,4,0, 1,0,0,0,
+            0x4e,0,13,0, 4,0,0,0, 1,0,0,0, 0, 2,0,0,0,
+            0x53,0,25,0, 0x4d,0,4,0, 2,0,0,0,
+            0x4e,0,13,0, 4,0,0,0, 1,0,0,0, 0, 2,0,0,0};
+        NcmWdiCcmpKeys keys;
+        assert(!NcmWdiParseCcmpKeyDeletion(removals, sizeof(removals), &keys));
+        assert(keys.remove && keys.count == 3 && keys.keys[0].hasPeer && !keys.keys[0].group);
+        assert(keys.keys[1].group && keys.keys[1].index == 1 && !keys.keys[1].hasPeer);
+        assert(keys.keys[2].group && keys.keys[2].index == 2);
+        assert(NcmWdiParseCcmpKeys(removals, sizeof(removals), &keys));
+        assert(NcmWdiParseCcmpKeyDeletion(removals, sizeof(removals) - 1, &keys));
+        removals[31 + 29 + 8] = 1;
+        assert(NcmWdiParseCcmpKeyDeletion(removals, sizeof(removals), &keys));
     }
     puts("WDI connection candidate parser tests passed");
     return 0;

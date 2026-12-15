@@ -7,7 +7,8 @@ enum {
     NcmPeerCreateVdevWords = 5,  /* tag 0x61, body 16: vdev, mac+pad, type */
     NcmVdevUpWords = 9,          /* tag 0x5c, body 32 */
     NcmPeerAuthorizeWords = 6,   /* tag 0x64, body 20 */
-    NcmInstallCcmpWords = 31     /* tag 0x60, body 100, bytes TLV with 16-byte key */
+    NcmClearCcmpWords = 27,      /* tag 0x60, body 100, empty bytes TLV */
+    NcmInstallCcmpWords = 31     /* key command with 16 bytes of material */
 };
 
 /* WMI_PEER_CREATE with an explicit vdev id and peer type, following the
@@ -33,6 +34,8 @@ int NcmWmiMatchPeerAssocConf(const uint8_t *frame, uint32_t bytes,
                              const uint8_t mac[6]);
 int NcmWmiBuildCcmpKey(uint32_t *out, uint32_t words, const uint8_t mac[6], uint32_t index,
                       uint32_t flags, uint64_t receiveSequence, const uint8_t key[16]);
+int NcmWmiClearCcmpKey(uint32_t *out, uint32_t words, const uint8_t mac[6], uint32_t index,
+                      uint32_t flags);
 int NcmWmiMatchCcmpKey(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
                       const uint8_t mac[6], uint32_t index, uint32_t flags, uint32_t *status);
 #endif

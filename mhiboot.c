@@ -5991,16 +5991,17 @@ static NTSTATUS NcmIpcrWorkerServiceKeys(NcmIpcrDiagnosticWorker *worker)
     NcmStationLink *link = &worker->link;
     KIRQL irql;
     ULONG i;
-    BOOLEAN pending;
+    BOOLEAN pending, remove, pairwiseRemoved = FALSE;
     NTSTATUS status = STATUS_SUCCESS, transport = STATUS_SUCCESS;
 
     KeAcquireSpinLock(&worker->stationLock, &irql);
     pending = worker->stationKeysComplete != NULL;
+    remove = worker->stationKeys.remove != 0;
     KeReleaseSpinLock(&worker->stationLock, irql);
     if (!pending)
         return STATUS_SUCCESS;
     if (!link->datapath) {
-        NcmIpcrWorkerCompleteKeys(worker, STATUS_INVALID_DEVICE_STATE);
+        NcmIpcrWorkerCompleteKeys(worker, remove ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_STATE);
         return STATUS_SUCCESS;
     }
     for (i = 0; i < worker->stationKeys.count; ++i) {
@@ -6015,22 +6016,28 @@ static NTSTATUS NcmIpcrWorkerServiceKeys(NcmIpcrDiagnosticWorker *worker)
         const NcmWdiCcmpKey *key = &worker->stationKeys.keys[i];
         ULONG slot = key->group ? key->index + 1 : 0;
         uint32_t command[NcmInstallCcmpWords];
+        ULONG words = remove ? NcmClearCcmpWords : NcmInstallCcmpWords;
         NcmStationKeyReply keyReply = {link->bssid, key->index, key->group, MAXULONG};
         NcmWmiRuntimeReply reply = {0};
+        int built;
 
         if (InterlockedCompareExchange(&worker->stationKeysCancelled, 0, 0)) {
             status = STATUS_CANCELLED;
             break;
         }
-        if ((link->installedKeys & (1u << slot)) &&
+        if (remove && !(link->installedKeys & (1u << slot)))
+            continue;
+        if (!remove && (link->installedKeys & (1u << slot)) &&
             RtlCompareMemory(link->keys[slot].material, key->material, NcmCcmpKeyBytes) == NcmCcmpKeyBytes) {
             if (link->keys[slot].receiveSequence == key->receiveSequence)
                 continue; /* Repeated delivery must not reset the replay counter. */
             status = STATUS_INVALID_PARAMETER;
             break;
         }
-        if (NcmWmiBuildCcmpKey(command, RTL_NUMBER_OF(command), link->bssid, key->index,
-                                key->group, key->receiveSequence, key->material)) {
+        built = remove ? NcmWmiClearCcmpKey(command, words, link->bssid, key->index, key->group)
+                       : NcmWmiBuildCcmpKey(command, words, link->bssid, key->index, key->group,
+                                              key->receiveSequence, key->material);
+        if (built) {
             status = STATUS_INVALID_PARAMETER;
             break;
         }
@@ -6038,20 +6045,28 @@ static NTSTATUS NcmIpcrWorkerServiceKeys(NcmIpcrDiagnosticWorker *worker)
         reply.context = &keyReply;
         transport = NcmWmiRuntimeCommand(worker->resources, worker->stopFlag, worker,
                                         worker->dump, worker->wire, 0x5009, command,
-                                        RTL_NUMBER_OF(command), &reply);
+                                        words, &reply);
         RtlSecureZeroMemory(command, sizeof(command));
         NcmTraceWdi(NcmTraceStationKey, (ULONG)transport, keyReply.status);
         if (transport != STATUS_SUCCESS || keyReply.status) {
             status = transport == STATUS_SUCCESS ? STATUS_DEVICE_CONFIGURATION_ERROR : transport;
             break;
         }
-        link->keys[slot] = *key;
         RtlZeroMemory(link->rxPacketNumber[slot], sizeof(link->rxPacketNumber[slot]));
-        link->installedKeys |= 1u << slot;
+        if (remove) {
+            RtlSecureZeroMemory(&link->keys[slot], sizeof(link->keys[slot]));
+            link->installedKeys &= ~(1u << slot);
+            pairwiseRemoved = pairwiseRemoved || !slot;
+        } else {
+            link->keys[slot] = *key;
+            link->installedKeys |= 1u << slot;
+        }
     }
     if (InterlockedCompareExchange(&worker->stationKeysCancelled, 0, 0))
         status = STATUS_CANCELLED;
     NcmIpcrWorkerCompleteKeys(worker, status);
+    if (transport == STATUS_SUCCESS && pairwiseRemoved)
+        return NcmCloseStationLink(worker, NcmStationDisassociatedByHost, TRUE);
     return transport;
 }
 

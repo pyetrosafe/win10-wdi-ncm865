@@ -69,6 +69,12 @@ int main(void)
         assert(command[6] == 4 && command[7] == 0x03040506 && command[8] == 0x0102);
         assert(command[21] == 16 && command[26] == 0x00110010 && command[27] == 0x04030201);
         assert(NcmWmiBuildCcmpKey(command, NcmInstallCcmpWords, mac, 1, 1, UINT64_C(1) << 48, fixture));
+        memset(command, 0xff, sizeof(command));
+        assert(NcmWmiClearCcmpKey(command, NcmClearCcmpWords - 1, mac, 2, 1));
+        assert(!NcmWmiClearCcmpKey(command, NcmClearCcmpWords, mac, 2, 1));
+        assert(command[0] == 0x00600064 && command[4] == 2 && command[5] == 1);
+        assert(!command[6] && !command[7] && !command[21] && command[26] == 0x00110000);
+        assert(command[27] == UINT32_MAX);
         PutLe32(complete + 8, 0x5003);
         PutLe32(complete + 12, 0x002a0018);
         memcpy(complete + 20, mac, 6);

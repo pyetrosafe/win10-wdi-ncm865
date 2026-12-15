@@ -98,19 +98,29 @@ int NcmWmiMatchPeerAssocConf(const uint8_t *frame, uint32_t bytes,
     return 0;
 }
 
-int NcmWmiBuildCcmpKey(uint32_t *out, uint32_t words, const uint8_t mac[6], uint32_t index,
-                      uint32_t flags, uint64_t receiveSequence, const uint8_t key[16])
+int NcmWmiClearCcmpKey(uint32_t *out, uint32_t words, const uint8_t mac[6], uint32_t index,
+                      uint32_t flags)
 {
     uint32_t i;
-    if (!out || words < NcmInstallCcmpWords || !ValidMac(mac) || !key || index > 3 ||
-        flags > 1 || receiveSequence >> 48)
+    if (!out || words < NcmClearCcmpWords || !ValidMac(mac) || index > 3 || flags > 1)
         return -1;
-    for (i = 0; i < NcmInstallCcmpWords; ++i) out[i] = 0;
+    for (i = 0; i < NcmClearCcmpWords; ++i) out[i] = 0;
     out[0] = 0x00600064;
     out[2] = MacLow(mac);
     out[3] = MacHigh(mac);
     out[4] = index;
     out[5] = flags;
+    out[26] = 0x00110000;
+    return 0;
+}
+
+int NcmWmiBuildCcmpKey(uint32_t *out, uint32_t words, const uint8_t mac[6], uint32_t index,
+                      uint32_t flags, uint64_t receiveSequence, const uint8_t key[16])
+{
+    uint32_t i;
+    if (!key || words < NcmInstallCcmpWords || receiveSequence >> 48 ||
+        NcmWmiClearCcmpKey(out, words, mac, index, flags))
+        return -1;
     out[6] = 4; /* WMI_CIPHER_AES_CCM */
     out[7] = (uint32_t)receiveSequence;
     out[8] = (uint32_t)(receiveSequence >> 32);

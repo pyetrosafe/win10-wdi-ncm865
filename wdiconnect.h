@@ -104,7 +104,7 @@ typedef struct {
 int NcmWdiBuildMacStatistics(uint8_t *out, uint32_t bytes, const uint8_t peer[6],
                              const NcmWdiMacStatistics *statistics);
 
-enum { NcmCcmpKeyBytes = 16, NcmWdiMaxCcmpKeys = 2 };
+enum { NcmCcmpKeyBytes = 16, NcmWdiMaxCcmpKeys = 5 };
 typedef struct {
     uint8_t peer[6];
     uint8_t hasPeer;
@@ -116,9 +116,11 @@ typedef struct {
 
 typedef struct {
     uint32_t count;
+    uint32_t remove;
     NcmWdiCcmpKey keys[NcmWdiMaxCcmpKeys];
 } NcmWdiCcmpKeys;
 
 /* Caller must erase the output on success and on failure. */
 int NcmWdiParseCcmpKeys(const uint8_t *tlvs, uint32_t bytes, NcmWdiCcmpKeys *keys);
+int NcmWdiParseCcmpKeyDeletion(const uint8_t *tlvs, uint32_t bytes, NcmWdiCcmpKeys *keys);
 #endif

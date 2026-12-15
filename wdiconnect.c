@@ -513,7 +513,7 @@ int NcmWdiBuildMacStatistics(uint8_t *out, uint32_t bytes, const uint8_t peer[6]
     return NcmWdiMacStatisticsBytes;
 }
 
-static int NcmWdiParseCcmpKey(const uint8_t *tlvs, uint32_t bytes, NcmWdiCcmpKey *key)
+static int NcmWdiParseCcmpKey(const uint8_t *tlvs, uint32_t bytes, uint32_t remove, NcmWdiCcmpKey *key)
 {
     enum { Peer = 1, Index = 2, Type = 4, Sequence = 8, Material = 16 };
     uint32_t seen = 0, pos = 0, direction = 0;
@@ -550,14 +550,14 @@ static int NcmWdiParseCcmpKey(const uint8_t *tlvs, uint32_t bytes, NcmWdiCcmpKey
             break;
         case 0x4f:
             bit = Sequence;
-            if (size != 6) return -1;
+            if (remove || size != 6) return -1;
             key->receiveSequence = 0;
             for (i = 0; i < size; ++i)
                 key->receiveSequence |= (uint64_t)value[i] << (8 * i);
             break;
         case 0x50:
             bit = Material;
-            if (size != sizeof(key->material)) return -1;
+            if (remove || size != sizeof(key->material)) return -1;
             for (i = 0; i < size; ++i) key->material[i] = value[i];
             break;
         default:
@@ -568,31 +568,48 @@ static int NcmWdiParseCcmpKey(const uint8_t *tlvs, uint32_t bytes, NcmWdiCcmpKey
         seen |= bit;
         pos += size;
     }
-    if ((seen & (Type | Sequence | Material)) != (Type | Sequence | Material))
+    if (!(seen & Type) || (!remove && (seen & (Sequence | Material)) != (Sequence | Material)))
         return -1;
     if (key->group)
         return (seen & Index) && (direction == 1 || direction == 3) ? 0 : -1;
     return (seen & Peer) && !(key->peer[0] & 1) && !key->index && direction == 3 ? 0 : -1;
 }
 
-int NcmWdiParseCcmpKeys(const uint8_t *tlvs, uint32_t bytes, NcmWdiCcmpKeys *keys)
+static int NcmWdiParseCcmpKeyList(const uint8_t *tlvs, uint32_t bytes, uint32_t remove,
+                                 NcmWdiCcmpKeys *keys)
 {
-    uint32_t pos = 0, i;
+    uint32_t pos = 0, i, slots = 0;
     if (!tlvs || !keys || !bytes)
         return -1;
     for (i = 0; i < sizeof(*keys); ++i)
         ((uint8_t *)keys)[i] = 0;
+    keys->remove = remove;
     while (pos < bytes) {
-        uint32_t size;
-        if (bytes - pos < 4 || keys->count == NcmWdiMaxCcmpKeys || Le16(tlvs + pos) != 0x52)
+        uint32_t size, slot;
+        NcmWdiCcmpKey *key;
+        if (bytes - pos < 4 || keys->count == NcmWdiMaxCcmpKeys ||
+            Le16(tlvs + pos) != (remove ? 0x53u : 0x52u))
             return -1;
+        key = &keys->keys[keys->count];
         size = Le16(tlvs + pos + 2);
-        if (size > bytes - pos - 4 || NcmWdiParseCcmpKey(tlvs + pos + 4, size, &keys->keys[keys->count]))
+        if (size > bytes - pos - 4 || NcmWdiParseCcmpKey(tlvs + pos + 4, size, remove, key))
             return -1;
-        if (keys->count && keys->keys[0].group == keys->keys[keys->count].group)
+        slot = key->group ? key->index + 1 : 0;
+        if (slots & (1u << slot))
             return -1;
+        slots |= 1u << slot;
         ++keys->count;
         pos += 4 + size;
     }
     return 0;
+}
+
+int NcmWdiParseCcmpKeys(const uint8_t *tlvs, uint32_t bytes, NcmWdiCcmpKeys *keys)
+{
+    return NcmWdiParseCcmpKeyList(tlvs, bytes, 0, keys);
+}
+
+int NcmWdiParseCcmpKeyDeletion(const uint8_t *tlvs, uint32_t bytes, NcmWdiCcmpKeys *keys)
+{
+    return NcmWdiParseCcmpKeyList(tlvs, bytes, 1, keys);
 }

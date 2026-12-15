@@ -2028,7 +2028,7 @@ static VOID NcmWdiCompleteCipherKeys(PVOID context, NTSTATUS status)
     NdisMOidRequestComplete(adapter->handle, request, result);
 }
 
-static NDIS_STATUS NcmWdiSetCipherKeys(NcmAdapter *adapter, PNDIS_OID_REQUEST request)
+static NDIS_STATUS NcmWdiSetCipherKeys(NcmAdapter *adapter, PNDIS_OID_REQUEST request, BOOLEAN remove)
 {
     WDI_MESSAGE_HEADER header;
     NcmWdiCcmpKeys keys;
@@ -2036,6 +2036,7 @@ static NDIS_STATUS NcmWdiSetCipherKeys(NcmAdapter *adapter, PNDIS_OID_REQUEST re
     ULONG input = request->DATA.METHOD_INFORMATION.InputBufferLength;
     KIRQL irql;
     NTSTATUS status = STATUS_INVALID_DEVICE_STATE;
+    int parsed;
 
     request->DATA.METHOD_INFORMATION.BytesRead = 0;
     request->DATA.METHOD_INFORMATION.BytesWritten = 0;
@@ -2049,7 +2050,9 @@ static NDIS_STATUS NcmWdiSetCipherKeys(NcmAdapter *adapter, PNDIS_OID_REQUEST re
     RtlCopyMemory(&header, buffer, sizeof(header));
     if (header.PortId != 0)
         return NDIS_STATUS_INVALID_PARAMETER;
-    if (NcmWdiParseCcmpKeys(buffer + sizeof(header), input - sizeof(header), &keys)) {
+    parsed = remove ? NcmWdiParseCcmpKeyDeletion(buffer + sizeof(header), input - sizeof(header), &keys)
+                    : NcmWdiParseCcmpKeys(buffer + sizeof(header), input - sizeof(header), &keys);
+    if (parsed) {
         RtlSecureZeroMemory(&keys, sizeof(keys));
         NcmTraceWdi(NcmTraceStationKeyRequest, (ULONG)NDIS_STATUS_NOT_SUPPORTED, input - sizeof(header));
         return NDIS_STATUS_NOT_SUPPORTED;
@@ -2113,8 +2116,10 @@ static NDIS_STATUS NcmHandleOid(NcmAdapter *adapter, PNDIS_OID_REQUEST request)
         return NcmWdiSetStationRxPolicy(adapter, request,
             request->DATA.METHOD_INFORMATION.Oid == OID_WDI_SET_PRIVACY_EXEMPTION_LIST);
     if (request->RequestType == NdisRequestMethod &&
-        request->DATA.METHOD_INFORMATION.Oid == OID_WDI_SET_ADD_CIPHER_KEYS)
-        return NcmWdiSetCipherKeys(adapter, request);
+        (request->DATA.METHOD_INFORMATION.Oid == OID_WDI_SET_ADD_CIPHER_KEYS ||
+         request->DATA.METHOD_INFORMATION.Oid == OID_WDI_SET_DELETE_CIPHER_KEYS))
+        return NcmWdiSetCipherKeys(adapter, request,
+            request->DATA.METHOD_INFORMATION.Oid == OID_WDI_SET_DELETE_CIPHER_KEYS);
     if (request->RequestType == NdisRequestMethod &&
         request->DATA.METHOD_INFORMATION.Oid == OID_WDI_SET_MULTICAST_LIST)
         return NcmWdiSetMulticastList(adapter, request);
