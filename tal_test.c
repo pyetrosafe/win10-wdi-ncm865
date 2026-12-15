@@ -14,10 +14,44 @@ static BOOLEAN receiveAllocated;
 static ULONG receiveFreed;
 static BOOLEAN failMdl;
 static ULONG bufferFreed;
+static LONG rundownReferences;
+static PNDIS_MINIPORT_WDI_DATA_HANDLERS currentHandlers;
+static BOOLEAN withholdReceive;
 
 static VOID TestRundown(PEX_RUNDOWN_REF ref)
 {
+    assert(ref == &storage.receiveAccess && rundownReferences == 0);
+}
+
+static BOOLEAN TestAcquireRundown(PEX_RUNDOWN_REF ref)
+{
     assert(ref == &storage.receiveAccess);
+    ++rundownReferences;
+    return TRUE;
+}
+
+static VOID TestReleaseRundown(PEX_RUNDOWN_REF ref)
+{
+    assert(ref == &storage.receiveAccess && rundownReferences > 0);
+    --rundownReferences;
+}
+
+static VOID TestInitializeSpin(PKSPIN_LOCK lock)
+{
+    assert(lock == &storage.receiveLock);
+}
+
+static VOID TestAcquireSpin(PKSPIN_LOCK lock, PKIRQL oldIrql)
+{
+    assert(lock == &storage.receiveLock);
+    *oldIrql = currentIrql;
+    currentIrql = DISPATCH_LEVEL;
+}
+
+static VOID TestReleaseSpin(PKSPIN_LOCK lock, KIRQL oldIrql)
+{
+    assert(lock == &storage.receiveLock && currentIrql == DISPATCH_LEVEL);
+    currentIrql = oldIrql;
 }
 
 static NDIS_HANDLE TestAllocatePool(NDIS_HANDLE adapter, PNET_BUFFER_LIST_POOL_PARAMETERS pool)
@@ -35,6 +69,7 @@ static PMDL TestAllocateMdl(NDIS_HANDLE adapter, PVOID data, UINT bytes)
 {
     assert(adapter && data == receiveBuffer && bytes <= sizeof(receiveBuffer));
     receiveMdl.ByteCount = bytes;
+    receiveMdl.StartVa = data;
     return failMdl ? NULL : &receiveMdl;
 }
 
@@ -77,6 +112,21 @@ static VOID TestFreeMetadata(NDIS_HANDLE path, PWDI_FRAME_METADATA metadata)
         assert(receiveBuffer[i] == 0);
 }
 
+static VOID TestIndicate(NDIS_HANDLE path, WDI_RX_INDICATION_LEVEL level, WDI_PEER_ID peer,
+                         WDI_EXTENDED_TID tid, PNDIS_RECEIVE_THROTTLE_PARAMETERS throttle,
+                         NDIS_STATUS *status)
+{
+    PNET_BUFFER_LIST nbl;
+    assert(path == expectedPath && level == WDI_RX_INDICATION_PASSIVE_WITH_LOW_RESOURCES);
+    assert(peer == 0xffff && tid == WDI_EXT_TID_UNKNOWN && !throttle);
+    if (!withholdReceive) {
+        currentHandlers->RxGetMpdusHandler(&storage, peer, tid, &nbl);
+        assert(nbl == &receiveNbl && receiveBuffer[0] == 0x08 && receiveBuffer[1] == 0x02);
+        currentHandlers->RxReturnFramesHandler(&storage, nbl);
+    }
+    *status = NDIS_STATUS_SUCCESS;
+}
+
 static PVOID TestAllocate(NDIS_HANDLE adapter, UINT bytes, ULONG tag,
                           EX_POOL_PRIORITY priority)
 {
@@ -114,6 +164,14 @@ static VOID TestConfirm(NDIS_HANDLE path)
 #define NdisFreeMemory TestFree
 #define ExInitializeRundownProtection TestRundown
 #define ExWaitForRundownProtectionRelease TestRundown
+#define ExAcquireRundownProtection TestAcquireRundown
+#define ExReleaseRundownProtection TestReleaseRundown
+#undef KeInitializeSpinLock
+#undef KeAcquireSpinLock
+#undef KeReleaseSpinLock
+#define KeInitializeSpinLock TestInitializeSpin
+#define KeAcquireSpinLock TestAcquireSpin
+#define KeReleaseSpinLock TestReleaseSpin
 #define NdisAllocateNetBufferListPool TestAllocatePool
 #define NdisFreeNetBufferListPool TestFreePool
 #define NdisAllocateMdl TestAllocateMdl
@@ -133,6 +191,7 @@ int main(void)
     NDIS_HANDLE adapter = &handlers;
     const UCHAR frame[24] = {0x08, 0x02};
     expectedPath = &api;
+    currentHandlers = &handlers;
     api.Header.Type = NDIS_OBJECT_TYPE_WDI_DATA_API;
     api.Header.Revision = NDIS_OBJECT_TYPE_WDI_DATA_API_REVISION_1;
     api.Header.Size = NDIS_SIZEOF_WDI_DATA_API_REVISION_1;
@@ -141,20 +200,24 @@ int main(void)
     api.RxFlushConfirm = TestConfirm;
     assert(NcmTalInitialize(adapter, expectedPath, &api, &tal, &handlers,
                             &extraSpace, &starts) == NDIS_STATUS_SUCCESS);
-    assert(NcmTalProbeReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_NOT_SUPPORTED);
+    assert(NcmTalIndicateReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_NOT_SUPPORTED);
     api.AllocateWiFiFrameMetaData = TestAllocateMetadata;
     api.FreeWiFiFrameMetaData = TestFreeMetadata;
-    assert(NcmTalProbeReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_SUCCESS);
+    api.RxInorderDataIndication = TestIndicate;
+    assert(NcmTalIndicateReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_SUCCESS);
     assert(receiveFreed == 1 && !receiveAllocated);
+    withholdReceive = TRUE;
+    assert(NcmTalIndicateReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_NOT_ACCEPTED);
+    assert(receiveFreed == 2 && rundownReferences == 0);
     failMdl = TRUE;
-    assert(NcmTalProbeReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_RESOURCES);
-    assert(receiveFreed == 1 && bufferFreed == 2 && !receiveAllocated);
+    assert(NcmTalIndicateReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_RESOURCES);
+    assert(receiveFreed == 2 && bufferFreed == 3 && !receiveAllocated);
     handlers.RxStopHandler(tal, 0, &status);
     assert(status == NDIS_STATUS_SUCCESS && flushCalls == 0);
     handlers.RxFlushHandler(tal, 0);
     assert(flushCalls == 1);
     NcmTalMarkRemoved(tal);
-    assert(NcmTalProbeReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_ADAPTER_REMOVED);
+    assert(NcmTalIndicateReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_ADAPTER_REMOVED);
     handlers.RxFlushHandler(tal, WDI_PORT_ID_ADAPTER);
     assert(flushCalls == 2 && storage.rxFlushCalls == 2);
     NcmTalDeinitialize(tal);

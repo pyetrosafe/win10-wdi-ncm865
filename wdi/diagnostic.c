@@ -1151,7 +1151,7 @@ static VOID NcmWdiStationComplete(PVOID context, NTSTATUS status)
     NdisMIndicateStatusEx(adapter->handle, &indication);
 }
 
-static NDIS_STATUS NcmWdiPrepareStationReceive(PVOID context, const UCHAR *frame, ULONG bytes)
+static NDIS_STATUS NcmWdiIndicateStationReceive(PVOID context, const UCHAR *frame, ULONG bytes)
 {
     NcmAdapter *adapter = context;
     NcmTal *tal;
@@ -1165,7 +1165,7 @@ static NDIS_STATUS NcmWdiPrepareStationReceive(PVOID context, const UCHAR *frame
         return NDIS_STATUS_ADAPTER_NOT_READY;
     }
     KeReleaseSpinLock(&adapter->portLock, irql);
-    status = NcmTalProbeReceive(tal, frame, bytes);
+    status = NcmTalIndicateReceive(tal, frame, bytes);
     ExReleaseRundownProtection(&tal->receiveAccess);
     return status;
 }
@@ -1198,7 +1198,7 @@ static NDIS_STATUS NcmWdiQueueStation(NcmAdapter *adapter, NcmStationTask task,
     }
     status = NcmIpcrWorkerQueueStation(adapter->session->worker, task, mac,
                                       scanTimeMs, target, &adapter->stationAttempt,
-                                      task == NcmStationConnect ? NcmWdiPrepareStationReceive : NULL,
+                                      task == NcmStationConnect ? NcmWdiIndicateStationReceive : NULL,
                                       NcmWdiStationComplete, adapter);
     if (status != STATUS_SUCCESS) {
         adapter->portTaskPending = FALSE;

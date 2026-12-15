@@ -33,7 +33,8 @@ typedef enum {
     NcmTraceStationTxCursors,
     NcmTraceStationTxBank,
     NcmTraceStationTxPrepare,
-    NcmTraceTalReceivePrepare
+    NcmTraceTalReceivePrepare,
+    NcmTraceTalReceiveIndicate
 } NcmWdiTraceEvent;
 
 // Scalar diagnostics only. Never pass an SSID, MAC, or packet buffer.

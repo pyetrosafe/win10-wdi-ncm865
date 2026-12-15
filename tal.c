@@ -1,23 +1,58 @@
 #include "tal.h"
 
 enum { NcmTalReceiveBytes = 2304 };
+static const WDI_PEER_ID NcmReceiveAnyPeer = (WDI_PEER_ID)0xffff;
 
-NDIS_STATUS NcmTalProbeReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes)
+static VOID NcmFreeReceive(NcmTal *tal, PNET_BUFFER_LIST nbl)
+{
+    PMDL mdl = nbl->MiniportReserved[1];
+    PUCHAR data = MmGetMdlVirtualAddress(mdl);
+    ULONG bytes = MmGetMdlByteCount(mdl);
+    PWDI_FRAME_METADATA metadata = nbl->MiniportReserved[0];
+    RtlSecureZeroMemory(data, bytes);
+    nbl->MiniportReserved[0] = NULL;
+    nbl->MiniportReserved[1] = NULL;
+    tal->api->FreeWiFiFrameMetaData(tal->dataPathHandle, metadata);
+    NdisFreeNetBufferList(nbl);
+    NdisFreeMdl(mdl);
+    NdisFreeMemory(data, bytes, 0);
+    ExReleaseRundownProtection(&tal->receiveAccess);
+}
+
+static PNET_BUFFER_LIST NcmTakeReceive(NcmTal *tal, BOOLEAN flushing)
+{
+    PNET_BUFFER_LIST nbl = NULL;
+    KIRQL irql;
+    KeAcquireSpinLock(&tal->receiveLock, &irql);
+    if (flushing || !tal->receiveStopped) {
+        nbl = tal->receivePending;
+        tal->receivePending = NULL;
+    }
+    KeReleaseSpinLock(&tal->receiveLock, irql);
+    return nbl;
+}
+
+NDIS_STATUS NcmTalIndicateReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes)
 {
     PNET_BUFFER_LIST nbl;
     PMDL mdl;
     PWDI_FRAME_METADATA metadata;
     PUCHAR data;
     NDIS_STATUS status = NDIS_STATUS_RESOURCES;
+    KIRQL irql;
+    ULONG resumes;
     if (!tal || !frame || bytes < 24 || bytes > NcmTalReceiveBytes)
         return NDIS_STATUS_INVALID_PARAMETER;
     if (InterlockedCompareExchange(&tal->removed, 0, 0))
         return NDIS_STATUS_ADAPTER_REMOVED;
-    if (!tal->api->AllocateWiFiFrameMetaData || !tal->api->FreeWiFiFrameMetaData)
+    if (!tal->api->AllocateWiFiFrameMetaData || !tal->api->FreeWiFiFrameMetaData ||
+        !tal->api->RxInorderDataIndication)
         return NDIS_STATUS_NOT_SUPPORTED;
+    if (!ExAcquireRundownProtection(&tal->receiveAccess))
+        return NDIS_STATUS_ADAPTER_NOT_READY;
     data = NdisAllocateMemoryWithTagPriority(tal->adapter, bytes, 'RmcN', NormalPoolPriority);
     if (!data)
-        return NDIS_STATUS_RESOURCES;
+        goto releaseAccess;
     mdl = NdisAllocateMdl(tal->adapter, data, bytes);
     if (!mdl)
         goto freeData;
@@ -32,26 +67,48 @@ NDIS_STATUS NcmTalProbeReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes)
     RtlCopyMemory(data, frame, bytes);
     nbl->SourceHandle = tal->adapter;
     nbl->MiniportReserved[0] = metadata;
+    nbl->MiniportReserved[1] = mdl;
     metadata->pNBL = nbl;
     metadata->u.rxMetaData.PayloadType = WDI_FRAME_MSDU;
-    RtlSecureZeroMemory(data, bytes);
-    nbl->MiniportReserved[0] = NULL;
-    tal->api->FreeWiFiFrameMetaData(tal->dataPathHandle, metadata);
-    status = NDIS_STATUS_SUCCESS;
+    KeAcquireSpinLock(&tal->receiveLock, &irql);
+    if (tal->receiveStopped || tal->receivePaused || tal->receivePending ||
+        InterlockedCompareExchange(&tal->removed, 0, 0)) {
+        KeReleaseSpinLock(&tal->receiveLock, irql);
+        NcmFreeReceive(tal, nbl);
+        return NDIS_STATUS_ADAPTER_NOT_READY;
+    }
+    tal->receivePending = nbl;
+    resumes = tal->receiveResumes;
+    KeReleaseSpinLock(&tal->receiveLock, irql);
+
+    status = NDIS_STATUS_NOT_ACCEPTED;
+    tal->api->RxInorderDataIndication(tal->dataPathHandle,
+        WDI_RX_INDICATION_PASSIVE_WITH_LOW_RESOURCES, NcmReceiveAnyPeer,
+        WDI_EXT_TID_UNKNOWN, NULL, &status);
+    KeAcquireSpinLock(&tal->receiveLock, &irql);
+    if (status == NDIS_STATUS_PAUSED && resumes == tal->receiveResumes)
+        tal->receivePaused = TRUE;
+    nbl = tal->receivePending;
+    tal->receivePending = NULL;
+    KeReleaseSpinLock(&tal->receiveLock, irql);
+    if (nbl) {
+        NcmFreeReceive(tal, nbl);
+        if (status == NDIS_STATUS_SUCCESS)
+            status = NDIS_STATUS_NOT_ACCEPTED;
+    }
+    return status;
 freeNbl:
     NdisFreeNetBufferList(nbl);
 freeMdl:
     NdisFreeMdl(mdl);
 freeData:
     NdisFreeMemory(data, bytes, 0);
+releaseAccess:
+    ExReleaseRundownProtection(&tal->receiveAccess);
     return status;
 }
 
-/* Every handler fail-closes. TX/RX frame movement requires the firmware data
- * path that is not wired yet; these stubs exist so WDI initialization can
- * proceed past TAL and the open/close lifecycle can be exercised on real
- * hardware. Counters are scalars only.
- */
+/* TX handlers remain fail-closed until the worker carries host traffic. */
 
 static VOID NcmTxAbort(TAL_TXRX_HANDLE ctx, WDI_PORT_ID port, WDI_PEER_ID peer,
                        NDIS_STATUS *status)
@@ -141,46 +198,64 @@ static VOID NcmTxPeerBacklog(TAL_TXRX_HANDLE ctx, WDI_PORT_ID port,
 static VOID NcmRxStop(TAL_TXRX_HANDLE ctx, WDI_PORT_ID port, NDIS_STATUS *status)
 {
     NcmTal *tal = (NcmTal *)ctx;
+    KIRQL irql;
     UNREFERENCED_PARAMETER(port);
-    if (tal)
+    if (tal) {
         InterlockedIncrement(&tal->rxStopCalls);
-    // No receive frames are indicated through the TAL data path yet.
+        KeAcquireSpinLock(&tal->receiveLock, &irql);
+        tal->receiveStopped = TRUE;
+        KeReleaseSpinLock(&tal->receiveLock, irql);
+    }
     *status = NDIS_STATUS_SUCCESS;
 }
 
 static VOID NcmRxFlush(TAL_TXRX_HANDLE ctx, WDI_PORT_ID port)
 {
     NcmTal *tal = (NcmTal *)ctx;
+    PNET_BUFFER_LIST pending = NcmTakeReceive(tal, TRUE);
     UNREFERENCED_PARAMETER(port);
     InterlockedIncrement(&tal->rxFlushCalls);
-    // The receive queue is empty. WDI still waits for this confirmation.
+    if (pending)
+        NcmFreeReceive(tal, pending);
     tal->api->RxFlushConfirm(tal->dataPathHandle);
 }
 
 static VOID NcmRxRestart(TAL_TXRX_HANDLE ctx, WDI_PORT_ID port)
 {
-    UNREFERENCED_PARAMETER(ctx);
+    NcmTal *tal = (NcmTal *)ctx;
+    KIRQL irql;
     UNREFERENCED_PARAMETER(port);
+    KeAcquireSpinLock(&tal->receiveLock, &irql);
+    tal->receiveStopped = FALSE;
+    tal->receivePaused = FALSE;
+    ++tal->receiveResumes;
+    KeReleaseSpinLock(&tal->receiveLock, irql);
 }
 
 static VOID NcmRxGetMpdus(TAL_TXRX_HANDLE ctx, WDI_PEER_ID peer,
                           WDI_EXTENDED_TID tid, PNET_BUFFER_LIST *nbl)
 {
-    UNREFERENCED_PARAMETER(ctx);
-    UNREFERENCED_PARAMETER(peer);
-    UNREFERENCED_PARAMETER(tid);
-    *nbl = NULL;
+    *nbl = peer == NcmReceiveAnyPeer && tid == WDI_EXT_TID_UNKNOWN ? NcmTakeReceive(ctx, FALSE) : NULL;
 }
 
 static VOID NcmRxReturnFrames(TAL_TXRX_HANDLE ctx, PNET_BUFFER_LIST nbl)
 {
-    UNREFERENCED_PARAMETER(ctx);
-    UNREFERENCED_PARAMETER(nbl);
+    while (nbl) {
+        PNET_BUFFER_LIST next = NET_BUFFER_LIST_NEXT_NBL(nbl);
+        NET_BUFFER_LIST_NEXT_NBL(nbl) = NULL;
+        NcmFreeReceive(ctx, nbl);
+        nbl = next;
+    }
 }
 
 static VOID NcmRxResume(TAL_TXRX_HANDLE ctx)
 {
-    UNREFERENCED_PARAMETER(ctx);
+    NcmTal *tal = (NcmTal *)ctx;
+    KIRQL irql;
+    KeAcquireSpinLock(&tal->receiveLock, &irql);
+    tal->receivePaused = FALSE;
+    ++tal->receiveResumes;
+    KeReleaseSpinLock(&tal->receiveLock, irql);
 }
 
 static VOID NcmRxThrottle(TAL_TXRX_HANDLE ctx, WDI_RX_THROTTLE_LEVEL level)
@@ -298,6 +373,7 @@ NcmTalInitialize(NDIS_HANDLE adapterHandle, NDIS_HANDLE path, PNDIS_WDI_DATA_API
     data->api = api;
     data->talStartCalls = startCalls;
     ExInitializeRundownProtection(&data->receiveAccess);
+    KeInitializeSpinLock(&data->receiveLock);
     pool.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
     pool.Header.Revision = NET_BUFFER_LIST_POOL_PARAMETERS_REVISION_1;
     pool.Header.Size = NDIS_SIZEOF_NET_BUFFER_LIST_POOL_PARAMETERS_REVISION_1;

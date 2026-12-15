@@ -5,11 +5,7 @@
 #pragma warning(pop)
 #include <dot11wdi.h>
 
-/* TAL data-path context. NcmTalInitialize stores the WDI data API table and
- * publishes the miniport handler table. Handlers fail closed: they record
- * activity and return NOT_SUPPORTED where the signature allows, because no
- * firmware data path is wired yet. This does not establish Wi-Fi readiness.
- */
+/* The TAL owns RX storage until WDI returns each indicated frame. */
 typedef struct NcmTal {
     NDIS_HANDLE adapter;             /* NDIS miniport adapter handle */
     NDIS_HANDLE dataPathHandle;       /* NdisMiniportDataPathHandle */
@@ -17,6 +13,11 @@ typedef struct NcmTal {
     PVOID owner;                     /* adapter context for detaching the TAL */
     EX_RUNDOWN_REF receiveAccess;
     NDIS_HANDLE receivePool;
+    KSPIN_LOCK receiveLock;
+    PNET_BUFFER_LIST receivePending;
+    BOOLEAN receiveStopped;
+    BOOLEAN receivePaused;
+    ULONG receiveResumes;
     volatile LONG removed;
     /* Scalar counters only; safe to log without redaction. */
     volatile LONG txDataSendCalls;
@@ -38,8 +39,8 @@ NcmTalInitialize(NDIS_HANDLE adapterHandle, NDIS_HANDLE path, PNDIS_WDI_DATA_API
 VOID
 NcmTalDeinitialize(TAL_TXRX_HANDLE tal);
 
-/* Verify WDI receive ownership by assembling and returning one NBL locally. */
-NDIS_STATUS NcmTalProbeReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes);
+/* Indicate one received MSDU while the worker holds receiveAccess. */
+NDIS_STATUS NcmTalIndicateReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes);
 
 /* Surprise-removal signal from the adapter: fail every handler promptly. */
 VOID NcmTalMarkRemoved(TAL_TXRX_HANDLE tal);
