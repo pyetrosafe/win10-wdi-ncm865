@@ -6,6 +6,8 @@ NDIS_STATUS NcmTalProbeReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes)
 {
     PNET_BUFFER_LIST nbl;
     PNET_BUFFER nb;
+    PMDL mdl;
+    ULONG capacity, offset;
     PWDI_FRAME_METADATA metadata;
     PUCHAR data;
     if (!tal || !frame || bytes < 24 || bytes > NcmTalReceiveBytes)
@@ -18,7 +20,20 @@ NDIS_STATUS NcmTalProbeReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes)
     if (!nbl)
         return NDIS_STATUS_RESOURCES;
     nb = NET_BUFFER_LIST_FIRST_NB(nbl);
-    data = nb ? NdisGetDataBuffer(nb, bytes, NULL, 1, 0) : NULL;
+    mdl = nb ? NET_BUFFER_CURRENT_MDL(nb) : NULL;
+    if (!mdl) {
+        NdisFreeNetBufferList(nbl);
+        return NDIS_STATUS_INVALID_DATA;
+    }
+    capacity = MmGetMdlByteCount(mdl);
+    offset = NET_BUFFER_CURRENT_MDL_OFFSET(nb);
+    if (offset > capacity || bytes > capacity - offset) {
+        NdisFreeNetBufferList(nbl);
+        return NDIS_STATUS_BUFFER_TOO_SHORT;
+    }
+    /* DataSize reserves storage. NdisGetDataBuffer checks the valid length. */
+    NET_BUFFER_DATA_LENGTH(nb) = bytes;
+    data = NdisGetDataBuffer(nb, bytes, NULL, 1, 0);
     if (!data) {
         NdisFreeNetBufferList(nbl);
         return NDIS_STATUS_RESOURCES;
@@ -26,10 +41,9 @@ NDIS_STATUS NcmTalProbeReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes)
     metadata = tal->api->AllocateWiFiFrameMetaData(tal->dataPathHandle);
     if (!metadata) {
         NdisFreeNetBufferList(nbl);
-        return NDIS_STATUS_RESOURCES;
+        return NDIS_STATUS_FAILURE;
     }
     RtlCopyMemory(data, frame, bytes);
-    NET_BUFFER_DATA_LENGTH(nb) = bytes;
     nbl->SourceHandle = tal->adapter;
     nbl->MiniportReserved[0] = metadata;
     metadata->pNBL = nbl;

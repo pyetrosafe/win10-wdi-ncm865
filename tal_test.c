@@ -7,10 +7,12 @@ static ULONG flushCalls;
 static volatile KIRQL currentIrql = PASSIVE_LEVEL;
 static NET_BUFFER_LIST receiveNbl;
 static NET_BUFFER receiveNb;
+static MDL receiveMdl;
 static WDI_FRAME_METADATA receiveMetadata;
 static UCHAR receiveBuffer[2304];
 static BOOLEAN receiveAllocated;
 static ULONG receiveFreed;
+static ULONG receiveCapacity = sizeof(receiveBuffer);
 
 static VOID TestRundown(PEX_RUNDOWN_REF ref)
 {
@@ -33,7 +35,9 @@ static PNET_BUFFER_LIST TestAllocateNbl(NDIS_HANDLE pool, USHORT context, USHORT
     assert(pool == &receiveNbl && !receiveAllocated && !context && !backfill);
     receiveAllocated = TRUE;
     NET_BUFFER_LIST_FIRST_NB(&receiveNbl) = &receiveNb;
-    NET_BUFFER_DATA_LENGTH(&receiveNb) = sizeof(receiveBuffer);
+    receiveMdl.ByteCount = receiveCapacity;
+    NET_BUFFER_CURRENT_MDL(&receiveNb) = &receiveMdl;
+    NET_BUFFER_DATA_LENGTH(&receiveNb) = 0;
     return &receiveNbl;
 }
 
@@ -125,6 +129,9 @@ int main(void)
     api.FreeWiFiFrameMetaData = TestFreeMetadata;
     assert(NcmTalProbeReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_SUCCESS);
     assert(receiveFreed == 1 && !receiveAllocated);
+    receiveCapacity = sizeof(frame) - 1;
+    assert(NcmTalProbeReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_BUFFER_TOO_SHORT);
+    assert(receiveFreed == 2 && !receiveAllocated);
     handlers.RxStopHandler(tal, 0, &status);
     assert(status == NDIS_STATUS_SUCCESS && flushCalls == 0);
     handlers.RxFlushHandler(tal, 0);
