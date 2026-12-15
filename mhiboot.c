@@ -5502,7 +5502,8 @@ static NTSTATUS NcmProbeStationDataTx(NcmIpcrDiagnosticWorker *worker, ULONG pee
 {
     enum { Entries = 16, RingWords = Entries * NcmDpTxWords, FrameOffset = 0x10e000,
            TclOffset = 0x58000, TclRemote = 0x59000, WbmOffset = 0, WbmRemote = 0x1000,
-           BankRegister = 0x00a4408c, BankConfig = 0x4802, MapBytes = 0x100000 };
+           BankRegister = 0x00a4408c, BankOpenCipher = 7 << 3,
+           BankConfig = BankOpenCipher | (1 << 1) | (1 << 11) | (1 << 14), MapBytes = 0x100000 };
     NcmBootResources *resources = worker->resources;
     NcmMhiContexts *contexts = &resources->contexts;
     NcmDpRingLocation tcl, wbm;
@@ -5568,7 +5569,7 @@ static NTSTATUS NcmProbeStationDataTx(NcmIpcrDiagnosticWorker *worker, ULONG pee
             bankId = i;
             break;
         }
-        if (!value && bankId == NcmDpStationTxBanks)
+        if ((!value || value == BankOpenCipher) && bankId == NcmDpStationTxBanks)
             bankId = i;
     }
     if (bankId == NcmDpStationTxBanks) {

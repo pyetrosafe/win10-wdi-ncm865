@@ -9,7 +9,8 @@
 - **v0.100.84 em hardware:** instalação a quente, PnP 0. Duas tentativas confirmaram associação 802.11, cópia EAPOL, eventos HTT de map/unmap e limpeza WMI completa. A varredura permaneceu funcional entre tentativas.
 - **v0.100.85 em hardware:** PnP 0, associação 802.11, EAPOL RX e varredura repetidos. Os dois ciclos confirmaram map/unmap HTT do mesmo peer e remoção WMI.
 - **v0.100.86 em hardware:** PnP 0, associação 802.11 e limpeza WMI/HTT bem-sucedidas. A sonda TCL retornou `0xC0000182` antes de publicar um descritor.
-- **v0.100.87:** procura um banco TCL compatível entre os sete bancos WCN7850 e registra a configuração e os cursores antes do envio. Build, leitor ETW, assinatura, catálogo e 29 testes passaram.
+- **v0.100.87 em hardware:** cursores TCL/WBM iniciais zero e sete bancos com `0x38`, que codifica a cifra OPEN no estado inicial. A versão recusou todos os bancos antes do envio.
+- **v0.100.88:** reconhece o estado inicial observado e conserva a seleção de cifra OPEN no banco Native Wi-Fi para EAPOL. Build, assinatura, catálogo e 29 testes passaram.
 - **Plano:** detecção, ativação e varredura verificadas. Associação e tráfego pela NCM865 seguem pendentes.
 - **Próxima validação:** observar a confirmação TCL/WBM do envio de EAPOL. Manter a associação exige o caminho TAL, instalação de chaves e autorização do peer.
 
@@ -1983,3 +1984,5 @@ nem testado em hardware.
 **v0.100.86 — primeira saída EAPOL pelo datapath:** a v0.100.85 associou duas vezes em hardware, com a correspondência de map/unmap HTT e a confirmação WMI de remoção. A sonda nova prepara um EAPOL-Start em Native Wi-Fi para o AP selecionado depois de receber EAPOL. Publica um descritor TCL e aguarda consumo e liberação correspondente na WBM antes de apagar a cópia DMA. O ETW contém status e motivos escalares. Build, leitor ETW, assinatura, catálogo e 29 scripts passaram. [ath12k TX v6.12](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/ath/ath12k/dp_tx.c)
 
 **v0.100.87 — bancos TCL:** duas tentativas da v0.100.86 chegaram ao estágio de TX com associação física e EAPOL RX confirmados. A configuração retornou `0xC0000182` antes da publicação. A versão nova verifica os cursores e aceita um banco compatível ou disponível, preservando bancos com configuração desconhecida. Build, leitor ETW, assinatura, catálogo e 29 scripts passaram.
+
+**v0.100.88 — cifra inicial do banco TCL:** a v0.100.87 observou cursores zero e `0x38` nos sete bancos em duas tentativas. O valor coincide com `HAL_ENCRYPT_TYPE_OPEN` no campo de cifra da configuração do banco. A v0.100.88 reconhece esse estado inicial e mantém o campo ao programar Native Wi-Fi para testar EAPOL. Build, assinatura, catálogo e 29 scripts passaram.
