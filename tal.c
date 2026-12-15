@@ -161,6 +161,7 @@ NDIS_STATUS NcmTalStartStation(NcmTal *tal, const UCHAR bssid[6])
     KeReleaseSpinLock(&tal->receiveLock, irql);
     InterlockedExchange(&tal->stationTxDescRequests, 0);
     InterlockedExchange(&tal->stationTxDescAccepted, 0);
+    InterlockedExchange(&tal->stationTxSendCompletions, 0);
     InterlockedExchange(&tal->stationTxLastEtherType, 0);
     InterlockedExchange(&tal->txDataSendCalls, 0);
     InterlockedExchange(&tal->txTalSendCalls, 0);
@@ -196,14 +197,13 @@ VOID NcmTalServiceStationTx(NcmTal *tal, NcmTalStationSend send, PVOID sendConte
     if (txBytes) {
         NDIS_STATUS txStatus = canSend ? send(sendContext, tal->stationTxFrame, txBytes)
                                       : NDIS_STATUS_REQUEST_ABORTED;
+        WDI_FRAME_ID id = tal->stationTxId;
         if (txStatus == NDIS_STATUS_PENDING)
             return;
-        if (tal->stationTxNotify) {
-            WDI_FRAME_ID id = tal->stationTxId;
-            tal->api->TxSendCompleteIndication(tal->dataPathHandle,
-                txStatus == NDIS_STATUS_SUCCESS ? WDI_TxFrameStatus_Ok : WDI_TxFrameStatus_SendCancelled,
-                1, &id, NULL);
-        }
+        InterlockedIncrement(&tal->stationTxSendCompletions);
+        tal->api->TxSendCompleteIndication(tal->dataPathHandle,
+            txStatus == NDIS_STATUS_SUCCESS ? WDI_TxFrameStatus_Ok : WDI_TxFrameStatus_SendCancelled,
+            1, &id, NULL);
         RtlSecureZeroMemory(tal->stationTxFrame, txBytes);
         KeAcquireSpinLock(&tal->receiveLock, &irql);
         tal->stationTxBytes = 0;
@@ -327,7 +327,6 @@ static VOID NcmTakeStationTx(NcmTal *tal, WDI_PORT_ID port, WDI_PEER_ID peer, UI
                 if (data != tal->stationTxFrame)
                     RtlCopyMemory(tal->stationTxFrame, data, bytes);
                 tal->stationTxId = metadata->FrameID;
-                tal->stationTxNotify = metadata->u.txMetaData.bTxCompleteRequired;
                 tal->stationTxCreditPaused = TRUE;
                 copied = TRUE;
             }
@@ -347,16 +346,18 @@ static VOID NcmTakeStationTx(NcmTal *tal, WDI_PORT_ID port, WDI_PEER_ID peer, UI
         if (tal->stationTxWindow) {
             tal->stationTxBytes = bytes;
         } else {
-            cancelNotify = tal->stationTxNotify;
+            cancelNotify = TRUE;
             cancelledId = tal->stationTxId;
             RtlSecureZeroMemory(tal->stationTxFrame, bytes);
         }
     }
     tal->stationTxDequeuing = FALSE;
     KeReleaseSpinLock(&tal->receiveLock, irql);
-    if (cancelNotify)
+    if (cancelNotify) {
+        InterlockedIncrement(&tal->stationTxSendCompletions);
         tal->api->TxSendCompleteIndication(tal->dataPathHandle,
             WDI_TxFrameStatus_SendCancelled, 1, &cancelledId, NULL);
+    }
     NcmConfirmStationTxAbort(tal);
     NcmReturnStationTxCredit(tal);
 }

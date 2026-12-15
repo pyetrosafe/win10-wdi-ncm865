@@ -348,15 +348,17 @@ int main(void)
     NET_BUFFER_DATA_LENGTH(&txNb) = sizeof(txPacket);
     txNbl.MiniportReserved[0] = &txMetadata;
     txMetadata.u.txMetaData.Ethertype = 0x888e;
-    txMetadata.u.txMetaData.bTxCompleteRequired = TRUE;
+    txMetadata.u.txMetaData.bTxCompleteRequired = FALSE; /* Every accepted TX requires completion. */
     txMetadata.FrameID = 9;
     submitTx = TRUE;
     assert(TestStationFrame(tal, frame, sizeof(frame), TestSend) == NDIS_STATUS_SUCCESS);
     assert(receiveFreed == 1 && !receiveAllocated);
     assert(txSent == 1 && txRestarts == 1 && !storage.stationTxBytes && !storage.stationTxFrame[0]);
+    assert(storage.stationTxSendCompletions == 1);
     abortWhileCopy = TRUE;
     assert(TestStationFrame(tal, frame, sizeof(frame), TestSend) == NDIS_STATUS_SUCCESS);
     assert(txTransferred == 2 && txSent == 2 && txAborted == 1 && txWorkerCalls == 1);
+    assert(storage.stationTxSendCompletions == 1);
     assert(creditPauses == 2 && creditRestarts == 2);
     submitTx = FALSE;
     withholdReceive = TRUE;

@@ -1342,6 +1342,7 @@ static NDIS_STATUS NcmWdiStationDatapathStop(PVOID context)
     status = NcmTalStopStation(tal);
     NcmTraceWdi(NcmTraceTalTxDescriptors, (ULONG)InterlockedCompareExchange(&tal->stationTxDescRequests, 0, 0),
                  (ULONG)InterlockedCompareExchange(&tal->stationTxDescAccepted, 0, 0));
+    NcmTraceWdi(NcmTraceStationTxCompleted, (ULONG)InterlockedCompareExchange(&tal->stationTxSendCompletions, 0, 0), 0);
     NcmTraceWdi(NcmTraceTalTxCallbacks, (ULONG)InterlockedCompareExchange(&tal->txDataSendCalls, 0, 0) +
                 (ULONG)InterlockedCompareExchange(&tal->txTalSendCalls, 0, 0),
                  (ULONG)InterlockedCompareExchange(&tal->stationTxLastEtherType, 0, 0));

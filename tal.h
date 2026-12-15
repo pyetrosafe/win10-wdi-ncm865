@@ -25,7 +25,6 @@ typedef struct NcmTal {
     BOOLEAN stationTxDequeuing;
     BOOLEAN stationTxAbortPending;
     BOOLEAN stationTxCreditPaused;
-    BOOLEAN stationTxNotify;
     WDI_FRAME_ID stationTxId;
     ULONG stationTxBytes;
     UCHAR stationTxFrame[NcmDpStationTxMaxBytes];
@@ -35,6 +34,7 @@ typedef struct NcmTal {
     volatile LONG txTalSendCalls;
     volatile LONG stationTxDescRequests;
     volatile LONG stationTxDescAccepted;
+    volatile LONG stationTxSendCompletions;
     volatile LONG stationTxLastEtherType;
     volatile LONG txAbortCalls;
     volatile LONG rxStopCalls;

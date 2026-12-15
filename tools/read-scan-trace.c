@@ -127,7 +127,7 @@ static VOID WINAPI OnEvent(PEVENT_RECORD event)
         "station-tx-result", "station-tx-cursors", "station-tx-bank", "station-tx-prepare",
         "tal-receive-prepare", "tal-receive-indicate", "tal-send", "tal-peer-start", "tal-peer-stop",
         "station-link-closed", "station-oid", "station-rx-policy", "tal-tx-descriptors", "tal-tx-callbacks",
-        "station-key", "station-key-request", "station-authorize", "station-peer-lost"
+        "station-key", "station-key-request", "station-authorize", "station-peer-lost", "station-tx-completed"
     };
     ULONG values[2];
     USHORT id = event->EventHeader.EventDescriptor.Id;
