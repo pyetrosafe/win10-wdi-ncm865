@@ -12,7 +12,8 @@
 - **v0.100.87 em hardware:** cursores TCL/WBM iniciais zero e sete bancos com `0x38`, que codifica a cifra OPEN no estado inicial. A versão recusou todos os bancos antes do envio.
 - **v0.100.88 em hardware:** PnP 0, varredura e dois ciclos de associação física e limpeza concluídos. O banco Native Wi-Fi aceitou `0x483A`. TCL consumiu dois descritores EAPOL e WBM devolveu ambos com fonte firmware e código zero (`HAL_WBM_REL_HTT_TX_COMP_STATUS_OK`). O diagnóstico da versão só considera a fonte TQM como sucesso e retornou `0xC000023C`, embora a conclusão HTT seja válida. Build, assinatura, catálogo e 29 testes passaram.
 - **v0.100.89 em hardware:** PnP 0, dois ciclos com associação 802.11, TX EAPOL confirmado pelo firmware e limpeza concluída. O TAL retornou `0xC000009A` ao preparar o EAPOL recebido.
-- **v0.100.90:** valida espaço no MDL e define o comprimento do NET_BUFFER antes de chamar `NdisGetDataBuffer`. Build WDK, assinatura, catálogo e 29 testes passaram. A atualização a quente e a reinicialização PnP deixaram Código 10, com QMI 4/3, ausência de `MEM_READY` e assert de firmware 2137.
+- **v0.100.90 em hardware:** o reinício recuperou Código 0 e varredura. A sonda associou fisicamente e confirmou TX EAPOL e limpeza. O MDL entregue pelo pool não comportou o quadro de recepção de 131 bytes (`0xC0010016`).
+- **v0.100.91:** usa armazenamento não paginável e MDL explícitos para preparar o NBL. Separa a montagem do EAPOL de sonda do transporte TCL, com limite comum para o descritor e a DMA. Build WDK, assinatura, catálogo e 29 testes passaram.
 - **Plano:** detecção, ativação e varredura verificadas. Associação e tráfego pela NCM865 seguem pendentes.
 - **Próxima validação:** ligar os buffers do TAL ao fluxo EAPOL do Windows e interpretar as duas fontes de conclusão WBM. Manter a associação exige instalação de chaves e autorização do peer.
 
@@ -1996,3 +1997,5 @@ nem testado em hardware.
 **v0.100.90 — comprimento do NET_BUFFER:** a v0.100.89 confirmou em hardware dois envios EAPOL com liberação WBM e reproduziu `NDIS_STATUS_RESOURCES` na preparação da recepção. O novo build confere o MDL e informa o comprimento útil antes de pedir o ponteiro a NDIS. Separa falhas de armazenamento e metadados. Build, pacote assinado e 29 testes passaram.
 
 **v0.100.90 — abertura em hardware:** a instalação selecionou a versão, mas voltou a falhar em WLFW, com QMI 4/3 e assert 2137. A reinicialização PnP reproduziu Código 10. A preparação do NBL revisado aguarda recuperação da abertura.
+
+**v0.100.91 — armazenamento do NBL:** o reinício recuperou a v0.100.90 e a varredura. A associação física voltou a passar, mas a checagem do MDL rejeitou o tamanho útil da recepção. A nova versão fornece memória não paginável, MDL e comprimento úteis a `NdisAllocateNetBufferAndNetBufferList` e libera os recursos na ordem inversa. O transporte de EAPOL usa a mesma rotina TCL para quadros preparados na memória do host. Build, pacote assinado e 29 testes passaram.

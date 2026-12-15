@@ -86,6 +86,8 @@ int main(void)
         assert(NcmDpBuildStationTx(tx, 0x900000, 0, 36, 1, 6));
         assert(NcmDpBuildStationTx(tx, UINT64_C(0xffffffff80), 1, 129, 1, 6));
         assert(NcmDpBuildStationTx(tx, 0x900000, 1, 36, 1, 7));
+        assert(!NcmDpBuildStationTx(tx, 0x900000, 1, NcmDpStationTxMaxBytes, 1, 0));
+        assert(NcmDpBuildStationTx(tx, 0x900000, 1, NcmDpStationTxMaxBytes + 1, 1, 0));
         assert(!NcmDpReadStationTxCompletion(reply, 0x42, token, &source, &reason, &peer));
         assert(!source && !reason && peer == 7);
         reply[0] ^= 1;

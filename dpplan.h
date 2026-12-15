@@ -72,7 +72,8 @@ int NcmDpBuildIdleEntries(NcmDpLinkAddress *entries, uint32_t ringEntries,
                           uint32_t bankId, uint32_t returnManager,
                           uint32_t *entriesWritten);
 
-enum { NcmDpTxWords = 8, NcmDpTxReturnManager = 5, NcmDpStationTxBanks = 7 };
+enum { NcmDpTxWords = 8, NcmDpTxReturnManager = 5, NcmDpStationTxBanks = 7,
+       NcmDpStationTxMaxBytes = 2304 };
 
 int NcmDpBuildStationTx(uint32_t out[NcmDpTxWords], uint64_t address, uint32_t cookie,
                          uint32_t bytes, uint32_t pdev, uint32_t bank);

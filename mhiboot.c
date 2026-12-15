@@ -5501,10 +5501,9 @@ static ULONG NcmTraceStationReceive(NcmIpcrDiagnosticWorker *worker,
     return copied;
 }
 
-// Send one EAPOL-Start to the selected AP after the peer and RX exchange have
-// been confirmed. Only a matching WBM release returns the DMA buffer to us.
-static NTSTATUS NcmProbeStationDataTx(NcmIpcrDiagnosticWorker *worker, ULONG peerId,
-                                      BOOLEAN *inFlight)
+// Only a matching WBM release returns this staging buffer to the worker.
+static NTSTATUS NcmSendStationEapol(NcmIpcrDiagnosticWorker *worker, ULONG peerId,
+                                    const UCHAR *packet, ULONG bytes, BOOLEAN *inFlight)
 {
     enum { Entries = 16, RingWords = Entries * NcmDpTxWords, FrameOffset = 0x10e000,
            TclOffset = 0x58000, TclRemote = 0x59000, WbmOffset = 0, WbmRemote = 0x1000,
@@ -5523,13 +5522,15 @@ static NTSTATUS NcmProbeStationDataTx(NcmIpcrDiagnosticWorker *worker, ULONG pee
     ULONG cookie, txNext, rxNext, i;
     NTSTATUS status;
 
-    C_ASSERT(FrameOffset + 128 <= 0x110000);
+    C_ASSERT(FrameOffset + NcmDpStationTxMaxBytes <= 0x110000);
     *inFlight = FALSE;
+    if (!packet || bytes < 24 || bytes > NcmDpStationTxMaxBytes)
+        return STATUS_INVALID_PARAMETER;
     if (InterlockedCompareExchange(resources->removed, 0, 0) || KeReadStateEvent(&worker->stopEvent))
         return STATUS_CANCELLED;
     if (worker->wire->cmemSptAddressLow < contexts->dpDevice ||
         !contexts->dpArena || !contexts->arena || !contexts->dpExtraArena ||
-        contexts->dpExtraBytes < FrameOffset + 128 ||
+        contexts->dpExtraBytes < FrameOffset + NcmDpStationTxMaxBytes ||
         NcmDpLocateRing(&tcl, NcmDpTclData, 0) || NcmDpLocateRing(&wbm, NcmDpTxCompletion, 0))
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     sptOffset = worker->wire->cmemSptAddressLow - contexts->dpDevice;
@@ -5583,7 +5584,7 @@ static NTSTATUS NcmProbeStationDataTx(NcmIpcrDiagnosticWorker *worker, ULONG pee
         goto restore;
     }
     if (NcmDpBuildStationTx(descriptor, contexts->dpExtraDevice + FrameOffset,
-                            cookie, NcmEapolStartBytes, worker->wire->vdevPdevId, bankId)) {
+                            cookie, bytes, worker->wire->vdevPdevId, bankId)) {
         status = STATUS_INVALID_PARAMETER;
         goto restore;
     }
@@ -5595,16 +5596,13 @@ static NTSTATUS NcmProbeStationDataTx(NcmIpcrDiagnosticWorker *worker, ULONG pee
         goto restore;
     }
     frame = contexts->dpExtraArena + FrameOffset;
-    if (NcmDot11BuildEapolStart(frame, NcmEapolStartBytes, worker->stationTarget.bssid,
-                                worker->stationMac, (USHORT)(worker->connectionSequence * 2 + 2)) < 0)
-        goto restore;
     if (InterlockedCompareExchange(resources->removed, 0, 0) ||
         KeReadStateEvent(&worker->stopEvent) ||
         (worker->stopFlag && InterlockedCompareExchange(worker->stopFlag, 0, 0))) {
-        RtlSecureZeroMemory(frame, NcmEapolStartBytes);
         status = STATUS_CANCELLED;
         goto restore;
     }
+    RtlCopyMemory(frame, packet, bytes);
     spt[cookie] = token;
     resources->stationTxCookie = cookie;
     RtlCopyMemory(contexts->arena + TclOffset + resources->stationTxProducer * sizeof(ULONG),
@@ -5639,7 +5637,7 @@ static NTSTATUS NcmProbeStationDataTx(NcmIpcrDiagnosticWorker *worker, ULONG pee
             WRITE_REGISTER_ULONG((PULONG)(mmio + 0x80000 + (wbm.r2 & 0x7ffff) + 4), rxNext);
             resources->stationTxProducer = txNext;
             resources->stationTxConsumer = rxNext;
-            RtlSecureZeroMemory(frame, NcmEapolStartBytes);
+            RtlSecureZeroMemory(frame, bytes);
             spt[cookie] = 0;
             *inFlight = FALSE;
             // HTT firmware OK is also an acknowledged transmit. The peer
@@ -5758,8 +5756,13 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
         attempt->exchangeStatus = status;
         if (attempt->stage == 8) {
             if (NcmTraceStationReceive(worker, initialRx)) {
-                BOOLEAN inFlight;
-                status = NcmProbeStationDataTx(worker, map.id, &inFlight);
+                UCHAR probe[NcmEapolStartBytes];
+                BOOLEAN inFlight = FALSE;
+                int bytes = NcmDot11BuildEapolStart(probe, sizeof(probe), target->bssid,
+                    worker->stationMac, (USHORT)(worker->connectionSequence * 2 + 2));
+                status = bytes > 0 ? NcmSendStationEapol(worker, map.id, probe, (ULONG)bytes, &inFlight)
+                                   : STATUS_INVALID_PARAMETER;
+                RtlSecureZeroMemory(probe, sizeof(probe));
                 NcmTraceWdi(NcmTraceStationTxResult, (ULONG)status, inFlight);
                 if (inFlight)
                     goto failedTransport;

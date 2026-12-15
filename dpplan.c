@@ -180,7 +180,8 @@ int NcmDpBuildStationTx(uint32_t out[NcmDpTxWords], uint64_t address, uint32_t c
                          uint32_t bytes, uint32_t pdev, uint32_t bank)
 {
     NcmDpLinkAddress link;
-    if (!out || !cookie || bytes < 24 || bytes > 2304 || !pdev || pdev > 3 || bank >= NcmDpStationTxBanks ||
+    if (!out || !cookie || bytes < 24 || bytes > NcmDpStationTxMaxBytes ||
+        !pdev || pdev > 3 || bank >= NcmDpStationTxBanks ||
         NcmDpEncodeLinkAddress(&link, address, cookie, NcmDpTxReturnManager) ||
         bytes > (UINT64_C(1) << 40) - address)
         return -1;

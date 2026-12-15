@@ -12,7 +12,8 @@ static WDI_FRAME_METADATA receiveMetadata;
 static UCHAR receiveBuffer[2304];
 static BOOLEAN receiveAllocated;
 static ULONG receiveFreed;
-static ULONG receiveCapacity = sizeof(receiveBuffer);
+static BOOLEAN failMdl;
+static ULONG bufferFreed;
 
 static VOID TestRundown(PEX_RUNDOWN_REF ref)
 {
@@ -21,7 +22,7 @@ static VOID TestRundown(PEX_RUNDOWN_REF ref)
 
 static NDIS_HANDLE TestAllocatePool(NDIS_HANDLE adapter, PNET_BUFFER_LIST_POOL_PARAMETERS pool)
 {
-    assert(adapter && pool->fAllocateNetBuffer && pool->DataSize == sizeof(receiveBuffer));
+    assert(adapter && pool->fAllocateNetBuffer && !pool->DataSize);
     return &receiveNbl;
 }
 
@@ -30,14 +31,27 @@ static VOID TestFreePool(NDIS_HANDLE pool)
     assert(pool == &receiveNbl && !receiveAllocated);
 }
 
-static PNET_BUFFER_LIST TestAllocateNbl(NDIS_HANDLE pool, USHORT context, USHORT backfill)
+static PMDL TestAllocateMdl(NDIS_HANDLE adapter, PVOID data, UINT bytes)
+{
+    assert(adapter && data == receiveBuffer && bytes <= sizeof(receiveBuffer));
+    receiveMdl.ByteCount = bytes;
+    return failMdl ? NULL : &receiveMdl;
+}
+
+static VOID TestFreeMdl(PMDL mdl)
+{
+    assert(mdl == &receiveMdl && !receiveAllocated);
+}
+
+static PNET_BUFFER_LIST TestAllocateNbl(NDIS_HANDLE pool, USHORT context, USHORT backfill,
+                                        PMDL mdl, ULONG offset, SIZE_T bytes)
 {
     assert(pool == &receiveNbl && !receiveAllocated && !context && !backfill);
+    assert(mdl == &receiveMdl && !offset && bytes == mdl->ByteCount);
     receiveAllocated = TRUE;
     NET_BUFFER_LIST_FIRST_NB(&receiveNbl) = &receiveNb;
-    receiveMdl.ByteCount = receiveCapacity;
-    NET_BUFFER_CURRENT_MDL(&receiveNb) = &receiveMdl;
-    NET_BUFFER_DATA_LENGTH(&receiveNb) = 0;
+    NET_BUFFER_CURRENT_MDL(&receiveNb) = mdl;
+    NET_BUFFER_DATA_LENGTH(&receiveNb) = (ULONG)bytes;
     return &receiveNbl;
 }
 
@@ -46,13 +60,6 @@ static VOID TestFreeNbl(PNET_BUFFER_LIST nbl)
     assert(nbl == &receiveNbl && receiveAllocated && !nbl->MiniportReserved[0]);
     receiveAllocated = FALSE;
     ++receiveFreed;
-}
-
-static PVOID TestGetBuffer(PNET_BUFFER nb, ULONG bytes, PVOID scratch, UINT align, UINT offset)
-{
-    assert(nb == &receiveNb && bytes <= NET_BUFFER_DATA_LENGTH(nb));
-    assert(!scratch && align == 1 && !offset);
-    return receiveBuffer;
 }
 
 static PWDI_FRAME_METADATA TestAllocateMetadata(NDIS_HANDLE path)
@@ -76,6 +83,10 @@ static PVOID TestAllocate(NDIS_HANDLE adapter, UINT bytes, ULONG tag,
     UNREFERENCED_PARAMETER(adapter);
     UNREFERENCED_PARAMETER(tag);
     UNREFERENCED_PARAMETER(priority);
+    if (tag == 'RmcN') {
+        assert(bytes <= sizeof(receiveBuffer));
+        return receiveBuffer;
+    }
     assert(bytes == sizeof(storage));
     return &storage;
 }
@@ -83,6 +94,11 @@ static PVOID TestAllocate(NDIS_HANDLE adapter, UINT bytes, ULONG tag,
 static VOID TestFree(PVOID allocation, UINT bytes, UINT flags)
 {
     UNREFERENCED_PARAMETER(flags);
+    if (allocation == receiveBuffer) {
+        assert(!receiveAllocated && bytes <= sizeof(receiveBuffer));
+        ++bufferFreed;
+        return;
+    }
     assert(allocation == &storage && bytes == sizeof(storage));
 }
 
@@ -100,9 +116,10 @@ static VOID TestConfirm(NDIS_HANDLE path)
 #define ExWaitForRundownProtectionRelease TestRundown
 #define NdisAllocateNetBufferListPool TestAllocatePool
 #define NdisFreeNetBufferListPool TestFreePool
-#define NdisAllocateNetBufferList TestAllocateNbl
+#define NdisAllocateMdl TestAllocateMdl
+#define NdisFreeMdl TestFreeMdl
+#define NdisAllocateNetBufferAndNetBufferList TestAllocateNbl
 #define NdisFreeNetBufferList TestFreeNbl
-#define NdisGetDataBuffer TestGetBuffer
 #include "tal.c"
 
 int main(void)
@@ -129,9 +146,9 @@ int main(void)
     api.FreeWiFiFrameMetaData = TestFreeMetadata;
     assert(NcmTalProbeReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_SUCCESS);
     assert(receiveFreed == 1 && !receiveAllocated);
-    receiveCapacity = sizeof(frame) - 1;
-    assert(NcmTalProbeReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_BUFFER_TOO_SHORT);
-    assert(receiveFreed == 2 && !receiveAllocated);
+    failMdl = TRUE;
+    assert(NcmTalProbeReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_RESOURCES);
+    assert(receiveFreed == 1 && bufferFreed == 2 && !receiveAllocated);
     handlers.RxStopHandler(tal, 0, &status);
     assert(status == NDIS_STATUS_SUCCESS && flushCalls == 0);
     handlers.RxFlushHandler(tal, 0);

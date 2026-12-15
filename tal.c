@@ -5,43 +5,29 @@ enum { NcmTalReceiveBytes = 2304 };
 NDIS_STATUS NcmTalProbeReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes)
 {
     PNET_BUFFER_LIST nbl;
-    PNET_BUFFER nb;
     PMDL mdl;
-    ULONG capacity, offset;
     PWDI_FRAME_METADATA metadata;
     PUCHAR data;
+    NDIS_STATUS status = NDIS_STATUS_RESOURCES;
     if (!tal || !frame || bytes < 24 || bytes > NcmTalReceiveBytes)
         return NDIS_STATUS_INVALID_PARAMETER;
     if (InterlockedCompareExchange(&tal->removed, 0, 0))
         return NDIS_STATUS_ADAPTER_REMOVED;
     if (!tal->api->AllocateWiFiFrameMetaData || !tal->api->FreeWiFiFrameMetaData)
         return NDIS_STATUS_NOT_SUPPORTED;
-    nbl = NdisAllocateNetBufferList(tal->receivePool, 0, 0);
+    data = NdisAllocateMemoryWithTagPriority(tal->adapter, bytes, 'RmcN', NormalPoolPriority);
+    if (!data)
+        return NDIS_STATUS_RESOURCES;
+    mdl = NdisAllocateMdl(tal->adapter, data, bytes);
+    if (!mdl)
+        goto freeData;
+    nbl = NdisAllocateNetBufferAndNetBufferList(tal->receivePool, 0, 0, mdl, 0, bytes);
     if (!nbl)
-        return NDIS_STATUS_RESOURCES;
-    nb = NET_BUFFER_LIST_FIRST_NB(nbl);
-    mdl = nb ? NET_BUFFER_CURRENT_MDL(nb) : NULL;
-    if (!mdl) {
-        NdisFreeNetBufferList(nbl);
-        return NDIS_STATUS_INVALID_DATA;
-    }
-    capacity = MmGetMdlByteCount(mdl);
-    offset = NET_BUFFER_CURRENT_MDL_OFFSET(nb);
-    if (offset > capacity || bytes > capacity - offset) {
-        NdisFreeNetBufferList(nbl);
-        return NDIS_STATUS_BUFFER_TOO_SHORT;
-    }
-    /* DataSize reserves storage. NdisGetDataBuffer checks the valid length. */
-    NET_BUFFER_DATA_LENGTH(nb) = bytes;
-    data = NdisGetDataBuffer(nb, bytes, NULL, 1, 0);
-    if (!data) {
-        NdisFreeNetBufferList(nbl);
-        return NDIS_STATUS_RESOURCES;
-    }
+        goto freeMdl;
     metadata = tal->api->AllocateWiFiFrameMetaData(tal->dataPathHandle);
     if (!metadata) {
-        NdisFreeNetBufferList(nbl);
-        return NDIS_STATUS_FAILURE;
+        status = NDIS_STATUS_FAILURE;
+        goto freeNbl;
     }
     RtlCopyMemory(data, frame, bytes);
     nbl->SourceHandle = tal->adapter;
@@ -51,8 +37,14 @@ NDIS_STATUS NcmTalProbeReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes)
     RtlSecureZeroMemory(data, bytes);
     nbl->MiniportReserved[0] = NULL;
     tal->api->FreeWiFiFrameMetaData(tal->dataPathHandle, metadata);
+    status = NDIS_STATUS_SUCCESS;
+freeNbl:
     NdisFreeNetBufferList(nbl);
-    return NDIS_STATUS_SUCCESS;
+freeMdl:
+    NdisFreeMdl(mdl);
+freeData:
+    NdisFreeMemory(data, bytes, 0);
+    return status;
 }
 
 /* Every handler fail-closes. TX/RX frame movement requires the firmware data
@@ -311,7 +303,6 @@ NcmTalInitialize(NDIS_HANDLE adapterHandle, NDIS_HANDLE path, PNDIS_WDI_DATA_API
     pool.Header.Size = NDIS_SIZEOF_NET_BUFFER_LIST_POOL_PARAMETERS_REVISION_1;
     pool.fAllocateNetBuffer = TRUE;
     pool.PoolTag = 'RmcN';
-    pool.DataSize = NcmTalReceiveBytes;
     data->receivePool = NdisAllocateNetBufferListPool(adapterHandle, &pool);
     if (!data->receivePool) {
         NdisFreeMemory(data, sizeof(*data), 0);
