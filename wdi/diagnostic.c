@@ -1555,7 +1555,7 @@ static NDIS_STATUS NcmWdiProbeConnect(NcmAdapter *adapter, PNDIS_OID_REQUEST req
     request->DATA.METHOD_INFORMATION.BytesRead = 0;
     request->DATA.METHOD_INFORMATION.BytesWritten = 0;
     request->DATA.METHOD_INFORMATION.BytesNeeded = 0;
-    if (!buffer || input < sizeof(header)) {
+    if (!buffer || input < sizeof(header) || input > NcmWdiMaxCommandBytes) {
         NcmTraceWdi(NcmTraceConnectOid, (ULONG)NDIS_STATUS_INVALID_LENGTH, input);
         return NDIS_STATUS_INVALID_LENGTH;
     }

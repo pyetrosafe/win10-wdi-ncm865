@@ -2,9 +2,9 @@
 
 - **Hardware:** a v0.100.77 está carregada com código PnP 0 após atualização a quente. A varredura completou em 38 frequências e listou quatro redes com nome. A rede autorizada WPA2-Personal foi encontrada por comparação sem distinção de maiúsculas e minúsculas.
 - **Conexão:** o serviço WLAN aceitou a solicitação com a v0.100.77. A tentativa terminou com evento 8002, razão 163851, interface desconectada, sem gateway e sem métrica do worker de associação. O perfil manual foi criado no armazenamento WLAN do Windows.
-- **v0.100.78:** registra apenas códigos de seleção de candidato, retorno do OID e etapa de conclusão. Build WDK, leitor ETW, assinatura, catálogo e 29 testes passaram.
+- **v0.100.78 em hardware:** instalação a quente, código PnP 0. A coleta WPP encontrou candidatos, mas o Windows falhou no ajuste do tamanho do TLV antes de enviar o OID ao miniport. A v0.100.79 anuncia 8192 bytes em `WDI_TLV_COMMUNICATION_CAPABILITIES`. Build WDK, leitor ETW, assinatura, catálogo e 29 testes passaram.
 - **Plano:** detecção, ativação e varredura verificadas. Associação e tráfego pela NCM865 seguem pendentes.
-- **Próxima validação:** repetir a tentativa com a v0.100.78 e identificar a etapa de rejeição. O caminho de sonda ainda encerra o vdev. Manter a associação exige entrega TAL, instalação de chaves e autorização do peer.
+- **Próxima validação:** verificar a entrega do OID com a v0.100.79. O caminho de sonda ainda encerra o vdev. Manter a associação exige entrega TAL, instalação de chaves e autorização do peer.
 
 ---
 
@@ -1952,3 +1952,5 @@ nem testado em hardware.
 **v0.100.77 — nomes de rede e primeiro teste de conexão:** a instalação a quente concluiu com código 0. A correção do formato do corpo dos beacons mostrou quatro redes com nome. A rede autorizada apareceu com WPA2-Personal e foi selecionada sem distinguir maiúsculas de minúsculas. O perfil manual foi criado pela API WLAN. A tentativa terminou no evento 8002, razão 163851, sem gateway e sem métrica de associação.
 
 **v0.100.78 — observabilidade de conexão WDI:** separa falha de estrutura, seleção e política no diagnóstico do OID e registra o estágio de conclusão. Os eventos contêm apenas escalares. Build WDK, leitor ETW, assinatura, catálogo e 29 testes passaram.
+
+**v0.100.79 — tamanho do comando WDI:** em hardware, a versão anterior chegou a candidatos utilizáveis no WPP, mas o Windows abortou ao tentar ajustar o tamanho do TLV de conexão. A capacidade de comunicação anuncia 8192 bytes e a entrada da tarefa aplica esse limite. O leitor ganhou captura WPP em tempo real no fluxo de conexão com perfil existente, emitindo apenas etapas e escalares. Build, assinatura, catálogo e 29 scripts passaram.

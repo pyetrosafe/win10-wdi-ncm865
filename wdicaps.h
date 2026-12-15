@@ -8,7 +8,8 @@
  * MAC supplied by the caller is a per-boot locally administered address.
  */
 enum {
-    NcmWdiCapsBytes = 784
+    NcmWdiCapsBytes = 796,
+    NcmWdiMaxCommandBytes = 8192
 };
 
 /* Builds the TLV payload (no WDI_MESSAGE_HEADER). mac is 6 bytes.

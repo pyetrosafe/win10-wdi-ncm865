@@ -8,7 +8,9 @@
  * that version. Values are conservative: no optional features advertised.
  */
 enum {
+    WdiTlvCommunicationCapabilities = 0xE,
     WdiTlvInterfaceCapabilities = 0xF,
+    WdiTlvCommunicationConfiguration = 0x20,
     WdiTlvInterfaceAttributes = 0x21,
     WdiTlvStationCapabilities = 0x11,
     WdiTlvStationAttributes = 0x22,
@@ -236,6 +238,13 @@ int NcmWdiBuildAdapterCapabilities(uint8_t *out, uint32_t capacity,
     Builder b = {out, capacity, 0, 0};
     if (!out || !written || !mac || capacity < 4)
         return -1;
+    {
+        uint32_t communication = tlvBegin(&b, WdiTlvCommunicationConfiguration);
+        uint32_t capabilities = tlvBegin(&b, WdiTlvCommunicationCapabilities);
+        put32(&b, NcmWdiMaxCommandBytes);
+        tlvEnd(&b, capabilities);
+        tlvEnd(&b, communication);
+    }
     {
         static const char firmwareVersion[] = "unknown";
         uint32_t iface = tlvBegin(&b, WdiTlvInterfaceAttributes);

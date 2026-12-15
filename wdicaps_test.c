@@ -20,7 +20,7 @@ int main(void)
     uint8_t mac[6] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
     uint32_t written = 0, offset = 0;
     int ifaceSeen = 0, stationSeen = 0, bandSeen = 0, phySeen = 0;
-    int datapathSeen = 0;
+    int datapathSeen = 0, communicationSeen = 0;
     uint32_t ifaceCapsPayload = 0, stationCapsPayload = 0;
     uint32_t unicastPayload = 0, multicastPayload = 0;
 
@@ -31,7 +31,13 @@ int main(void)
         uint16_t tag = rd16(buffer + offset);
         uint16_t length = rd16(buffer + offset + 2);
         assert(offset + 4 + (uint32_t)length <= written);
-        if (tag == 0x21) {
+        if (tag == 0x20) {
+            const uint8_t *caps = buffer + offset + 4;
+            assert(!communicationSeen && length == 8);
+            assert(rd16(caps) == 0x0e && rd16(caps + 2) == 4);
+            assert(rd32(caps + 4) == NcmWdiMaxCommandBytes);
+            communicationSeen = 1;
+        } else if (tag == 0x21) {
             ifaceSeen = 1;
             assert(length == 55 + 4 + sizeof("unknown"));
             assert(rd16(buffer + offset + 4) == 0xF);
@@ -114,7 +120,7 @@ int main(void)
         }
         offset += 4 + length;
     }
-    assert(ifaceSeen && stationSeen && bandSeen == 3 && phySeen == ((1 << 4) | (1 << 6)) &&
+    assert(communicationSeen && ifaceSeen && stationSeen && bandSeen == 3 && phySeen == ((1 << 4) | (1 << 6)) &&
            datapathSeen);
     assert(offset == written);
     assert(unicastPayload == 24 && multicastPayload == 24);

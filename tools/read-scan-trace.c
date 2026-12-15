@@ -21,6 +21,8 @@ static const GUID WdiWppProvider =
 // The message GUID identifies the scan trace format in the Windows 10 WdiWiFi PDB.
 static const GUID WdiScanMessage =
     {0xd5aa8c1b, 0x7090, 0x3a2e, {0xd1, 0x7f, 0x3a, 0xbe, 0xbb, 0x22, 0x4d, 0x8f}};
+static const GUID WdiConnectMessage =
+    {0x19d5fc0b, 0xfd9e, 0x3153, {0x03, 0x76, 0x49, 0xb9, 0x6c, 0x78, 0xe7, 0x62}};
 
 static void OnWdiScanMessage(USHORT id)
 {
@@ -36,6 +38,31 @@ static void OnWdiScanMessage(USHORT id)
     default: return;
     }
     printf("wdi-scan %s event=%u\n", message, id);
+    fflush(stdout);
+}
+
+static void OnWdiConnectMessage(USHORT id)
+{
+    const char *message;
+    switch (id) {
+    case 131: message = "task-completed"; break;
+    case 150: message = "candidate-selection-failed"; break;
+    case 151: message = "no-candidates"; break;
+    case 152: message = "potential-candidates"; break;
+    case 154: message = "scan-required"; break;
+    case 162: message = "attempts-exhausted"; break;
+    case 164: message = "candidate-update-failed"; break;
+    case 170: message = "usable-candidates"; break;
+    case 174: message = "no-usable-candidates"; break;
+    case 191: message = "scan-start-failed"; break;
+    case 273: message = "task-parameters-failed"; break;
+    case 274: case 275: case 283: message = "task-tlv-failed"; break;
+    case 286: case 287: message = "task-init-failed"; break;
+    case 291: message = "task-start-failed"; break;
+    case 331: message = "task-async-failed"; break;
+    default: return;
+    }
+    printf("wdi-connect %s event=%u\n", message, id);
     fflush(stdout);
 }
 
@@ -95,6 +122,11 @@ static VOID WINAPI OnEvent(PEVENT_RECORD event)
         OnWdiScanMessage(id);
         return;
     }
+    if ((event->EventHeader.Flags & EVENT_HEADER_FLAG_TRACE_MESSAGE) &&
+        IsEqualGUID(&event->EventHeader.ProviderId, &WdiConnectMessage)) {
+        OnWdiConnectMessage(id);
+        return;
+    }
     if (!IsEqualGUID(&event->EventHeader.ProviderId, &NcmProvider)) {
         if (event->UserContext && event->UserData)
             OnWindowsEvent(event, event->UserContext);
@@ -114,7 +146,7 @@ static DWORD WINAPI ConsumeTrace(PVOID context)
     return ProcessTrace(context, 1, NULL, NULL);
 }
 
-static int ScanWithHostTrace(GUID *target, BOOL wpp)
+static int RunWithHostTrace(GUID *target, BOOL wpp, const WCHAR *profile)
 {
     struct {
         EVENT_TRACE_PROPERTIES properties;
@@ -167,9 +199,18 @@ static int ScanWithHostTrace(GUID *target, BOOL wpp)
     if (!reader)
         goto finish;
     status = WlanOpenHandle(2, NULL, &wlanVersion, &wlan);
-    if (status == ERROR_SUCCESS)
-        status = WlanScan(wlan, target, NULL, NULL, NULL);
-    printf("WlanScan result=%lu\n", status);
+    if (status == ERROR_SUCCESS) {
+        if (profile) {
+            WLAN_CONNECTION_PARAMETERS parameters = {0};
+            parameters.wlanConnectionMode = wlan_connection_mode_profile;
+            parameters.strProfile = profile;
+            parameters.dot11BssType = dot11_BSS_type_infrastructure;
+            status = WlanConnect(wlan, target, &parameters, NULL);
+        } else {
+            status = WlanScan(wlan, target, NULL, NULL, NULL);
+        }
+    }
+    printf("%s result=%lu\n", profile ? "WlanConnect" : "WlanScan", status);
     if (status == ERROR_SUCCESS) {
         Sleep(12000);
         result = 0;
@@ -199,7 +240,10 @@ int wmain(int argc, wchar_t **argv)
     if (argc == 3 &&
         (wcscmp(argv[1], L"--host") == 0 || wcscmp(argv[1], L"--host-wpp") == 0) &&
         SUCCEEDED(CLSIDFromString(argv[2], &target)))
-        return ScanWithHostTrace(&target, wcscmp(argv[1], L"--host-wpp") == 0);
+        return RunWithHostTrace(&target, wcscmp(argv[1], L"--host-wpp") == 0, NULL);
+    if (argc == 4 && wcscmp(argv[1], L"--connect-wpp") == 0 &&
+        SUCCEEDED(CLSIDFromString(argv[2], &target)))
+        return RunWithHostTrace(&target, TRUE, argv[3]);
     if (argc == 4 && wcscmp(argv[1], L"--live") == 0 &&
         SUCCEEDED(CLSIDFromString(argv[3], &target))) {
         log.LoggerName = argv[2];
@@ -209,7 +253,8 @@ int wmain(int argc, wchar_t **argv)
         log.LogFileName = argv[1];
     } else {
         fputs("usage: read-scan-trace trace.etl | --host {interface-guid} | "
-              "--host-wpp {interface-guid} | --live logger {interface-guid}\n", stderr);
+              "--host-wpp {interface-guid} | --live logger {interface-guid} | "
+              "--connect-wpp {interface-guid} profile\n", stderr);
         return 2;
     }
     log.ProcessTraceMode |= PROCESS_TRACE_MODE_EVENT_RECORD;
