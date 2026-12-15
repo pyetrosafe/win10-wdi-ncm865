@@ -5512,7 +5512,8 @@ static NTSTATUS NcmProbeStationDataTx(NcmIpcrDiagnosticWorker *worker, ULONG pee
     ULONGLONG length, sptOffset, token, started;
     uint64_t *spt;
     uint32_t descriptor[NcmDpTxWords], result[NcmDpTxWords], kind, reason, completedPeer;
-    ULONG oldWindow, window, bank, cookie, txNext, rxNext, i;
+    ULONG oldWindow, window, bank, bankId = NcmDpStationTxBanks, value;
+    ULONG cookie, txNext, rxNext, i;
     NTSTATUS status;
 
     C_ASSERT(FrameOffset + 128 <= 0x110000);
@@ -5536,9 +5537,6 @@ static NTSTATUS NcmProbeStationDataTx(NcmIpcrDiagnosticWorker *worker, ULONG pee
     sourceTail = (const volatile ULONG *)(contexts->arena + TclRemote);
     destinationHead = (const volatile ULONG *)(contexts->dpArena + WbmRemote);
     completion = (const volatile ULONG *)(contexts->dpArena + WbmOffset) + resources->stationTxConsumer;
-    if (NcmDpBuildStationTx(descriptor, contexts->dpExtraDevice + FrameOffset,
-                            cookie, NcmEapolStartBytes, worker->wire->vdevPdevId))
-        return STATUS_INVALID_PARAMETER;
     status = NcmLocateBar0(resources->adapter, &bar, &length);
     if (status != STATUS_SUCCESS)
         return status;
@@ -5556,14 +5554,39 @@ static NTSTATUS NcmProbeStationDataTx(NcmIpcrDiagnosticWorker *worker, ULONG pee
     status = STATUS_DEVICE_CONFIGURATION_ERROR;
     if (READ_REGISTER_ULONG((PULONG)(mmio + 0x310c)) != window)
         goto restore;
-    bank = 0x80000 + ((BankRegister + 4 * NcmDpStationTxBank) & 0x7ffff);
-    i = READ_REGISTER_ULONG((PULONG)(mmio + bank));
-    if ((i && i != BankConfig) || *sourceTail != resources->stationTxProducer ||
-        *destinationHead != resources->stationTxConsumer || spt[cookie])
+    NcmTraceWdi(NcmTraceStationTxCursors, *sourceTail, *destinationHead);
+    if (*sourceTail != resources->stationTxProducer || *destinationHead != resources->stationTxConsumer ||
+        spt[cookie]) {
+        NcmTraceWdi(NcmTraceStationTxPrepare, (ULONG)status, spt[cookie] ? 2 : 1);
         goto restore;
-    WRITE_REGISTER_ULONG((PULONG)(mmio + bank), BankConfig);
-    if (READ_REGISTER_ULONG((PULONG)(mmio + bank)) != BankConfig)
+    }
+    bank = 0x80000 + (BankRegister & 0x7ffff);
+    for (i = 0; i < NcmDpStationTxBanks; ++i) {
+        value = READ_REGISTER_ULONG((PULONG)(mmio + bank + 4 * i));
+        NcmTraceWdi(NcmTraceStationTxBank, value, i);
+        if (value == BankConfig) {
+            bankId = i;
+            break;
+        }
+        if (!value && bankId == NcmDpStationTxBanks)
+            bankId = i;
+    }
+    if (bankId == NcmDpStationTxBanks) {
+        NcmTraceWdi(NcmTraceStationTxPrepare, (ULONG)status, 3);
         goto restore;
+    }
+    if (NcmDpBuildStationTx(descriptor, contexts->dpExtraDevice + FrameOffset,
+                            cookie, NcmEapolStartBytes, worker->wire->vdevPdevId, bankId)) {
+        status = STATUS_INVALID_PARAMETER;
+        goto restore;
+    }
+    WRITE_REGISTER_ULONG((PULONG)(mmio + bank + 4 * bankId), BankConfig);
+    value = READ_REGISTER_ULONG((PULONG)(mmio + bank + 4 * bankId));
+    NcmTraceWdi(NcmTraceStationTxBank, value, bankId);
+    if (value != BankConfig) {
+        NcmTraceWdi(NcmTraceStationTxPrepare, (ULONG)status, 4);
+        goto restore;
+    }
     frame = contexts->dpExtraArena + FrameOffset;
     if (NcmDot11BuildEapolStart(frame, NcmEapolStartBytes, worker->stationTarget.bssid,
                                 worker->stationMac, (USHORT)(worker->connectionSequence * 2 + 2)) < 0)

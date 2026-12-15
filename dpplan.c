@@ -177,16 +177,16 @@ int NcmDpLocateReoStorage(uint32_t index, NcmReoDestinationStorage *storage)
 }
 
 int NcmDpBuildStationTx(uint32_t out[NcmDpTxWords], uint64_t address, uint32_t cookie,
-                         uint32_t bytes, uint32_t pdev)
+                         uint32_t bytes, uint32_t pdev, uint32_t bank)
 {
     NcmDpLinkAddress link;
-    if (!out || !cookie || bytes < 24 || bytes > 2304 || !pdev || pdev > 3 ||
+    if (!out || !cookie || bytes < 24 || bytes > 2304 || !pdev || pdev > 3 || bank >= NcmDpStationTxBanks ||
         NcmDpEncodeLinkAddress(&link, address, cookie, NcmDpTxReturnManager) ||
         bytes > (UINT64_C(1) << 40) - address)
         return -1;
     out[0] = link.addressLow;
     out[1] = link.addressInfo;
-    out[2] = NcmDpStationTxBank << 2;
+    out[2] = bank << 2;
     out[3] = (1u | (pdev << 10)) << 16; /* HTT vdev metadata for station vdev 0 */
     out[4] = bytes;
     out[5] = 1; /* TID override for EAPOL */
