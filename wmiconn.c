@@ -72,6 +72,26 @@ int NcmWmiBuildPeerAuthorize(uint32_t *out, uint32_t words, uint32_t vdevId,
     return 0;
 }
 
+void NcmWmiBuildEcho(uint32_t out[NcmWmiEchoWords], uint32_t token)
+{
+    out[0] = 0x00950004;
+    out[1] = token;
+}
+
+int NcmWmiMatchEcho(const uint8_t *frame, uint32_t bytes, uint8_t endpoint, uint32_t token)
+{
+    uint32_t payload, trailer;
+    if (!frame || !endpoint || bytes < 20 || frame[0] != endpoint)
+        return -1;
+    payload = Le32(frame) >> 16;
+    trailer = (frame[1] & 2) ? frame[4] : 0;
+    if (payload < 12 || payload > bytes - 8 || trailer > payload - 12 ||
+        (Le32(frame + 8) & 0xffffffu) != 0x1d001 || Le32(frame + 12) != 0x00360004 ||
+        Le32(frame + 16) != token)
+        return -1;
+    return 0;
+}
+
 int NcmWmiMatchPeerAssocConf(const uint8_t *frame, uint32_t bytes,
                              uint8_t endpoint, uint32_t vdevId,
                              const uint8_t mac[6])

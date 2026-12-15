@@ -5841,6 +5841,32 @@ unmap:
     return status;
 }
 
+static BOOLEAN NcmMatchRuntimeEcho(PVOID context, const UCHAR *frame, ULONG bytes, UCHAR endpoint)
+{
+    return NcmWmiMatchEcho(frame, bytes, endpoint, *(const uint32_t *)context) == 0;
+}
+
+static NTSTATUS NcmAuthorizeStationPeer(NcmIpcrDiagnosticWorker *worker)
+{
+    uint32_t command[NcmPeerAuthorizeWords], echo[NcmWmiEchoWords];
+    uint32_t token = 0x8650a100u ^ worker->connectionSequence;
+    NcmWmiRuntimeReply reply = {0};
+    NTSTATUS status;
+    if (NcmWmiBuildPeerAuthorize(command, RTL_NUMBER_OF(command), 0, worker->link.bssid))
+        return STATUS_INVALID_PARAMETER;
+    status = NcmWmiRuntimeCommand(worker->resources, worker->stopFlag, worker, worker->dump,
+                                   worker->wire, 0x6004, command, RTL_NUMBER_OF(command), NULL);
+    if (status != STATUS_SUCCESS || worker->resources->stationPeer.unmapped)
+        return status;
+    // CE consumption releases the staging memory. An echo on this endpoint
+    // additionally verifies that the firmware WMI handler is responding.
+    NcmWmiBuildEcho(echo, token);
+    reply.match = NcmMatchRuntimeEcho;
+    reply.context = &token;
+    return NcmWmiRuntimeCommand(worker->resources, worker->stopFlag, worker, worker->dump,
+                                 worker->wire, 0x1d001, echo, RTL_NUMBER_OF(echo), &reply);
+}
+
 static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, ULONG bytes)
 {
     NcmStationEapolTx *tx = context;
@@ -5869,14 +5895,7 @@ static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, U
     if (sendStatus == STATUS_SUCCESS)
         worker->link.datapath->record(worker->link.context, NcmStationTxCompleted);
     if (sendStatus == STATUS_SUCCESS && final && !worker->link.authorized) {
-        uint32_t command[NcmPeerAuthorizeWords];
-        if (NcmWmiBuildPeerAuthorize(command, RTL_NUMBER_OF(command), 0, worker->link.bssid)) {
-            tx->status = STATUS_INVALID_PARAMETER;
-        } else {
-            tx->status = NcmWmiRuntimeCommand(worker->resources, worker->stopFlag, worker,
-                                              worker->dump, worker->wire, 0x6004, command,
-                                              RTL_NUMBER_OF(command), NULL);
-        }
+        tx->status = NcmAuthorizeStationPeer(worker);
         worker->link.authorized = tx->status == STATUS_SUCCESS && !worker->resources->stationPeer.unmapped;
         tx->fatal = tx->status != STATUS_SUCCESS;
         if (worker->link.authorized)

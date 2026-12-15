@@ -7,6 +7,7 @@ enum {
     NcmPeerCreateVdevWords = 5,  /* tag 0x61, body 16: vdev, mac+pad, type */
     NcmVdevUpWords = 9,          /* tag 0x5c, body 32 */
     NcmPeerAuthorizeWords = 6,   /* tag 0x64, body 20 */
+    NcmWmiEchoWords = 2,
     NcmClearCcmpWords = 27,      /* tag 0x60, body 100, empty bytes TLV */
     NcmInstallCcmpWords = 31     /* key command with 16 bytes of material */
 };
@@ -26,6 +27,8 @@ int NcmWmiBuildVdevUp(uint32_t *out, uint32_t words, uint32_t vdevId,
  * four-way handshake so the firmware accepts protected traffic. */
 int NcmWmiBuildPeerAuthorize(uint32_t *out, uint32_t words, uint32_t vdevId,
                              const uint8_t mac[6]);
+void NcmWmiBuildEcho(uint32_t out[NcmWmiEchoWords], uint32_t token);
+int NcmWmiMatchEcho(const uint8_t *frame, uint32_t bytes, uint8_t endpoint, uint32_t token);
 
 /* Matches WMI_PEER_ASSOC_CONF_EVENT (0x6006, tag 0x1b2) for one vdev/peer.
  * Returns zero only when the event names the expected vdev and MAC. */

@@ -20,6 +20,29 @@ int main(void)
     uint32_t auth[NcmPeerAuthorizeWords];
     uint8_t event[28];
 
+    {
+        uint32_t echo[NcmWmiEchoWords];
+        uint8_t reply[24] = {2, 0, 12, 0};
+        NcmWmiBuildEcho(echo, 0x01020304);
+        assert(echo[0] == 0x00950004 && echo[1] == 0x01020304);
+        PutLe32(reply + 8, 0x1d001);
+        PutLe32(reply + 12, 0x00360004);
+        PutLe32(reply + 16, echo[1]);
+        assert(!NcmWmiMatchEcho(reply, 20, 2, echo[1]));
+        assert(NcmWmiMatchEcho(reply, 20, 2, echo[1] + 1));
+        assert(NcmWmiMatchEcho(reply, 20, 3, echo[1]));
+        assert(NcmWmiMatchEcho(reply, 19, 2, echo[1]));
+        reply[1] = 2;
+        reply[2] = 16;
+        reply[4] = 4;
+        assert(!NcmWmiMatchEcho(reply, sizeof(reply), 2, echo[1]));
+        reply[4] = 5;
+        assert(NcmWmiMatchEcho(reply, sizeof(reply), 2, echo[1]));
+        reply[4] = 4;
+        reply[14] ^= 1;
+        assert(NcmWmiMatchEcho(reply, sizeof(reply), 2, echo[1]));
+    }
+
     assert(NcmWmiBuildPeerCreateVdev(create, NcmPeerCreateVdevWords, 3, mac, 0) == 0);
     assert(create[0] == 0x00610010 && create[1] == 3);
     assert(create[2] == 0x56341202 && create[3] == 0x9a78 && create[4] == 0);
