@@ -1,5 +1,7 @@
 ## Estado Executivo Atual (Handoff)
 
+- **v0.100.104:** pacote compilado, assinado e validado com 29 testes. O envio da última resposta WPA2 do host aguarda a confirmação da chave par a par. Após a conclusão do envio, o worker solicita a autorização do peer ao firmware. Sem validação física e sem tráfego IP confirmado.
+- **v0.100.103 após reinício:** bugcheck `0x9F`, subtipo 4. A thread do PnP esperava a pausa de um filtro NDIS. A NCM865 ficou ausente do PCIe. A nova detecção e o reinício da ponte dedicada terminaram sem reenumerar o adaptador.
 - **Varredura:** a v0.100.77 completou em 38 frequências e listou quatro redes com nome. A rede autorizada WPA2-Personal foi encontrada por comparação sem distinção de maiúsculas e minúsculas.
 - **Conexão:** o serviço WLAN aceitou a solicitação com a v0.100.77. A tentativa terminou com evento 8002, razão 163851, interface desconectada, sem gateway e sem métrica do worker de associação. O perfil manual foi criado no armazenamento WLAN do Windows.
 - **v0.100.80 em hardware:** código PnP 0, varredura preservada e OID de conexão aceito em 2447 MHz. A sonda expirou na etapa 3 (`WMI_VDEV_START`) com `0xC00000B5`.
@@ -2041,3 +2043,7 @@ nem testado em hardware.
 **v0.100.103 — instalação de CCMP:** na v0.100.102 o Windows enviou EAPOL através do TAL e solicitou a instalação das chaves após receber a resposta. A estação agora valida o pedido, confirma a instalação no firmware pelo evento WMI e conclui a OID pendente. A cópia de trabalho e o comando são apagados após uso. O contexto de chaves da sessão é apagado no encerramento. Build, leitor, assinatura, catálogo e 29 testes passaram. [Instalação WMI no ath12k v6.12](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/ath/ath12k/wmi.c)
 
 **v0.100.103 — troca de pacote:** SetupAPI terminou a configuração do pacote com indicação de reinício e bloqueou em `Query-remove` da instância da v0.100.102. Uma consulta independente dos adaptadores também ficou pendente. A coleta automática após inicialização verifica enumeração, versão e varredura.
+
+**v0.100.103 — diagnóstico após reinício:** a coleta e a consulta PnP confirmaram ausência física. A referência à versão selecionada veio da instância histórica. O dump registrou `DRIVER_POWER_STATE_FAILURE (0x9F)`, subtipo 4, após 300 s, com a thread de remoção em `ndis!ndisFInvokePause`. O dump não identificou a causa da espera. A nova detecção PCIe e o reinício da ponte dedicada não recuperaram o endpoint.
+
+**v0.100.104 — sincronização de chave e envio:** o worker prioriza pedidos de chave CCMP do Windows e adia a última resposta WPA2 até o firmware confirmar a chave par a par. O TAL mantém o quadro pendente até envio ou cancelamento. Após conclusão do envio, o worker aguarda o consumo do comando de autorização do peer antes de retirar o prazo de associação. O leitor ETW registra o status sem material de chave. Build WDK, leitor ETW, assinatura, catálogo e os 29 testes passaram. A versão aguarda teste físico. Conexão e internet pela NCM865 continuam pendentes.

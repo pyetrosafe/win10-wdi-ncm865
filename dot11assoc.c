@@ -80,6 +80,18 @@ int NcmDot11IsStationEapol(const uint8_t *frame, uint32_t bytes,
     return payload == bytes - NcmEapolStartBytes;
 }
 
+int NcmDot11IsWpa2FinalEapol(const uint8_t *frame, uint32_t bytes)
+{
+    enum { KeyBody = NcmEapolStartBytes, KeyBytes = 95, KeyDataLength = KeyBody + 93 };
+    const uint32_t finalFlags = 0x030a; /* v2 descriptor, pairwise, MIC, secure */
+    uint32_t flags;
+    if (!frame || bytes != KeyBody + KeyBytes || frame[33] != 3 || frame[KeyBody] != 2 ||
+        Get16(frame + KeyDataLength))
+        return 0;
+    flags = ((uint32_t)frame[KeyBody + 1] << 8) | frame[KeyBody + 2];
+    return flags == finalFlags;
+}
+
 int NcmDot11BuildAuthOpen(uint8_t *out, uint32_t bytes, const uint8_t da[6],
                           const uint8_t sa[6], uint16_t seq)
 {

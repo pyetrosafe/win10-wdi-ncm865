@@ -170,6 +170,8 @@ VOID NcmTalServiceStationTx(NcmTal *tal, NcmTalStationSend send, PVOID sendConte
     if (txBytes) {
         NDIS_STATUS txStatus = canSend ? send(sendContext, tal->stationTxFrame, txBytes)
                                       : NDIS_STATUS_REQUEST_ABORTED;
+        if (txStatus == NDIS_STATUS_PENDING)
+            return;
         if (tal->stationTxNotify) {
             WDI_FRAME_ID id = tal->stationTxId;
             tal->api->TxSendCompleteIndication(tal->dataPathHandle,

@@ -222,6 +222,13 @@ static NDIS_STATUS TestSend(PVOID context, const UCHAR *frame, ULONG bytes)
     return NDIS_STATUS_SUCCESS;
 }
 
+static NDIS_STATUS TestDeferSend(PVOID context, const UCHAR *frame, ULONG bytes)
+{
+    assert(context == &storage && txTransferred == 1 && !txSent);
+    assert(bytes == sizeof(txPacket) && !memcmp(frame, txPacket, bytes));
+    return NDIS_STATUS_PENDING;
+}
+
 static VOID TestPeerCreate(NDIS_HANDLE path, WDI_PORT_ID port, WDI_PEER_ID peer, WDI_MAC_ADDRESS address)
 {
     assert(path == expectedPath && port == 0 && peer == 1 && !peerActive);
@@ -310,6 +317,10 @@ static NDIS_STATUS TestStationFrame(NcmTal *tal, const UCHAR *frame, ULONG bytes
         return status;
     TestPeerReady(&storage, testPeer);
     status = NcmTalStationReceive(tal, frame, bytes);
+    if (send && submitTx && !abortWhileCopy) {
+        NcmTalServiceStationTx(tal, TestDeferSend, &storage);
+        assert(!txSent && storage.stationTxBytes == sizeof(txPacket));
+    }
     NcmTalServiceStationTx(tal, send, &storage);
     assert(NcmTalStopStation(tal) == NDIS_STATUS_SUCCESS);
     return status;

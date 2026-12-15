@@ -21,6 +21,7 @@ int main(void)
     uint8_t auth[NcmAuthOpenBytes];
     uint8_t rsn[NcmRsnPskCcmpBytes];
     uint8_t assoc[80];
+    uint8_t finalEapol[131] = {0};
     uint8_t resp[64];
     uint32_t status = 0xffffffff, aid = 0xffffffff;
     int bytes;
@@ -49,6 +50,24 @@ int main(void)
     assert(!NcmDot11IsStationEapol(assoc, NcmEapolStartBytes, ap, sta));
     assoc[35] = 0;
     assert(assoc[32] == 2 && assoc[33] == 1 && !assoc[34] && !assoc[35]);
+
+    memcpy(finalEapol, assoc, NcmEapolStartBytes);
+    finalEapol[33] = 3;
+    finalEapol[35] = 95;
+    finalEapol[36] = 2;
+    finalEapol[37] = 3;
+    finalEapol[38] = 0x0a;
+    assert(NcmDot11IsStationEapol(finalEapol, sizeof(finalEapol), ap, sta));
+    assert(NcmDot11IsWpa2FinalEapol(finalEapol, sizeof(finalEapol)));
+    assert(!NcmDot11IsWpa2FinalEapol(finalEapol, sizeof(finalEapol) - 1));
+    finalEapol[38] |= 0x80;
+    assert(!NcmDot11IsWpa2FinalEapol(finalEapol, sizeof(finalEapol)));
+    finalEapol[38] &= 0x7f;
+    finalEapol[37] = 2;
+    assert(!NcmDot11IsWpa2FinalEapol(finalEapol, sizeof(finalEapol)));
+    finalEapol[37] = 3;
+    finalEapol[130] = 1;
+    assert(!NcmDot11IsWpa2FinalEapol(finalEapol, sizeof(finalEapol)));
 
     assert(NcmDot11BuildRsnPskCcmp(rsn, sizeof(rsn)) == NcmRsnPskCcmpBytes);
     assert(rsn[0] == 48 && rsn[1] == 20 && rsn[2] == 1 && rsn[3] == 0);

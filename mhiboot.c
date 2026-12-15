@@ -5070,6 +5070,7 @@ typedef struct {
     UCHAR bssid[6];
     ULONG installedKeys;
     NcmWdiCcmpKey keys[5]; /* PTK and the four GTK indices */
+    BOOLEAN authorized;
 } NcmStationLink;
 
 struct NcmIpcrDiagnosticWorker {
@@ -5488,6 +5489,7 @@ typedef struct {
     ULONG peerId;
     NTSTATUS status;
     BOOLEAN inFlight;
+    BOOLEAN fatal;
 } NcmStationEapolTx;
 
 static NDIS_STATUS NcmSendHostStationEapol(PVOID context, const UCHAR *packet, ULONG bytes);
@@ -5712,13 +5714,32 @@ static NDIS_STATUS NcmSendHostStationEapol(PVOID context, const UCHAR *packet, U
 {
     NcmStationEapolTx *tx = context;
     NcmIpcrDiagnosticWorker *worker = tx->worker;
+    BOOLEAN final;
+    NTSTATUS sendStatus;
     if (!NcmDot11IsStationEapol(packet, bytes, worker->link.bssid, worker->stationMac)) {
         NcmTraceWdi(NcmTraceTalSend, (ULONG)NDIS_STATUS_INVALID_DATA, bytes);
         return NDIS_STATUS_INVALID_DATA;
     }
-    tx->status = NcmSendStationEapol(worker, tx->peerId, packet, bytes, &tx->inFlight);
-    NcmTraceWdi(NcmTraceTalSend, (ULONG)tx->status, bytes);
-    return (NDIS_STATUS)tx->status;
+    final = NcmDot11IsWpa2FinalEapol(packet, bytes) != 0;
+    if (final && !(worker->link.installedKeys & 1))
+        return NDIS_STATUS_PENDING;
+    sendStatus = NcmSendStationEapol(worker, tx->peerId, packet, bytes, &tx->inFlight);
+    tx->status = sendStatus;
+    NcmTraceWdi(NcmTraceTalSend, (ULONG)sendStatus, bytes);
+    if (sendStatus == STATUS_SUCCESS && final && !worker->link.authorized) {
+        uint32_t command[NcmPeerAuthorizeWords];
+        if (NcmWmiBuildPeerAuthorize(command, RTL_NUMBER_OF(command), 0, worker->link.bssid)) {
+            tx->status = STATUS_INVALID_PARAMETER;
+        } else {
+            tx->status = NcmWmiRuntimeCommand(worker->resources, worker->stopFlag, worker,
+                                              worker->dump, worker->wire, 0x6004, command,
+                                              RTL_NUMBER_OF(command), NULL);
+        }
+        worker->link.authorized = tx->status == STATUS_SUCCESS;
+        tx->fatal = !worker->link.authorized;
+        NcmTraceWdi(NcmTraceStationAuthorize, (ULONG)tx->status, 0);
+    }
+    return (NDIS_STATUS)sendStatus;
 }
 
 static NTSTATUS NcmCloseFirmwareLink(NcmIpcrDiagnosticWorker *worker, const UCHAR bssid[6],
@@ -5786,13 +5807,13 @@ static NTSTATUS NcmMaintainStationLink(NcmIpcrDiagnosticWorker *worker)
     NcmStationEapolTx tx = {0};
     if (!link->datapath)
         return STATUS_SUCCESS;
-    if (KeQueryInterruptTime() >= link->deadline)
+    if (!link->authorized && KeQueryInterruptTime() >= link->deadline)
         return NcmCloseStationLink(worker, NcmStationDisassociatedUnableToMaintain, TRUE);
     tx.worker = worker;
     tx.peerId = link->peerId;
     NcmServiceStationReceive(worker);
     link->datapath->serviceTx(link->context, NcmSendHostStationEapol, &tx);
-    if (tx.inFlight) {
+    if (tx.inFlight || tx.fatal) {
         (void)NcmCloseStationLink(worker, NcmStationDisassociatedUnableToMaintain, FALSE);
         return tx.status;
     }
@@ -6277,10 +6298,10 @@ static VOID NcmIpcrDiagnosticThread(PVOID context)
         status = NcmBootResourcesServiceCe1(worker->resources, worker->stopFlag, worker->wire, NULL);
         if (status != STATUS_SUCCESS)
             break;
-        status = NcmMaintainStationLink(worker);
+        status = NcmIpcrWorkerServiceKeys(worker);
         if (status != STATUS_SUCCESS)
             break;
-        status = NcmIpcrWorkerServiceKeys(worker);
+        status = NcmMaintainStationLink(worker);
         if (status != STATUS_SUCCESS)
             break;
         status = KeWaitForSingleObject(&worker->stopEvent, Executive, KernelMode,
