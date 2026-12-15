@@ -23,7 +23,7 @@ static NET_BUFFER_LIST txNbl;
 static NET_BUFFER txNb;
 static WDI_FRAME_METADATA txMetadata;
 static const UCHAR txPacket[36] = {0x08, 0x01};
-static ULONG txTransferred, txSent, txWorkerCalls, txAborted;
+static ULONG txTransferred, txSent, txWorkerCalls, txAborted, txRestarts;
 static const UCHAR testPeer[6] = {2, 0, 0, 0, 0, 1};
 
 static VOID TestRundown(PEX_RUNDOWN_REF ref)
@@ -206,6 +206,14 @@ static VOID TestTxAbortConfirm(NDIS_HANDLE path)
     ++txAborted;
 }
 
+static VOID TestTxRestart(NDIS_HANDLE path, WDI_PORT_ID port, WDI_PEER_ID peer, UINT32 tids,
+                          WDI_TX_PAUSE_REASON reason)
+{
+    assert(path == expectedPath && port == 0 && peer == 1 && peerActive);
+    assert(tids == UINT32_MAX && reason == WDI_TX_PAUSE_REASON_PEER_CREATE);
+    ++txRestarts;
+}
+
 static NDIS_STATUS TestSend(PVOID context, const UCHAR *frame, ULONG bytes)
 {
     assert(context == &storage && txTransferred == 1);
@@ -337,6 +345,7 @@ int main(void)
     api.TxTransferCompleteIndication = TestTransferComplete;
     api.TxSendCompleteIndication = TestSendComplete;
     api.TxAbortConfirm = TestTxAbortConfirm;
+    api.TxSendRestartIndication = TestTxRestart;
     NET_BUFFER_LIST_FIRST_NB(&txNbl) = &txNb;
     NET_BUFFER_DATA_LENGTH(&txNb) = sizeof(txPacket);
     txNbl.MiniportReserved[0] = &txMetadata;
@@ -346,7 +355,7 @@ int main(void)
     submitTx = TRUE;
     assert(TestStationFrame(tal, frame, sizeof(frame), TestSend) == NDIS_STATUS_SUCCESS);
     assert(receiveFreed == 1 && !receiveAllocated);
-    assert(txSent == 1 && !storage.stationTxBytes && !storage.stationTxFrame[0]);
+    assert(txSent == 1 && txRestarts == 1 && !storage.stationTxBytes && !storage.stationTxFrame[0]);
     abortWhileCopy = TRUE;
     assert(TestStationFrame(tal, frame, sizeof(frame), TestSend) == NDIS_STATUS_SUCCESS);
     assert(txTransferred == 2 && txSent == 2 && txAborted == 1 && txWorkerCalls == 1);

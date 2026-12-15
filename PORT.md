@@ -23,7 +23,8 @@
 - **v0.100.98 em hardware:** associação e recepção TAL confirmadas. O rastreio identificou `SET_PRIVACY_EXEMPTION_LIST` e `SET_RECEIVE_PACKET_FILTER` rejeitados pelo miniport durante o fluxo, além de `GET_STATISTICS`. O host encerrou a estação antes de fornecer TX EAPOL.
 - **v0.100.99 em hardware:** reinício recuperou Código 0 e varredura. O WDI aceitou a exceção EAPOL. A máscara mais ampla de recepção durante a autenticação foi rejeitada. O filtro posterior somente dirigido foi aceito. O Windows encerrou a estação antes de produzir TX EAPOL.
 - **v0.100.100 em hardware:** Código 0, varredura e associação confirmadas. A máscara rejeitada foi `0x0004000B`, que inclui gerenciamento em broadcast, dados dirigidos, multicast e broadcast. Sem TX EAPOL do Windows.
-- **v0.100.101:** aceita a máscara observada e entrega beacons recebidos durante a associação ao caminho de atualizações BSS. Build WDK, leitor ETW, assinatura, catálogo e 29 testes passaram. A atualização retornou 3010 e Código 14. A reinicialização PnP local conservou o código.
+- **v0.100.101 em hardware:** após reiniciar, Código 0, varredura, associação e filtro `0x0004000B` confirmados. O Windows preparou três descritores de EAPOL, todos aceitos. Não chamou os handlers de agendamento antes de desconectar.
+- **v0.100.102:** remove a pausa de criação do peer no agendador do WDI. A porta controlada e a validação dos quadros EAPOL continuam aplicadas. Build WDK, assinatura, catálogo e 29 testes passaram.
 - **Plano:** detecção, ativação e varredura verificadas. Associação e tráfego pela NCM865 seguem pendentes.
 - **Próxima validação:** confirmar a aplicação das duas propriedades de recepção e observar se o Windows gera a primeira resposta EAPOL. A sessão ainda requer instalação de chaves e abertura da porta controlada.
 
@@ -2033,3 +2034,5 @@ nem testado em hardware.
 **v0.100.101 — gerenciamento em broadcast:** a captura da v0.100.100 observou a máscara `0x0004000B`. O bit `WDI_PACKET_FILTER_802_11_BROADCAST_MGMT` agora ativa atualizações BSS a partir de beacons durante a associação. Os contadores da preparação e do agendamento de TX mostram se o sistema chegou ao TAL. Build, leitor, pacote assinado e 29 testes passaram.
 
 **v0.100.101 — instalação:** o SetupAPI pediu reinício após a alteração do caminho do serviço. A versão selecionada permaneceu com Código 14 após `pnputil /restart-device`. A coleta de enumeração e varredura foi agendada para a próxima inicialização.
+
+**v0.100.102 — agendamento do EAPOL:** a v0.100.101 carregou após o reinício, aceitou a máscara `0x0004000B` e aceitou três descritores de EAPOL, com zero chamadas de agendamento. O WDI cria os TIDs do peer com uma pausa inicial. O TAL agora libera apenas essa razão de pausa após criar o peer. A porta controlada continua restrita ao EAPOL validado. Build, assinatura, catálogo e 29 testes passaram. [Criação de peer WDI](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dot11wdi/nc-dot11wdi-ndis_wdi_peer_create_ind)

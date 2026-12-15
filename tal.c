@@ -141,6 +141,7 @@ NDIS_STATUS NcmTalStartStation(NcmTal *tal, const UCHAR bssid[6])
     KeAcquireSpinLock(&tal->receiveLock, &irql);
     tal->stationTxWindow = tal->api->TxDequeueIndication && tal->api->TxTransferCompleteIndication &&
               tal->api->TxSendCompleteIndication && tal->api->TxAbortConfirm &&
+              tal->api->TxSendRestartIndication &&
               !tal->stationTxDequeuing && !tal->stationTxAbortPending;
     KeReleaseSpinLock(&tal->receiveLock, irql);
     InterlockedExchange(&tal->stationTxDescRequests, 0);
@@ -149,6 +150,9 @@ NDIS_STATUS NcmTalStartStation(NcmTal *tal, const UCHAR bssid[6])
     InterlockedExchange(&tal->txDataSendCalls, 0);
     InterlockedExchange(&tal->txTalSendCalls, 0);
     tal->api->PeerCreateIndication(tal->dataPathHandle, NcmTalStationPort, NcmTalStationPeer, peer);
+    if (tal->stationTxWindow)
+        tal->api->TxSendRestartIndication(tal->dataPathHandle, NcmTalStationPort,
+            NcmTalStationPeer, UINT32_MAX, WDI_TX_PAUSE_REASON_PEER_CREATE);
     return NDIS_STATUS_SUCCESS;
 }
 
@@ -340,14 +344,13 @@ static VOID NcmTxTalSend(TAL_TXRX_HANDLE ctx, WDI_PORT_ID port,
                          BOOLEAN robustnessFlag)
 {
     NcmTal *tal = (NcmTal *)ctx;
-    UNREFERENCED_PARAMETER(port);
-    UNREFERENCED_PARAMETER(peer);
     UNREFERENCED_PARAMETER(tid);
-    UNREFERENCED_PARAMETER(numQueueFrames);
     UNREFERENCED_PARAMETER(numActiveFrames);
     UNREFERENCED_PARAMETER(robustnessFlag);
-    if (tal)
+    if (tal) {
         InterlockedIncrement(&tal->txTalSendCalls);
+        NcmTakeStationTx(tal, port, peer, numQueueFrames);
+    }
 }
 
 static VOID NcmTxTalSendComplete(TAL_TXRX_HANDLE ctx, PNET_BUFFER_LIST nbl,
