@@ -16,6 +16,28 @@ static const GUID NativeWifiProvider =
     {0x0bd3506a, 0x9030, 0x4f76, {0x9b, 0x88, 0x3e, 0x8f, 0xe1, 0xf7, 0xcf, 0xb6}};
 static const GUID NdisProvider =
     {0xcdead503, 0x17f5, 0x4a3e, {0xb7, 0xae, 0xdf, 0x8c, 0xc2, 0x90, 0x2e, 0xb9}};
+static const GUID WdiWppProvider =
+    {0x21ba7b61, 0x05f8, 0x41f1, {0x90, 0x48, 0xc0, 0x94, 0x93, 0xdc, 0xfe, 0x38}};
+// The message GUID identifies the scan trace format in the Windows 10 WdiWiFi PDB.
+static const GUID WdiScanMessage =
+    {0xd5aa8c1b, 0x7090, 0x3a2e, {0xd1, 0x7f, 0x3a, 0xbe, 0xbb, 0x22, 0x4d, 0x8f}};
+
+static void OnWdiScanMessage(USHORT id)
+{
+    const char *message;
+    switch (id) {
+    case 35: message = "child-started"; break;
+    case 36: message = "child-already-cancelled"; break;
+    case 41: message = "task-start-failed"; break;
+    case 71: message = "queue-child"; break;
+    case 77: message = "child-completed"; break;
+    case 81: message = "oid-timed-out"; break;
+    case 95: message = "cancel-child"; break;
+    default: return;
+    }
+    printf("wdi-scan %s event=%u\n", message, id);
+    fflush(stdout);
+}
 
 static void OnWindowsEvent(const EVENT_RECORD *event, const GUID *target)
 {
@@ -67,6 +89,11 @@ static VOID WINAPI OnEvent(PEVENT_RECORD event)
     };
     ULONG values[2];
     USHORT id = event->EventHeader.EventDescriptor.Id;
+    if ((event->EventHeader.Flags & EVENT_HEADER_FLAG_TRACE_MESSAGE) &&
+        IsEqualGUID(&event->EventHeader.ProviderId, &WdiScanMessage)) {
+        OnWdiScanMessage(id);
+        return;
+    }
     if (!IsEqualGUID(&event->EventHeader.ProviderId, &NcmProvider)) {
         if (event->UserContext && event->UserData)
             OnWindowsEvent(event, event->UserContext);
@@ -86,7 +113,7 @@ static DWORD WINAPI ConsumeTrace(PVOID context)
     return ProcessTrace(context, 1, NULL, NULL);
 }
 
-static int ScanWithHostTrace(GUID *target)
+static int ScanWithHostTrace(GUID *target, BOOL wpp)
 {
     struct {
         EVENT_TRACE_PROPERTIES properties;
@@ -121,6 +148,9 @@ static int ScanWithHostTrace(GUID *target)
     if (status == ERROR_SUCCESS)
         status = EnableTraceEx2(session, &NcmProvider, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
                                 TRACE_LEVEL_INFORMATION, 1, 0, 0, NULL);
+    if (status == ERROR_SUCCESS && wpp)
+        status = EnableTraceEx2(session, &WdiWppProvider, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                                TRACE_LEVEL_VERBOSE, 0xffffffff, 0, 0, NULL);
     if (status != ERROR_SUCCESS) {
         fprintf(stderr, "EnableTraceEx2: %lu\n", status);
         goto finish;
@@ -165,9 +195,10 @@ int wmain(int argc, wchar_t **argv)
     TRACEHANDLE trace;
     ULONG status;
     GUID target;
-    if (argc == 3 && wcscmp(argv[1], L"--host") == 0 &&
+    if (argc == 3 &&
+        (wcscmp(argv[1], L"--host") == 0 || wcscmp(argv[1], L"--host-wpp") == 0) &&
         SUCCEEDED(CLSIDFromString(argv[2], &target)))
-        return ScanWithHostTrace(&target);
+        return ScanWithHostTrace(&target, wcscmp(argv[1], L"--host-wpp") == 0);
     if (argc == 4 && wcscmp(argv[1], L"--live") == 0 &&
         SUCCEEDED(CLSIDFromString(argv[3], &target))) {
         log.LoggerName = argv[2];
@@ -176,7 +207,8 @@ int wmain(int argc, wchar_t **argv)
     } else if (argc == 2) {
         log.LogFileName = argv[1];
     } else {
-        fputs("usage: read-scan-trace trace.etl | --host {interface-guid} | --live logger {interface-guid}\n", stderr);
+        fputs("usage: read-scan-trace trace.etl | --host {interface-guid} | "
+              "--host-wpp {interface-guid} | --live logger {interface-guid}\n", stderr);
         return 2;
     }
     log.ProcessTraceMode |= PROCESS_TRACE_MODE_EVENT_RECORD;
