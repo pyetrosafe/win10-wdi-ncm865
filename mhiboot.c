@@ -31,6 +31,9 @@
 #define NcmExecEnvTimeoutMs 10000
 #define NcmSettleMs 300
 
+enum { NcmWmiRuntimeBufferOffset = 0x55000, NcmWmiRuntimeBufferBytes = 512 };
+C_ASSERT(NcmWmiRuntimeBufferOffset + NcmWmiRuntimeBufferBytes <= 0x55a00);
+
 typedef struct {
     PUCHAR map;
     SIZE_T mapped;
@@ -4616,6 +4619,9 @@ static VOID NcmBootResourcesFinish(NcmBootResources *resources, BOOLEAN retain)
         retain = TRUE;
     script = resources->qmiScript;
     if (!retain) {
+        if (resources->contexts.arena)
+            RtlSecureZeroMemory(resources->contexts.arena + NcmWmiRuntimeBufferOffset,
+                                NcmWmiRuntimeBufferBytes);
         NcmWlfwFreeMemory(&resources->wlfwMemory);
         if (script && script->m3Block) {
             MmFreeContiguousMemorySpecifyCache(script->m3Block,
@@ -4949,7 +4955,7 @@ static NTSTATUS NcmWmiRuntimeCommand(NcmBootResources *resources,
                                      ULONG command, const uint32_t *payload,
                                      ULONG words, NcmWmiRuntimeReply *reply)
 {
-    enum { CommandOffset = 0x55000, CommandBufferBytes = 512, RingWords = 32 * 4 };
+    enum { RingWords = 32 * 4 };
     NcmIpcrWorkerStats stats = {0};
     const ULONG endpoint = (NcmReadLe32(wire->wmiConnectResponse + 12) >> 8) & 0xff;
     const BOOLEAN scan = command == 0x3001;
@@ -4960,12 +4966,14 @@ static NTSTATUS NcmWmiRuntimeCommand(NcmBootResources *resources,
     ULONG next = (tail + 4) % RingWords;
     BOOLEAN submitted = FALSE;
     BOOLEAN cancelSent = FALSE;
+    BOOLEAN bufferInFlight = FALSE;
 
-    if (!endpoint || !resources->window.map || resources->window.mapped < 0x90c ||
+    if (!endpoint || !resources->contexts.arena ||
+        !resources->window.map || resources->window.mapped < 0x90c ||
         (scan && (!worker || !reply)))
         return STATUS_DEVICE_NOT_READY;
     if (tail >= RingWords || (tail & 3) || !words ||
-        words > CommandBufferBytes / sizeof(ULONG) - 3)
+        words > NcmWmiRuntimeBufferBytes / sizeof(ULONG) - 3)
         return STATUS_INVALID_PARAMETER;
     do {
         NTSTATUS status;
@@ -4990,14 +4998,23 @@ static NTSTATUS NcmWmiRuntimeCommand(NcmBootResources *resources,
                 return STATUS_DEVICE_DATA_ERROR;
             if (wire->wmiCreditsAvailable) {
                 if (NcmSendWmiProbe(&resources->contexts, wire, resources->window.map,
-                                    endpoint, tail / 4, CommandOffset,
+                                    endpoint, tail / 4, NcmWmiRuntimeBufferOffset,
                                     command, payload, words))
                     return STATUS_DEVICE_DATA_ERROR;
                 submitted = TRUE;
+                bufferInFlight = TRUE;
                 if (scan)
                     NcmTraceWdi(NcmTraceScanPublished, 0, tail);
             }
         } else if (*consumer == next) {
+            if (bufferInFlight) {
+                // CE3 has consumed the published transfer. Only now may the
+                // host clear its staging buffer or use it for another command.
+                KeMemoryBarrier();
+                RtlSecureZeroMemory(resources->contexts.arena + NcmWmiRuntimeBufferOffset,
+                                    NcmWmiRuntimeBufferBytes);
+                bufferInFlight = FALSE;
+            }
             resources->wmiRuntimeTail = next;
             if (!reply || reply->received)
                 return cancel ? STATUS_CANCELLED :
@@ -5005,11 +5022,12 @@ static NTSTATUS NcmWmiRuntimeCommand(NcmBootResources *resources,
             if (cancel && !cancelSent && wire->wmiCreditsAvailable) {
                 const uint32_t stop[] = {0x004e0014, 1, reply->value, 0, 0, wire->vdevPdevId};
                 if (NcmSendWmiProbe(&resources->contexts, wire, resources->window.map,
-                                    endpoint, next / 4, CommandOffset, 0x3002,
+                                    endpoint, next / 4, NcmWmiRuntimeBufferOffset, 0x3002,
                                     stop, RTL_NUMBER_OF(stop)))
                     return STATUS_DEVICE_DATA_ERROR;
                 next = (next + 4) % RingWords;
                 cancelSent = TRUE;
+                bufferInFlight = TRUE;
                 deadline = min(deadline, KeQueryInterruptTime() + 500ULL * 10000);
             }
         }
