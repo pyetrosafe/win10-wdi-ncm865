@@ -2,7 +2,7 @@
 #define NCM_PEER_ASSOC_H
 #include <stdint.h>
 
-enum { NcmPeerAssocFixedWords = 62, NcmPeerAssocMaxRates = 12 };
+enum { NcmPeerAssocFixedWords = 62, NcmPeerAssocMaxRates = 12, NcmPeerAssocMaxWords = 77 };
 typedef struct {
     uint8_t mac[6];
     uint32_t vdevId;

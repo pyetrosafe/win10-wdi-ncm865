@@ -7,8 +7,15 @@ enum {
     NcmAssocRespBytes = 30,
     NcmRsnPskCcmpBytes = 22,
     NcmAssocFixedBytes = 28,   /* header, capability and listen interval */
-    NcmSsidMaxBytes = 32
+    NcmSsidMaxBytes = 32,
+    NcmLegacyRates = 12
 };
+
+typedef struct {
+    uint16_t capabilities;
+    uint8_t rates[NcmLegacyRates];
+    uint8_t rateCount;
+} NcmDot11AssocRates;
 
 /* Builds an open-system authentication request (management frame, 30 bytes).
  * The sequence control value is the caller's 12-bit sequence number. */
@@ -39,4 +46,8 @@ int NcmDot11MatchAuthResponse(const uint8_t *frame, uint32_t bytes,
 int NcmDot11MatchAssocResponse(const uint8_t *frame, uint32_t bytes,
                                const uint8_t bssid[6], const uint8_t sa[6],
                                uint32_t *status, uint32_t *aid);
+
+/* Called on a matched, successful association response. Rates are in 500 kbps. */
+int NcmDot11ParseAssocRates(const uint8_t *frame, uint32_t bytes,
+                            NcmDot11AssocRates *rates);
 #endif

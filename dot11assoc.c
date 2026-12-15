@@ -1,5 +1,9 @@
 #include "dot11assoc.h"
 
+static const uint8_t LegacyRates[NcmLegacyRates] = {
+    0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24, 0x30, 0x48, 0x60, 0x6c
+};
+
 static void Put16(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)v;
@@ -83,10 +87,6 @@ int NcmDot11BuildAssocRequest(uint8_t *out, uint32_t bytes,
                               const uint8_t *ssid, uint32_t ssidBytes,
                               int privacy)
 {
-    static const uint8_t rates[8] = {
-        0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24
-    };
-    static const uint8_t extRates[4] = {0x30, 0x48, 0x60, 0x6c};
     uint32_t need, pos = NcmAssocFixedBytes, i;
 
     if (!out || !ValidUnicast(bssid) || !ValidUnicast(sa) || !ssid ||
@@ -107,11 +107,11 @@ int NcmDot11BuildAssocRequest(uint8_t *out, uint32_t bytes,
 
     out[pos++] = 1; /* supported rates */
     out[pos++] = 8;
-    for (i = 0; i < 8; ++i) out[pos++] = rates[i];
+    for (i = 0; i < 8; ++i) out[pos++] = LegacyRates[i];
 
     out[pos++] = 50; /* extended supported rates */
     out[pos++] = 4;
-    for (i = 0; i < 4; ++i) out[pos++] = extRates[i];
+    for (i = 8; i < NcmLegacyRates; ++i) out[pos++] = LegacyRates[i];
 
     if (privacy) {
         if (NcmDot11BuildRsnPskCcmp(out + pos, bytes - pos) < 0)
@@ -151,5 +151,49 @@ int NcmDot11MatchAssocResponse(const uint8_t *frame, uint32_t bytes,
         return -1;
     *status = responseStatus;
     *aid = responseAid;
+    return 0;
+}
+
+int NcmDot11ParseAssocRates(const uint8_t *frame, uint32_t bytes,
+                            NcmDot11AssocRates *rates)
+{
+    NcmDot11AssocRates result = {0};
+    uint32_t pos = NcmAssocRespBytes, seen = 0, supported = 0, i;
+    if (!frame || !rates || bytes < pos || Get16(frame + 26))
+        return -1;
+    while (pos < bytes) {
+        uint32_t id, len, rateElement;
+        if (bytes - pos < 2)
+            return -1;
+        id = frame[pos++];
+        len = frame[pos++];
+        if (len > bytes - pos)
+            return -1;
+        rateElement = id == 1 ? 1u : (id == 50 ? 2u : 0u);
+        if (rateElement) {
+            uint32_t j;
+            if ((seen & rateElement) || !len || (id == 1 && len > 8))
+                return -1;
+            seen |= rateElement;
+            for (j = 0; j < len; ++j) {
+                uint8_t rate = frame[pos + j] & 0x7f;
+                for (i = 0; i < NcmLegacyRates; ++i)
+                    if ((LegacyRates[i] & 0x7f) == rate)
+                        break;
+                if (i < NcmLegacyRates)
+                    supported |= 1u << i;
+                else if (frame[pos + j] & 0x80)
+                    return -1;
+            }
+        }
+        pos += len;
+    }
+    if (!(seen & 1) || !supported)
+        return -1;
+    result.capabilities = (uint16_t)Get16(frame + 24);
+    for (i = 0; i < NcmLegacyRates; ++i)
+        if (supported & (1u << i))
+            result.rates[result.rateCount++] = LegacyRates[i] & 0x7f;
+    *rates = result;
     return 0;
 }

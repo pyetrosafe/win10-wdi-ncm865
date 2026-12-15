@@ -12,7 +12,7 @@ int NcmWmiBuildPeerAssocLegacy(uint32_t *out, uint32_t capacityWords,
     if (!out || !arg || (arg->mac[0] & 1) || arg->vdevId > 0xffff ||
         !arg->associationId || arg->associationId > 2007 ||
         !arg->listenInterval || arg->listenInterval > 65535 ||
-        !arg->maxMpdu || !arg->rateCount || arg->rateCount > NcmPeerAssocMaxRates)
+        !arg->rateCount || arg->rateCount > NcmPeerAssocMaxRates)
         return -1;
     for (i = 0; i < 6; ++i) any |= arg->mac[i];
     if (!any) return -1;

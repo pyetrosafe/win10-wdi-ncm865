@@ -100,6 +100,21 @@ int main(void)
     assert(NcmDot11MatchAssocResponse(resp, 30, ap, sta, &status, &aid) == 0 && status == 17);
     assert(NcmDot11MatchAssocResponse(resp, 29, ap, sta, &status, &aid) != 0);
 
+    {
+        static const uint8_t ies[] = {1, 3, 0x82, 0x8c, 0x12, 50, 3, 0x0c, 0x7e, 0x6c};
+        NcmDot11AssocRates result;
+        Put16(resp + 24, 0x11);
+        Put16(resp + 26, 0);
+        memcpy(resp + NcmAssocRespBytes, ies, sizeof(ies));
+        assert(NcmDot11ParseAssocRates(resp, NcmAssocRespBytes + sizeof(ies), &result) == 0);
+        assert(result.capabilities == 0x11 && result.rateCount == 4);
+        assert(result.rates[0] == 2 && result.rates[1] == 12 &&
+               result.rates[2] == 18 && result.rates[3] == 108);
+        assert(NcmDot11ParseAssocRates(resp, NcmAssocRespBytes + sizeof(ies) - 1, &result) != 0);
+        resp[NcmAssocRespBytes + 8] |= 0x80;
+        assert(NcmDot11ParseAssocRates(resp, NcmAssocRespBytes + sizeof(ies), &result) != 0);
+    }
+
     sta[0] |= 1;
     assert(NcmDot11BuildAuthOpen(auth, sizeof(auth), ap, sta, 1) < 0);
     sta[0] = 0;

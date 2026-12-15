@@ -21,6 +21,8 @@
 #include "wmimgmt.h"
 #include "mgmttxstate.h"
 #include "dot11assoc.h"
+#include "peerassoc.h"
+#include "wmiconn.h"
 
 #define NcmBarMapLimit (64 * 1024)
 #define NcmProbeWaitMs 500
@@ -5027,7 +5029,10 @@ typedef struct {
     BOOLEAN association;
     BOOLEAN txDone;
     BOOLEAN responseReceived;
+    NcmDot11AssocRates rates;
 } NcmMgmtExchange;
+
+enum { NcmStationListenInterval = 10 };
 
 static BOOLEAN NcmMatchManagementExchange(PVOID context, const UCHAR *frame,
                                           ULONG bytes, UCHAR endpoint)
@@ -5048,12 +5053,14 @@ static BOOLEAN NcmMatchManagementExchange(PVOID context, const UCHAR *frame,
             : NcmDot11MatchAuthResponse(frame + rx.offset, rx.bytes, exchange->target->bssid,
                                         exchange->mac, &exchange->dot11Status);
         exchange->responseReceived = match == 0;
+        if (exchange->responseReceived && exchange->association && !exchange->dot11Status)
+            (void)NcmDot11ParseAssocRates(frame + rx.offset, rx.bytes, &exchange->rates);
     }
     return exchange->txDone && (exchange->firmwareStatus || exchange->responseReceived);
 }
 
 static NTSTATUS NcmExchangeManagement(NcmIpcrDiagnosticWorker *worker, BOOLEAN association,
-                                       NcmStationAttempt *attempt)
+                                       NcmStationAttempt *attempt, NcmDot11AssocRates *rates)
 {
     enum { FramesOffset = 0x5e000, FrameCapacity = 512 };
     NcmBootResources *resources = worker->resources;
@@ -5077,7 +5084,7 @@ static NTSTATUS NcmExchangeManagement(NcmIpcrDiagnosticWorker *worker, BOOLEAN a
     address = resources->contexts.device + FramesOffset + slot * FrameCapacity;
     length = association
         ? NcmDot11BuildAssocRequest(frame, FrameCapacity, exchange.target->bssid,
-                                   exchange.mac, sequence, 10, exchange.target->ssid,
+                                   exchange.mac, sequence, NcmStationListenInterval, exchange.target->ssid,
                                    exchange.target->ssidBytes, 1)
         : NcmDot11BuildAuthOpen(frame, FrameCapacity, exchange.target->bssid,
                                exchange.mac, sequence);
@@ -5103,6 +5110,8 @@ static NTSTATUS NcmExchangeManagement(NcmIpcrDiagnosticWorker *worker, BOOLEAN a
     if (exchange.responseReceived) {
         attempt->dot11Status = exchange.dot11Status;
         attempt->aid = exchange.aid;
+        if (rates)
+            *rates = exchange.rates;
     }
     if (status == STATUS_SUCCESS && (exchange.dot11Status || exchange.firmwareStatus))
         return STATUS_CONNECTION_REFUSED;
@@ -5138,6 +5147,36 @@ static BOOLEAN NcmMatchStationPeerDelete(PVOID context, const UCHAR *frame,
     return NcmWmiMatchPeerDelete(frame, bytes, endpoint, context) == 0;
 }
 
+static BOOLEAN NcmMatchStationPeerAssoc(PVOID context, const UCHAR *frame,
+                                        ULONG bytes, UCHAR endpoint)
+{
+    const NcmPeerAssocLegacy *peer = context;
+    return NcmWmiMatchPeerAssocConf(frame, bytes, endpoint, peer->vdevId, peer->mac) == 0;
+}
+
+static NTSTATUS NcmConfirmStationPeer(NcmIpcrDiagnosticWorker *worker,
+                                      const NcmDot11AssocRates *rates, ULONG aid)
+{
+    enum { PeerAuthenticated = 0x01, PeerNeedsFourWayHandshake = 0x04 };
+    NcmPeerAssocLegacy peer = {0};
+    NcmWmiRuntimeReply reply = {0};
+    uint32_t command[NcmPeerAssocMaxWords], words;
+    C_ASSERT(NcmLegacyRates <= NcmPeerAssocMaxRates);
+    RtlCopyMemory(peer.mac, worker->stationTarget.bssid, sizeof(peer.mac));
+    peer.associationId = aid;
+    peer.peerFlags = PeerAuthenticated | PeerNeedsFourWayHandshake;
+    peer.capabilities = rates->capabilities;
+    peer.listenInterval = NcmStationListenInterval;
+    peer.rateCount = rates->rateCount;
+    RtlCopyMemory(peer.rates, rates->rates, sizeof(rates->rates));
+    if (NcmWmiBuildPeerAssocLegacy(command, RTL_NUMBER_OF(command), &words, &peer))
+        return STATUS_NOT_SUPPORTED;
+    reply.match = NcmMatchStationPeerAssoc;
+    reply.context = &peer;
+    return NcmWmiRuntimeCommand(worker->resources, worker->stopFlag, worker,
+                                 worker->dump, worker->wire, 0x6005, command, words, &reply);
+}
+
 static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
 {
     NcmBootResources *resources = worker->resources;
@@ -5151,6 +5190,7 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
     NcmWmiRuntimeReply startReply = {0};
     NcmWmiRuntimeReply stopReply = {0x5002, 0x00290004, 0};
     NcmWmiRuntimeReply removeReply = {0};
+    NcmDot11AssocRates rates = {0};
     NTSTATUS status;
 
     attempt->stage = 1;
@@ -5186,15 +5226,20 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
         attempt->exchangeStatus = STATUS_DEVICE_CONFIGURATION_ERROR;
     } else {
         attempt->stage = 4;
-        status = NcmExchangeManagement(worker, FALSE, attempt);
+        status = NcmExchangeManagement(worker, FALSE, attempt, NULL);
         if (status == STATUS_SUCCESS) {
             attempt->stage = 5;
             attempt->dot11Status = MAXULONG;
-            status = NcmExchangeManagement(worker, TRUE, attempt);
-            if (status == STATUS_SUCCESS)
+            status = NcmExchangeManagement(worker, TRUE, attempt, &rates);
+            if (status == STATUS_SUCCESS) {
                 attempt->stage = 6;
+                status = NcmConfirmStationPeer(worker, &rates, attempt->aid);
+                if (status == STATUS_SUCCESS)
+                    attempt->stage = 7;
+            }
         }
-        if (status != STATUS_SUCCESS && status != STATUS_CONNECTION_REFUSED)
+        if (status != STATUS_SUCCESS && status != STATUS_CONNECTION_REFUSED &&
+            status != STATUS_NOT_SUPPORTED)
             goto failedTransport;
         attempt->exchangeStatus = status;
         status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker, worker->dump,
@@ -5208,7 +5253,7 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
     status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker, worker->dump,
                                    wire, 0x6002, remove, RTL_NUMBER_OF(remove), &removeReply);
     attempt->cleanupStatus = status;
-    // This probe stops at the management exchange. The data path must be
+    // This probe stops after firmware peer confirmation. The data path must be
     // able to carry EAPOL and keys before WDI can keep this association.
     return status == STATUS_SUCCESS ? STATUS_NOT_SUPPORTED : status;
 

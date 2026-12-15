@@ -26,6 +26,10 @@ int main(void)
     assert(NcmWmiBuildPeerAssocLegacy(out, 80, &n, &arg) != 0);
     arg.associationId = 1; arg.rateCount = 13;
     assert(NcmWmiBuildPeerAssocLegacy(out, 80, &n, &arg) != 0);
+    arg.rateCount = NcmPeerAssocMaxRates;
+    arg.maxMpdu = 0;
+    assert(NcmWmiBuildPeerAssocLegacy(out, NcmPeerAssocMaxWords, &n, &arg) == 0);
+    assert(n == NcmPeerAssocMaxWords && out[10] == 0);
     puts("WMI legacy peer association serialization tests passed");
     return 0;
 }
