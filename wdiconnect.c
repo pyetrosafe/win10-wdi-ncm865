@@ -16,11 +16,7 @@ static int SameBssid(const uint8_t *first, const uint8_t *second)
     return i == 6;
 }
 
-static int MatchBssFrame(const uint8_t *frame, const uint8_t *bssid, uint32_t subtype)
-{
-    return (Le16(frame) & 0xff) == subtype &&
-           SameBssid(frame + 10, bssid) && SameBssid(frame + 16, bssid);
-}
+enum { BeaconIntervalOffset = 8, BeaconFixedBytes = 12 };
 
 int NcmWdiParseConnectBss(const uint8_t *tlv, uint32_t bytes,
                           NcmWdiConnectBss *out)
@@ -61,12 +57,12 @@ int NcmWdiParseConnectBss(const uint8_t *tlv, uint32_t bytes,
             result.band = Le32(value + 4);
         } else if (type == 0x0a) {
             bit = 8;
-            if (length < 36) return -1;
+            if (length < BeaconFixedBytes) return -1;
             result.beacon = value;
             result.beaconBytes = length;
         } else if (type == 0x09) {
             bit = 16;
-            if (length < 36) return -1;
+            if (length < BeaconFixedBytes) return -1;
             result.probeResponse = value;
             result.probeResponseBytes = length;
         } else {
@@ -80,9 +76,6 @@ int NcmWdiParseConnectBss(const uint8_t *tlv, uint32_t bytes,
     }
     if ((seen & 7) != 7 || result.band != 1 ||
         result.channel < 1 || result.channel > 11)
-        return -1;
-    if ((result.beacon && !MatchBssFrame(result.beacon, result.bssid, 0x80)) ||
-        (result.probeResponse && !MatchBssFrame(result.probeResponse, result.bssid, 0x50)))
         return -1;
     *out = result;
     return 0;
@@ -129,11 +122,10 @@ static int CheckPskCcmp(const uint8_t *parameters, uint32_t bytes,
         return -1;
     frame = candidate->beacon ? candidate->beacon : candidate->probeResponse;
     frameBytes = candidate->beacon ? candidate->beaconBytes : candidate->probeResponseBytes;
-    if (!frame || frameBytes < 36 ||
-        !MatchBssFrame(frame, candidate->bssid, candidate->beacon ? 0x80 : 0x50))
+    if (!frame || frameBytes < BeaconFixedBytes)
         return -1;
     /* Extract only the SSID and RSN IE from the caller-owned frame. */
-    pos = 36;
+    pos = BeaconFixedBytes;
     while (pos < frameBytes) {
         uint32_t id, length;
         if (frameBytes - pos < 2) return -1;
@@ -203,7 +195,7 @@ static int CheckPskCcmp(const uint8_t *parameters, uint32_t bytes,
         return -1;
     if (target) {
         NcmWdiStationTarget selected = {0};
-        selected.beaconInterval = (uint16_t)Le16(frame + 32);
+        selected.beaconInterval = (uint16_t)Le16(frame + BeaconIntervalOffset);
         if (!selected.beaconInterval)
             return -1;
         selected.ssidBytes = ssidBytes;

@@ -5,7 +5,7 @@
 
 /* Serialize one WDI_TLV_BSS_ENTRY, without a WDI_MESSAGE_HEADER.
  * Link quality must be measured or supplied by the caller (0-100).
- * Only 2.4 GHz channel numbers validated against frequency are supported.
+ * The packet includes the MAC header. WDI carries only its body.
  */
 int NcmWdiBuildBss(uint8_t *out, uint32_t capacity, uint32_t *written,
                    const NcmBeacon *beacon, const uint8_t *packet,

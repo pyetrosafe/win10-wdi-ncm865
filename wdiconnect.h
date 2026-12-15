@@ -10,7 +10,7 @@ typedef struct {
     uint32_t band;
     int32_t rssi;
     uint32_t linkQuality;
-    const uint8_t *beacon;
+    const uint8_t *beacon; /* Body without the 802.11 MAC header. */
     uint32_t beaconBytes;
     const uint8_t *probeResponse;
     uint32_t probeResponseBytes;

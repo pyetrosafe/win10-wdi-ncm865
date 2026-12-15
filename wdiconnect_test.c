@@ -6,40 +6,35 @@ static void Put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(
 static void Put32(uint8_t *p, uint32_t v) { Put16(p, (uint16_t)v); Put16(p + 2, (uint16_t)(v >> 16)); }
 int main(void)
 {
-    uint8_t f[82] = {0};
+    uint8_t f[58] = {0};
     NcmWdiConnectBss out;
-    Put16(f, 0x34); Put16(f + 2, 78);
+    Put16(f, 0x34); Put16(f + 2, sizeof(f) - 4);
     Put16(f + 4, 2); Put16(f + 6, 6); f[8] = 2; f[13] = 1;
     Put16(f + 14, 0xb); Put16(f + 16, 8); Put32(f + 18, (uint32_t)-55);
     Put32(f + 22, 80);
     Put16(f + 26, 0x3a); Put16(f + 28, 8); Put32(f + 30, 8); Put32(f + 34, 1);
-    Put16(f + 38, 0x0a); Put16(f + 40, 36); f[42] = 0x80;
-    memcpy(f + 52, f + 8, 6);
-    memcpy(f + 58, f + 8, 6);
+    Put16(f + 38, 0x0a); Put16(f + 40, 12);
     /* Add an unknown, empty TLV to exercise forward compatibility. */
-    Put16(f + 78, 0xff);
+    Put16(f + 54, 0xff);
     assert(!NcmWdiParseConnectBss(f, sizeof(f), &out));
     assert(out.channel == 8 && out.band == 1 && out.rssi == -55 && out.linkQuality == 80);
-    assert(out.beacon == f + 42 && out.beaconBytes == 36);
+    assert(out.beacon == f + 42 && out.beaconBytes == 12);
     assert(NcmWdiParseConnectBss(f, sizeof(f)-1, &out) != 0);
-    f[58] ^= 2;
+    Put16(f + 40, 11);
     assert(NcmWdiParseConnectBss(f, sizeof(f), &out) != 0);
-    f[58] ^= 2;
+    Put16(f + 40, 12);
     Put32(f + 22, 101);
     assert(NcmWdiParseConnectBss(f, sizeof(f), &out) != 0);
     Put32(f + 22, 80); Put32(f + 34, 2);
     assert(NcmWdiParseConnectBss(f, sizeof(f), &out) != 0);
     {
-        uint8_t beacon[63] = {0}, params[53] = {0};
+        uint8_t beacon[39] = {0}, params[53] = {0};
         const uint8_t rsn[] = {1,0,0,0x0f,0xac,4,1,0,0,0x0f,0xac,4,
                                1,0,0,0x0f,0xac,2,0,0};
-        beacon[0] = 0x80;
-        memcpy(beacon + 10, out.bssid, 6);
-        memcpy(beacon + 16, out.bssid, 6);
-        beacon[36] = 0; beacon[37] = 3;
-        beacon[38] = 'a'; beacon[39] = 'b'; beacon[40] = 'c';
-        beacon[41] = 48; beacon[42] = sizeof(rsn);
-        memcpy(beacon + 43, rsn, sizeof(rsn));
+        beacon[12] = 0; beacon[13] = 3;
+        beacon[14] = 'a'; beacon[15] = 'b'; beacon[16] = 'c';
+        beacon[17] = 48; beacon[18] = sizeof(rsn);
+        memcpy(beacon + 19, rsn, sizeof(rsn));
         out.beacon = beacon; out.beaconBytes = sizeof(beacon);
         out.unsupported = 0;
         Put16(params, 0x33); Put16(params + 2, 49);
@@ -76,7 +71,7 @@ int main(void)
             NcmWdiStationTarget target;
             uint8_t *candidate = task + sizeof(params);
             params[26] = 'a';
-            Put16(beacon + 32, 100);
+            Put16(beacon + 8, 100);
             memcpy(task, params, sizeof(params));
             memcpy(candidate, f, 42);
             memcpy(candidate + 42, beacon, sizeof(beacon));
@@ -88,11 +83,10 @@ int main(void)
             assert(target.ssidBytes == 3 && !memcmp(target.ssid, "abc", 3));
             assert(!memcmp(target.bssid, out.bssid, sizeof(target.bssid)));
             Put16(candidate + 38, 9);
-            candidate[42] = 0x50;
             assert(!NcmWdiSelectPskCcmp(task, sizeof(task), &target));
-            candidate[52] ^= 4;
+            candidate[55] = 33;
             assert(NcmWdiSelectPskCcmp(task, sizeof(task), &target) != 0);
-            candidate[52] ^= 4;
+            candidate[55] = 3;
             assert(NcmWdiSelectPskCcmp(task, sizeof(task) - 1, &target) != 0);
             task[26] = 'A';
             assert(NcmWdiSelectPskCcmp(task, sizeof(task), &target) != 0);

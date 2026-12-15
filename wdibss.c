@@ -23,13 +23,14 @@ int NcmWdiBuildBss(uint8_t *out, uint32_t capacity, uint32_t *written,
                    const NcmBeacon *beacon, const uint8_t *packet,
                    uint32_t packetBytes, uint32_t linkQuality)
 {
-    uint32_t i, total, fc, frameType, expectedFreq, band;
+    enum { MacHeaderBytes = 24, BeaconFixedBytes = 12, BssTlvOverhead = 42 };
+    uint32_t i, total, fc, frameType, expectedFreq, band, bodyBytes;
     uint8_t *p;
     if (!written)
         return -1;
     *written = 0;
-    if (!out || !beacon || !packet || packetBytes < 36 ||
-        packetBytes > 65489 || linkQuality > 100)
+    if (!out || !beacon || !packet || packetBytes < MacHeaderBytes + BeaconFixedBytes ||
+        packetBytes - MacHeaderBytes > 0xffffu - (BssTlvOverhead - 4) || linkQuality > 100)
         return -1;
     band = beacon->frequency >= 5000 ? NcmWifiBand5 : NcmWifiBand24;
     expectedFreq = band == NcmWifiBand24 && beacon->channel == 14
@@ -46,16 +47,17 @@ int NcmWdiBuildBss(uint8_t *out, uint32_t capacity, uint32_t *written,
         frameType = 0x09;
     else
         return -1;
-    /* Parent header plus BSSID, frame, signal, and channel TLVs. */
-    total = 4 + (4 + 6) + (4 + packetBytes) + (4 + 8) + (4 + 8);
+    /* WDI expects the timestamp, interval, capabilities, and IEs. */
+    bodyBytes = packetBytes - MacHeaderBytes;
+    total = BssTlvOverhead + bodyBytes;
     if (capacity < total)
         return -1;
     Header(out, 0x08, total - 4);
     p = out + 4;
     Header(p, 0x02, 6); p += 4;
     for (i = 0; i < 6; ++i) *p++ = beacon->bssid[i];
-    Header(p, frameType, packetBytes); p += 4;
-    for (i = 0; i < packetBytes; ++i) *p++ = packet[i];
+    Header(p, frameType, bodyBytes); p += 4;
+    for (i = MacHeaderBytes; i < packetBytes; ++i) *p++ = packet[i];
     Header(p, 0x0b, 8); p += 4;
     Put32(p, (uint32_t)beacon->rssi); Put32(p + 4, linkQuality); p += 8;
     Header(p, 0x3a, 8); p += 4;

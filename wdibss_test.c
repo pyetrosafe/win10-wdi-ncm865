@@ -19,17 +19,17 @@ int main(void)
     packet[0] = 0x80;
     memcpy(packet + 16, b.bssid, 6);
     assert(NcmWdiBuildBss(out, sizeof(out), &n, &b, packet, sizeof(packet), 70) == 0);
-    assert(n == 78 && out[0] == 8 && out[2] == 74);
+    assert(n == 54 && out[0] == 8 && out[2] == 50);
     assert(out[4] == 2 && out[6] == 6 && !memcmp(out + 8, b.bssid, 6));
-    assert(out[14] == 10 && out[16] == 36 && !memcmp(out + 18, packet, 36));
-    assert(out[54] == 11 && out[56] == 8 && out[58] == 0xc1 && out[62] == 70);
-    assert(out[66] == 0x3a && out[68] == 8 && out[70] == 1 && out[74] == 1);
+    assert(out[14] == 10 && out[16] == 12 && !memcmp(out + 18, packet + 24, 12));
+    assert(out[30] == 11 && out[32] == 8 && out[34] == 0xc1 && out[38] == 70);
+    assert(out[42] == 0x3a && out[44] == 8 && out[46] == 1 && out[50] == 1);
     b.channel = 149; b.frequency = 5745;
     assert(NcmWdiBuildBss(out, sizeof(out), &n, &b, packet, sizeof(packet), 70) == 0);
-    assert(out[70] == 149 && out[74] == 2);
+    assert(out[46] == 149 && out[50] == 2);
     b.channel = 1; b.frequency = 2412;
     memset(out, 0xa5, sizeof(out));
-    assert(NcmWdiBuildBss(out, 77, &n, &b, packet, sizeof(packet), 70) != 0);
+    assert(NcmWdiBuildBss(out, 53, &n, &b, packet, sizeof(packet), 70) != 0);
     assert(n == 0 && out[0] == 0xa5);
     assert(NcmWdiBuildBss(out, sizeof(out), &n, &b, packet, sizeof(packet), 101) != 0);
     b.frequency = 2437;
@@ -47,16 +47,16 @@ int main(void)
         mpdu[32] = 100; mpdu[36] = 0; mpdu[37] = 2;
         mpdu[38] = 'a'; mpdu[39] = 'b';
         assert(NcmWdiBuildBssFromWmi(out, sizeof(out), &n, frame, sizeof(frame), 70) == 0);
-        assert(n == 82 && out[14] == 10 && out[16] == 40);
-        assert(!memcmp(out + 18, mpdu, 40));
+        assert(n == 58 && out[14] == 10 && out[16] == 16);
+        assert(!memcmp(out + 18, mpdu + 24, 16));
         assert(NcmWdiBuildBssIndication(out, sizeof(out), &n, 7,
                                         frame, sizeof(frame), 70) == 0);
-        assert(n == 98 && out[0] == 7 && out[1] == 0 &&
+        assert(n == 74 && out[0] == 7 && out[1] == 0 &&
                out[2] == 0 && out[4] == 0 && out[8] == 0 && out[12] == 0);
-        assert(out[16] == 8 && out[18] == 78 && out[30] == 10);
+        assert(out[16] == 8 && out[18] == 54 && out[30] == 10);
         assert(NcmWdiBuildBssIndication(out, sizeof(out), &n, 0xffff,
                                         frame, sizeof(frame), 70) != 0 && n == 0);
-        assert(NcmWdiBuildBssIndication(out, 97, &n, 7,
+        assert(NcmWdiBuildBssIndication(out, 73, &n, 7,
                                         frame, sizeof(frame), 70) != 0 && n == 0);
         mpdu[37] = 3;
         assert(NcmWdiBuildBssFromWmi(out, sizeof(out), &n, frame, sizeof(frame), 70) != 0);

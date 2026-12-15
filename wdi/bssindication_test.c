@@ -17,9 +17,9 @@ void NdisMIndicateStatusEx(NDIS_HANDLE adapter, NDIS_STATUS_INDICATION *ind)
     assert(ind->PortNumber == expectedPort);
     assert(ind->StatusCode == NDIS_STATUS_WDI_INDICATION_BSS_ENTRY_LIST);
     assert(!ind->Flags && !ind->DestinationHandle && !ind->RequestId);
-    assert(p == expectedScratch && ind->StatusBufferSize == 98);
+    assert(p == expectedScratch && ind->StatusBufferSize == 74);
     assert(p[0] == (uint8_t)expectedWdiPort && p[1] == (expectedWdiPort >> 8));
-    assert(p[8] == 0 && p[16] == 8 && p[18] == 78);
+    assert(p[8] == 0 && p[16] == 8 && p[18] == 54);
     ++calls;
 }
 static void put32(uint8_t *p, uint32_t v)
@@ -46,7 +46,7 @@ int main(void)
     assert(NcmIndicateWmiBss((void *)1, 9, 0xffff, frame, sizeof(frame),
                              70, scratch, sizeof(scratch)) != NDIS_STATUS_SUCCESS);
     assert(NcmIndicateWmiBss((void *)1, 9, 7, frame, sizeof(frame),
-                             70, scratch, 97) != NDIS_STATUS_SUCCESS);
+                             70, scratch, 73) != NDIS_STATUS_SUCCESS);
     mpdu[37] = 3;
     assert(NcmIndicateWmiBss((void *)1, 9, 7, frame, sizeof(frame),
                               70, scratch, sizeof(scratch)) != NDIS_STATUS_SUCCESS);
