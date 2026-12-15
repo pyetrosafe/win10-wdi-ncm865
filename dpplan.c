@@ -175,3 +175,45 @@ int NcmDpLocateReoStorage(uint32_t index, NcmReoDestinationStorage *storage)
     }
     return 0;
 }
+
+int NcmDpBuildStationTx(uint32_t out[NcmDpTxWords], uint64_t address, uint32_t cookie,
+                         uint32_t bytes, uint32_t pdev)
+{
+    NcmDpLinkAddress link;
+    if (!out || !cookie || bytes < 24 || bytes > 2304 || !pdev || pdev > 3 ||
+        NcmDpEncodeLinkAddress(&link, address, cookie, NcmDpTxReturnManager) ||
+        bytes > (UINT64_C(1) << 40) - address)
+        return -1;
+    out[0] = link.addressLow;
+    out[1] = link.addressInfo;
+    out[2] = NcmDpStationTxBank << 2;
+    out[3] = (1u | (pdev << 10)) << 16; /* HTT vdev metadata for station vdev 0 */
+    out[4] = bytes;
+    out[5] = 1; /* TID override for EAPOL */
+    out[6] = 0;
+    out[7] = 0;
+    return 0;
+}
+
+int NcmDpReadStationTxCompletion(const uint32_t in[NcmDpTxWords], uint32_t cookie,
+                                  uint64_t token, uint32_t *source, uint32_t *reason,
+                                  uint32_t *peer)
+{
+    uint32_t info, kind;
+    if (!in || !cookie || cookie > 0xfffff || !token || !source || !reason || !peer)
+        return -1;
+    info = in[2];
+    kind = info & 7;
+    if ((kind != 0 && kind != 3) || (info & 0x800001c0u))
+        return -1;
+    if (info & (1u << 30)) {
+        if (((uint64_t)in[1] << 32 | in[0]) != token)
+            return -1;
+    } else if ((((in[7] >> 20) & 0xff) << 12 | ((info >> 18) & 0xfff)) != cookie) {
+        return -1;
+    }
+    *source = kind;
+    *reason = (info >> 13) & 0xf;
+    *peer = in[7] & 0xffff;
+    return 0;
+}

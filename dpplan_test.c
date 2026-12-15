@@ -75,6 +75,27 @@ int main(void)
     assert(NcmDpCommonRingSpec(&spec, NcmDpReoCommand, 0) == 0);
     assert(spec.entries == 128 && spec.entryBytes == 48);
     assert(NcmDpCommonRingSpec(&spec, NcmDpWbmIdle, 0) != 0);
+    {
+        uint32_t tx[NcmDpTxWords], source, reason, peer;
+        uint64_t token = UINT64_C(0x4E434D0000000042);
+        uint32_t reply[NcmDpTxWords] = {0x42, 0x4e434d00, 1u << 30, 0, 0, 0, 0, 7};
+        assert(!NcmDpBuildStationTx(tx, 0x900000, 0x42, 36, 1));
+        assert(tx[0] == 0x900000 && tx[1] == 0x42500 && tx[2] == 24);
+        assert(tx[3] == 0x04010000 && tx[4] == 36 && tx[5] == 1 && !tx[6] && !tx[7]);
+        assert(NcmDpBuildStationTx(tx, 0x900001, 0x42, 36, 1));
+        assert(NcmDpBuildStationTx(tx, 0x900000, 0, 36, 1));
+        assert(NcmDpBuildStationTx(tx, UINT64_C(0xffffffff80), 1, 129, 1));
+        assert(!NcmDpReadStationTxCompletion(reply, 0x42, token, &source, &reason, &peer));
+        assert(!source && !reason && peer == 7);
+        reply[0] ^= 1;
+        assert(NcmDpReadStationTxCompletion(reply, 0x42, token, &source, &reason, &peer));
+        reply[2] = (0x42u << 18) | (1u << 13);
+        assert(!NcmDpReadStationTxCompletion(reply, 0x42, token, &source, &reason, &peer));
+        assert(!source && reason == 1 && peer == 7);
+        assert(NcmDpReadStationTxCompletion(reply, 0x43, token, &source, &reason, &peer));
+        reply[2] |= 1u << 31;
+        assert(NcmDpReadStationTxCompletion(reply, 0x42, token, &source, &reason, &peer));
+    }
     puts("DP address plan tests passed");
     return 0;
 }

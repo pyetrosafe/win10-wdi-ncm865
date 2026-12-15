@@ -2,6 +2,10 @@
 #define NCM_DOT11_ASSOC_H
 #include <stdint.h>
 
+enum { NcmEapolStartBytes = 36 };
+int NcmDot11BuildEapolStart(uint8_t *out, uint32_t bytes, const uint8_t ap[6],
+                             const uint8_t station[6], uint16_t seq);
+
 enum {
     NcmAuthOpenBytes = 30,
     NcmAssocRespBytes = 30,

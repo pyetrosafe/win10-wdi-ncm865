@@ -4527,6 +4527,9 @@ struct NcmBootResources {
     ULONG wmiRuntimeTail;
     NcmScanChannel scanChannels[NcmScanMaxChannels];
     ULONG scanChannelCount;
+    ULONG stationTxProducer;
+    ULONG stationTxConsumer;
+    ULONG stationTxCookie;
     NcmMgmtTxState managementTx;
     NcmRxRecord rxRecords[NcmRxBufferCount];
     UCHAR stationRxFrame[NcmRxBufferBytes + 18]; // 802.3 to three-address 802.11 + SNAP
@@ -5444,7 +5447,7 @@ static BOOLEAN NcmReadReoSnapshot(NcmBootResources *resources, ULONG ring,
 
 // These buffers belong to the host after REO completion. Inspect the format
 // and protocol only; leave the consumers and refill producer unchanged.
-static VOID NcmTraceStationReceive(NcmIpcrDiagnosticWorker *worker,
+static ULONG NcmTraceStationReceive(NcmIpcrDiagnosticWorker *worker,
                                    const ULONG previous[NcmReoDestinationRings])
 {
     enum { SampleLimit = 16 };
@@ -5489,6 +5492,142 @@ static VOID NcmTraceStationReceive(NcmIpcrDiagnosticWorker *worker,
     NcmTraceWdi(NcmTraceReoReceive, valid, sampled);
     NcmTraceWdi(NcmTraceReoEapol, eapol, valid);
     NcmTraceWdi(NcmTraceWdiEapol, copied, eapol);
+    return copied;
+}
+
+// Send one EAPOL-Start to the selected AP after the peer and RX exchange have
+// been confirmed. Only a matching WBM release returns the DMA buffer to us.
+static NTSTATUS NcmProbeStationDataTx(NcmIpcrDiagnosticWorker *worker, ULONG peerId,
+                                      BOOLEAN *inFlight)
+{
+    enum { Entries = 16, RingWords = Entries * NcmDpTxWords, FrameOffset = 0x10e000,
+           TclOffset = 0x58000, TclRemote = 0x59000, WbmOffset = 0, WbmRemote = 0x1000,
+           BankRegister = 0x00a4408c, BankConfig = 0x4802, MapBytes = 0x100000 };
+    NcmBootResources *resources = worker->resources;
+    NcmMhiContexts *contexts = &resources->contexts;
+    NcmDpRingLocation tcl, wbm;
+    const volatile ULONG *sourceTail, *destinationHead, *completion;
+    PUCHAR mmio, frame;
+    PHYSICAL_ADDRESS bar;
+    ULONGLONG length, sptOffset, token, started;
+    uint64_t *spt;
+    uint32_t descriptor[NcmDpTxWords], result[NcmDpTxWords], kind, reason, completedPeer;
+    ULONG oldWindow, window, bank, cookie, txNext, rxNext, i;
+    NTSTATUS status;
+
+    C_ASSERT(FrameOffset + 128 <= 0x110000);
+    *inFlight = FALSE;
+    if (InterlockedCompareExchange(resources->removed, 0, 0) || KeReadStateEvent(&worker->stopEvent))
+        return STATUS_CANCELLED;
+    if (worker->wire->cmemSptAddressLow < contexts->dpDevice ||
+        !contexts->dpArena || !contexts->arena || !contexts->dpExtraArena ||
+        contexts->dpExtraBytes < FrameOffset + 128 ||
+        NcmDpLocateRing(&tcl, NcmDpTclData, 0) || NcmDpLocateRing(&wbm, NcmDpTxCompletion, 0))
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    sptOffset = worker->wire->cmemSptAddressLow - contexts->dpDevice;
+    if (sptOffset > contexts->dpBytes || contexts->dpBytes - sptOffset < 4096 ||
+        resources->stationTxCookie >= 511)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    cookie = resources->stationTxCookie + 1;
+    token = UINT64_C(0x4e434d0000000000) | cookie;
+    spt = (uint64_t *)(contexts->dpArena + (SIZE_T)sptOffset);
+    txNext = (resources->stationTxProducer + NcmDpTxWords) % RingWords;
+    rxNext = (resources->stationTxConsumer + NcmDpTxWords) % RingWords;
+    sourceTail = (const volatile ULONG *)(contexts->arena + TclRemote);
+    destinationHead = (const volatile ULONG *)(contexts->dpArena + WbmRemote);
+    completion = (const volatile ULONG *)(contexts->dpArena + WbmOffset) + resources->stationTxConsumer;
+    if (NcmDpBuildStationTx(descriptor, contexts->dpExtraDevice + FrameOffset,
+                            cookie, NcmEapolStartBytes, worker->wire->vdevPdevId))
+        return STATUS_INVALID_PARAMETER;
+    status = NcmLocateBar0(resources->adapter, &bar, &length);
+    if (status != STATUS_SUCCESS)
+        return status;
+    if (length < MapBytes)
+        return STATUS_BUFFER_TOO_SMALL;
+    mmio = MmMapIoSpaceEx(bar, MapBytes, PAGE_READWRITE | PAGE_NOCACHE);
+    if (!mmio)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    oldWindow = READ_REGISTER_ULONG((PULONG)(mmio + 0x310c));
+    status = STATUS_DEVICE_NOT_CONNECTED;
+    if (oldWindow == MAXULONG)
+        goto unmap;
+    window = (oldWindow & ~0x3fu) | 0x40000014u;
+    WRITE_REGISTER_ULONG((PULONG)(mmio + 0x310c), window);
+    status = STATUS_DEVICE_CONFIGURATION_ERROR;
+    if (READ_REGISTER_ULONG((PULONG)(mmio + 0x310c)) != window)
+        goto restore;
+    bank = 0x80000 + ((BankRegister + 4 * NcmDpStationTxBank) & 0x7ffff);
+    i = READ_REGISTER_ULONG((PULONG)(mmio + bank));
+    if ((i && i != BankConfig) || *sourceTail != resources->stationTxProducer ||
+        *destinationHead != resources->stationTxConsumer || spt[cookie])
+        goto restore;
+    WRITE_REGISTER_ULONG((PULONG)(mmio + bank), BankConfig);
+    if (READ_REGISTER_ULONG((PULONG)(mmio + bank)) != BankConfig)
+        goto restore;
+    frame = contexts->dpExtraArena + FrameOffset;
+    if (NcmDot11BuildEapolStart(frame, NcmEapolStartBytes, worker->stationTarget.bssid,
+                                worker->stationMac, (USHORT)(worker->connectionSequence * 2 + 2)) < 0)
+        goto restore;
+    if (InterlockedCompareExchange(resources->removed, 0, 0) ||
+        KeReadStateEvent(&worker->stopEvent) ||
+        (worker->stopFlag && InterlockedCompareExchange(worker->stopFlag, 0, 0))) {
+        RtlSecureZeroMemory(frame, NcmEapolStartBytes);
+        status = STATUS_CANCELLED;
+        goto restore;
+    }
+    spt[cookie] = token;
+    resources->stationTxCookie = cookie;
+    RtlCopyMemory(contexts->arena + TclOffset + resources->stationTxProducer * sizeof(ULONG),
+                  descriptor, sizeof(descriptor));
+    KeMemoryBarrier();
+    *inFlight = TRUE;
+    WRITE_REGISTER_ULONG((PULONG)(mmio + 0x80000 + (tcl.r2 & 0x7ffff)), txNext);
+    started = KeQueryInterruptTime();
+    status = STATUS_IO_TIMEOUT;
+    do {
+        ULONG tail = *sourceTail, head = *destinationHead;
+        KeMemoryBarrier();
+        if (InterlockedCompareExchange(resources->removed, 0, 0) ||
+            KeReadStateEvent(&worker->stopEvent) ||
+            (worker->stopFlag && InterlockedCompareExchange(worker->stopFlag, 0, 0))) {
+            status = STATUS_CANCELLED;
+            goto restore;
+        }
+        if ((tail != resources->stationTxProducer && tail != txNext) ||
+            (head != resources->stationTxConsumer && head != rxNext)) {
+            status = STATUS_DEVICE_DATA_ERROR;
+            goto restore;
+        }
+        if (tail == txNext && head == rxNext) {
+            for (i = 0; i < NcmDpTxWords; ++i)
+                result[i] = completion[i];
+            if (NcmDpReadStationTxCompletion(result, cookie, token, &kind, &reason, &completedPeer)) {
+                status = STATUS_DEVICE_DATA_ERROR;
+                goto restore;
+            }
+            NcmTraceWdi(NcmTraceStationTxRelease, kind, reason);
+            WRITE_REGISTER_ULONG((PULONG)(mmio + 0x80000 + (wbm.r2 & 0x7ffff) + 4), rxNext);
+            resources->stationTxProducer = txNext;
+            resources->stationTxConsumer = rxNext;
+            RtlSecureZeroMemory(frame, NcmEapolStartBytes);
+            spt[cookie] = 0;
+            *inFlight = FALSE;
+            status = (kind == 0 && reason == 0 && completedPeer == peerId)
+                ? STATUS_SUCCESS : STATUS_NETWORK_UNREACHABLE;
+            break;
+        }
+        NcmDelayMs(1);
+    } while (KeQueryInterruptTime() - started < 500ULL * 10000);
+
+restore:
+    if (!InterlockedCompareExchange(resources->removed, 0, 0)) {
+        WRITE_REGISTER_ULONG((PULONG)(mmio + 0x310c), oldWindow);
+        if (READ_REGISTER_ULONG((PULONG)(mmio + 0x310c)) != oldWindow)
+            status = STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+unmap:
+    MmUnmapIoSpace(mmio, MapBytes);
+    return status;
 }
 
 static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
@@ -5586,7 +5725,13 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
             goto failedTransport;
         attempt->exchangeStatus = status;
         if (attempt->stage == 8) {
-            NcmTraceStationReceive(worker, initialRx);
+            if (NcmTraceStationReceive(worker, initialRx)) {
+                BOOLEAN inFlight;
+                status = NcmProbeStationDataTx(worker, map.id, &inFlight);
+                NcmTraceWdi(NcmTraceStationTxResult, (ULONG)status, inFlight);
+                if (inFlight)
+                    goto failedTransport;
+            }
             status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker,
                                            worker->dump, wire, 0x5007, down,
                                            RTL_NUMBER_OF(down), NULL);

@@ -48,6 +48,20 @@ static void Header(uint8_t *out, uint8_t fc0, const uint8_t da[6],
     Put16(out + 22, ((uint32_t)seq & 0xfff) << 4);
 }
 
+int NcmDot11BuildEapolStart(uint8_t *out, uint32_t bytes, const uint8_t ap[6],
+                             const uint8_t station[6], uint16_t seq)
+{
+    static const uint8_t start[] = {0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e, 2, 1, 0, 0};
+    uint32_t i;
+    if (!out || bytes < NcmEapolStartBytes || !ValidUnicast(ap) || !ValidUnicast(station))
+        return -1;
+    Header(out, 0x08, ap, station, ap, seq);
+    out[1] = 1; /* To DS */
+    for (i = 0; i < sizeof(start); ++i)
+        out[24 + i] = start[i];
+    return NcmEapolStartBytes;
+}
+
 int NcmDot11BuildAuthOpen(uint8_t *out, uint32_t bytes, const uint8_t da[6],
                           const uint8_t sa[6], uint16_t seq)
 {

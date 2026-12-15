@@ -72,4 +72,13 @@ int NcmDpBuildIdleEntries(NcmDpLinkAddress *entries, uint32_t ringEntries,
                           uint32_t bankId, uint32_t returnManager,
                           uint32_t *entriesWritten);
 
+enum { NcmDpTxWords = 8, NcmDpTxReturnManager = 5, NcmDpStationTxBank = 6 };
+
+int NcmDpBuildStationTx(uint32_t out[NcmDpTxWords], uint64_t address, uint32_t cookie,
+                         uint32_t bytes, uint32_t pdev);
+/* Resolve a WBM return against the host's cookie and opaque SPT value. */
+int NcmDpReadStationTxCompletion(const uint32_t in[NcmDpTxWords], uint32_t cookie,
+                                  uint64_t token, uint32_t *source, uint32_t *reason,
+                                  uint32_t *peer);
+
 #endif

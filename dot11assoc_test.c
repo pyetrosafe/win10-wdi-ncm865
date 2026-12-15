@@ -35,6 +35,13 @@ int main(void)
     assert(auth[28] == 0 && auth[29] == 0);
     assert(NcmDot11BuildAuthOpen(auth, NcmAuthOpenBytes - 1, ap, sta, 5) < 0);
 
+    assert(NcmDot11BuildEapolStart(assoc, NcmEapolStartBytes - 1, ap, sta, 6) < 0);
+    assert(NcmDot11BuildEapolStart(assoc, sizeof(assoc), ap, sta, 6) == NcmEapolStartBytes);
+    assert(assoc[0] == 8 && assoc[1] == 1 && memcmp(assoc + 4, ap, 6) == 0);
+    assert(memcmp(assoc + 10, sta, 6) == 0 && memcmp(assoc + 16, ap, 6) == 0);
+    assert(assoc[22] == 0x60 && assoc[30] == 0x88 && assoc[31] == 0x8e);
+    assert(assoc[32] == 2 && assoc[33] == 1 && !assoc[34] && !assoc[35]);
+
     assert(NcmDot11BuildRsnPskCcmp(rsn, sizeof(rsn)) == NcmRsnPskCcmpBytes);
     assert(rsn[0] == 48 && rsn[1] == 20 && rsn[2] == 1 && rsn[3] == 0);
     assert(rsn[4] == 0x00 && rsn[5] == 0x0f && rsn[6] == 0xac && rsn[7] == 0x04);
