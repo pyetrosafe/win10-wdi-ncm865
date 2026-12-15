@@ -1151,6 +1151,25 @@ static VOID NcmWdiStationComplete(PVOID context, NTSTATUS status)
     NdisMIndicateStatusEx(adapter->handle, &indication);
 }
 
+static NDIS_STATUS NcmWdiPrepareStationReceive(PVOID context, const UCHAR *frame, ULONG bytes)
+{
+    NcmAdapter *adapter = context;
+    NcmTal *tal;
+    KIRQL irql;
+    NDIS_STATUS status;
+
+    KeAcquireSpinLock(&adapter->portLock, &irql);
+    tal = adapter->tal;
+    if (adapter->portClosing || !tal || !ExAcquireRundownProtection(&tal->receiveAccess)) {
+        KeReleaseSpinLock(&adapter->portLock, irql);
+        return NDIS_STATUS_ADAPTER_NOT_READY;
+    }
+    KeReleaseSpinLock(&adapter->portLock, irql);
+    status = NcmTalProbeReceive(tal, frame, bytes);
+    ExReleaseRundownProtection(&tal->receiveAccess);
+    return status;
+}
+
 static NDIS_STATUS NcmWdiQueueStation(NcmAdapter *adapter, NcmStationTask task,
                                       const WDI_MESSAGE_HEADER *header,
                                       const UCHAR *mac, ULONG scanTimeMs,
@@ -1179,6 +1198,7 @@ static NDIS_STATUS NcmWdiQueueStation(NcmAdapter *adapter, NcmStationTask task,
     }
     status = NcmIpcrWorkerQueueStation(adapter->session->worker, task, mac,
                                       scanTimeMs, target, &adapter->stationAttempt,
+                                      task == NcmStationConnect ? NcmWdiPrepareStationReceive : NULL,
                                       NcmWdiStationComplete, adapter);
     if (status != STATUS_SUCCESS) {
         adapter->portTaskPending = FALSE;
@@ -1743,9 +1763,33 @@ static NDIS_STATUS NcmInitializeDataPath(NDIS_HANDLE context, NDIS_HANDLE path,
     NcmAdapter *adapter = context;
     NDIS_STATUS status = NcmTalInitialize(adapter->handle, path, api, tal,
                                           handlers, extraSpace, &adapter->talStartCalls);
+    if (status == NDIS_STATUS_SUCCESS) {
+        NcmTal *data = *tal;
+        KIRQL irql;
+        data->owner = adapter;
+        KeAcquireSpinLock(&adapter->portLock, &irql);
+        adapter->tal = data;
+        KeReleaseSpinLock(&adapter->portLock, irql);
+    }
     InterlockedExchange(&adapter->talApiRevision, api ? api->Header.Revision : 0);
     InterlockedExchange(&adapter->talInitStatus, (LONG)status);
     return status;
+}
+
+static VOID NcmDeinitializeDataPath(TAL_TXRX_HANDLE handle)
+{
+    NcmTal *tal = handle;
+    NcmAdapter *adapter;
+    KIRQL irql;
+    if (!tal)
+        return;
+    adapter = tal->owner;
+    KeAcquireSpinLock(&adapter->portLock, &irql);
+    if (adapter->tal == tal)
+        adapter->tal = NULL;
+    KeReleaseSpinLock(&adapter->portLock, irql);
+    NcmTalMarkRemoved(tal);
+    NcmTalDeinitialize(tal);
 }
 
 NDIS_STATUS
@@ -1796,7 +1840,7 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING path)
     wdi.OpenAdapterHandler = NcmOpen;
     wdi.CloseAdapterHandler = NcmClose;
     wdi.TalTxRxInitializeHandler = NcmInitializeDataPath;
-    wdi.TalTxRxDeinitializeHandler = NcmTalDeinitialize;
+    wdi.TalTxRxDeinitializeHandler = NcmDeinitializeDataPath;
     wdi.HangDiagnoseHandler = NcmHangDiagnose;
     if (!NT_SUCCESS(EtwRegister(&NcmTraceProvider, NULL, NULL, &NcmTraceHandle)))
         NcmTraceHandle = 0;

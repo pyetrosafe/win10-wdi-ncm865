@@ -5081,6 +5081,7 @@ struct NcmIpcrDiagnosticWorker {
     BOOLEAN stationExists;
     UCHAR stationMac[6];
     NcmWmiStationComplete stationComplete;
+    NcmWmiStationReceive stationReceive;
     PVOID stationContext;
     ULONG scanSequence;
     ULONG scanTimeMs;
@@ -5481,6 +5482,11 @@ static ULONG NcmTraceStationReceive(NcmIpcrDiagnosticWorker *worker,
                     ++eapol;
                     if (frameBytes) {
                         ++copied;
+                        if (worker->stationReceive) {
+                            NDIS_STATUS status = worker->stationReceive(worker->stationContext,
+                                resources->stationRxFrame, frameBytes);
+                            NcmTraceWdi(NcmTraceTalReceivePrepare, (ULONG)status, frameBytes);
+                        }
                         RtlSecureZeroMemory(resources->stationRxFrame, frameBytes);
                     }
                 }
@@ -5636,7 +5642,9 @@ static NTSTATUS NcmProbeStationDataTx(NcmIpcrDiagnosticWorker *worker, ULONG pee
             RtlSecureZeroMemory(frame, NcmEapolStartBytes);
             spt[cookie] = 0;
             *inFlight = FALSE;
-            status = (kind == 0 && reason == 0 && completedPeer == peerId)
+            // HTT firmware OK is also an acknowledged transmit. The peer
+            // field is meaningful under the TQM layout, not HTT firmware.
+            status = (reason == 0 && (kind == 3 || (kind == 0 && completedPeer == peerId)))
                 ? STATUS_SUCCESS : STATUS_NETWORK_UNREACHABLE;
             break;
         }
@@ -5795,7 +5803,7 @@ NTSTATUS NcmIpcrWorkerQueueStation(NcmIpcrDiagnosticWorker *worker,
                                   NcmStationTask task, const UCHAR *mac,
                                   ULONG scanTimeMs, const NcmWdiStationTarget *target,
                                   NcmStationAttempt *attempt,
-                                  NcmWmiStationComplete complete, PVOID context)
+                                  NcmWmiStationReceive receive, NcmWmiStationComplete complete, PVOID context)
 {
     KIRQL irql;
     NTSTATUS status = STATUS_DEVICE_BUSY;
@@ -5818,6 +5826,7 @@ NTSTATUS NcmIpcrWorkerQueueStation(NcmIpcrDiagnosticWorker *worker,
         worker->stationAttempt = attempt;
         worker->stationContext = context;
         worker->stationComplete = complete;
+        worker->stationReceive = receive;
         status = STATUS_SUCCESS;
     }
     KeReleaseSpinLock(&worker->stationLock, irql);
@@ -5845,6 +5854,7 @@ static VOID NcmIpcrWorkerCompleteStation(NcmIpcrDiagnosticWorker *worker,
     complete = worker->stationComplete;
     context = worker->stationContext;
     worker->stationComplete = NULL;
+    worker->stationReceive = NULL;
     worker->stationContext = NULL;
     worker->stationAttempt = NULL;
     RtlSecureZeroMemory(&worker->stationTarget, sizeof(worker->stationTarget));

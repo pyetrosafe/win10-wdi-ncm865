@@ -11,6 +11,7 @@
 - **v0.100.86 em hardware:** PnP 0, associação 802.11 e limpeza WMI/HTT bem-sucedidas. A sonda TCL retornou `0xC0000182` antes de publicar um descritor.
 - **v0.100.87 em hardware:** cursores TCL/WBM iniciais zero e sete bancos com `0x38`, que codifica a cifra OPEN no estado inicial. A versão recusou todos os bancos antes do envio.
 - **v0.100.88 em hardware:** PnP 0, varredura e dois ciclos de associação física e limpeza concluídos. O banco Native Wi-Fi aceitou `0x483A`. TCL consumiu dois descritores EAPOL e WBM devolveu ambos com fonte firmware e código zero (`HAL_WBM_REL_HTT_TX_COMP_STATUS_OK`). O diagnóstico da versão só considera a fonte TQM como sucesso e retornou `0xC000023C`, embora a conclusão HTT seja válida. Build, assinatura, catálogo e 29 testes passaram.
+- **v0.100.89:** a sonda valida a alocação NBL e metadados WDI para EAPOL recebido e libera ambos após zerar os dados. A correção de WBM reconhece sucesso do firmware e continua validando o peer na origem TQM. Build WDK, leitor ETW, assinatura, catálogo e 29 testes passaram.
 - **Plano:** detecção, ativação e varredura verificadas. Associação e tráfego pela NCM865 seguem pendentes.
 - **Próxima validação:** ligar os buffers do TAL ao fluxo EAPOL do Windows e interpretar as duas fontes de conclusão WBM. Manter a associação exige instalação de chaves e autorização do peer.
 
@@ -1988,3 +1989,5 @@ nem testado em hardware.
 **v0.100.88 — cifra inicial do banco TCL:** a v0.100.87 observou cursores zero e `0x38` nos sete bancos em duas tentativas. O valor coincide com `HAL_ENCRYPT_TYPE_OPEN` no campo de cifra da configuração do banco. A v0.100.88 reconhece esse estado inicial e mantém o campo ao programar Native Wi-Fi para testar EAPOL. Build, assinatura, catálogo e 29 scripts passaram.
 
 **v0.100.88 — envio EAPOL confirmado pelo firmware:** duas tentativas receberam um EAPOL em REO e publicaram um EAPOL-Start no TCL. Em ambas, WBM devolveu a DMA correta, com fonte firmware (3) e resultado HTT OK (0). Os cursores avançaram e a limpeza WMI/HTT permitiu repetir a varredura. A versão ainda classificava somente o caminho TQM como êxito. O perfil Windows permaneceu desconectado porque o TAL ainda precisa conduzir a troca WPA2. [ath12k TX v6.12](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/ath/ath12k/dp_tx.c)
+
+**v0.100.89** - TAL prepara e libera um NBL com metadados WDI para o EAPOL recebido. WBM aceita a confirmacão de firmware e preserva a verificacão TQM. Build, leitor, pacote assinado e 29 testes passaram.

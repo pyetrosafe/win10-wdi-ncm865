@@ -14,6 +14,9 @@ typedef struct NcmTal {
     NDIS_HANDLE adapter;             /* NDIS miniport adapter handle */
     NDIS_HANDLE dataPathHandle;       /* NdisMiniportDataPathHandle */
     PNDIS_WDI_DATA_API api;           /* borrowed; WDI owns it */
+    PVOID owner;                     /* adapter context for detaching the TAL */
+    EX_RUNDOWN_REF receiveAccess;
+    NDIS_HANDLE receivePool;
     volatile LONG removed;
     /* Scalar counters only; safe to log without redaction. */
     volatile LONG txDataSendCalls;
@@ -34,6 +37,9 @@ NcmTalInitialize(NDIS_HANDLE adapterHandle, NDIS_HANDLE path, PNDIS_WDI_DATA_API
 
 VOID
 NcmTalDeinitialize(TAL_TXRX_HANDLE tal);
+
+/* Verify WDI receive ownership by assembling and returning one NBL locally. */
+NDIS_STATUS NcmTalProbeReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes);
 
 /* Surprise-removal signal from the adapter: fail every handler promptly. */
 VOID NcmTalMarkRemoved(TAL_TXRX_HANDLE tal);

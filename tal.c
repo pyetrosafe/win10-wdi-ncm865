@@ -1,5 +1,46 @@
 #include "tal.h"
 
+enum { NcmTalReceiveBytes = 2304 };
+
+NDIS_STATUS NcmTalProbeReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes)
+{
+    PNET_BUFFER_LIST nbl;
+    PNET_BUFFER nb;
+    PWDI_FRAME_METADATA metadata;
+    PUCHAR data;
+    if (!tal || !frame || bytes < 24 || bytes > NcmTalReceiveBytes)
+        return NDIS_STATUS_INVALID_PARAMETER;
+    if (InterlockedCompareExchange(&tal->removed, 0, 0))
+        return NDIS_STATUS_ADAPTER_REMOVED;
+    if (!tal->api->AllocateWiFiFrameMetaData || !tal->api->FreeWiFiFrameMetaData)
+        return NDIS_STATUS_NOT_SUPPORTED;
+    nbl = NdisAllocateNetBufferList(tal->receivePool, 0, 0);
+    if (!nbl)
+        return NDIS_STATUS_RESOURCES;
+    nb = NET_BUFFER_LIST_FIRST_NB(nbl);
+    data = nb ? NdisGetDataBuffer(nb, bytes, NULL, 1, 0) : NULL;
+    if (!data) {
+        NdisFreeNetBufferList(nbl);
+        return NDIS_STATUS_RESOURCES;
+    }
+    metadata = tal->api->AllocateWiFiFrameMetaData(tal->dataPathHandle);
+    if (!metadata) {
+        NdisFreeNetBufferList(nbl);
+        return NDIS_STATUS_RESOURCES;
+    }
+    RtlCopyMemory(data, frame, bytes);
+    NET_BUFFER_DATA_LENGTH(nb) = bytes;
+    nbl->SourceHandle = tal->adapter;
+    nbl->MiniportReserved[0] = metadata;
+    metadata->pNBL = nbl;
+    metadata->u.rxMetaData.PayloadType = WDI_FRAME_MSDU;
+    RtlSecureZeroMemory(data, bytes);
+    nbl->MiniportReserved[0] = NULL;
+    tal->api->FreeWiFiFrameMetaData(tal->dataPathHandle, metadata);
+    NdisFreeNetBufferList(nbl);
+    return NDIS_STATUS_SUCCESS;
+}
+
 /* Every handler fail-closes. TX/RX frame movement requires the firmware data
  * path that is not wired yet; these stubs exist so WDI initialization can
  * proceed past TAL and the open/close lifecycle can be exercised on real
@@ -227,6 +268,7 @@ NcmTalInitialize(NDIS_HANDLE adapterHandle, NDIS_HANDLE path, PNDIS_WDI_DATA_API
                   UINT32 *extraSpace, volatile LONG *startCalls)
 {
     NcmTal *data;
+    NET_BUFFER_LIST_POOL_PARAMETERS pool = {0};
     if (!tal || !extraSpace)
         return NDIS_STATUS_INVALID_PARAMETER;
     *tal = NULL;
@@ -249,6 +291,18 @@ NcmTalInitialize(NDIS_HANDLE adapterHandle, NDIS_HANDLE path, PNDIS_WDI_DATA_API
     data->dataPathHandle = path;
     data->api = api;
     data->talStartCalls = startCalls;
+    ExInitializeRundownProtection(&data->receiveAccess);
+    pool.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
+    pool.Header.Revision = NET_BUFFER_LIST_POOL_PARAMETERS_REVISION_1;
+    pool.Header.Size = NDIS_SIZEOF_NET_BUFFER_LIST_POOL_PARAMETERS_REVISION_1;
+    pool.fAllocateNetBuffer = TRUE;
+    pool.PoolTag = 'RmcN';
+    pool.DataSize = NcmTalReceiveBytes;
+    data->receivePool = NdisAllocateNetBufferListPool(adapterHandle, &pool);
+    if (!data->receivePool) {
+        NdisFreeMemory(data, sizeof(*data), 0);
+        return NDIS_STATUS_RESOURCES;
+    }
 
     handlers->Header.Type = NDIS_OBJECT_TYPE_MINIPORT_WDI_DATA_HANDLERS;
     handlers->Header.Revision = NDIS_OBJECT_TYPE_MINIPORT_WDI_DATA_HANDLERS_REVISION_1;
@@ -288,6 +342,8 @@ NcmTalDeinitialize(TAL_TXRX_HANDLE tal)
     NcmTal *data = (NcmTal *)tal;
     if (!data)
         return;
+    ExWaitForRundownProtectionRelease(&data->receiveAccess);
+    NdisFreeNetBufferListPool(data->receivePool);
     NdisFreeMemory(data, sizeof(*data), 0);
 }
 
