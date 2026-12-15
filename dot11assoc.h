@@ -9,6 +9,10 @@ int NcmDot11IsStationEapol(const uint8_t *frame, uint32_t bytes,
                            const uint8_t ap[6], const uint8_t station[6]);
 /* Call only after NcmDot11IsStationEapol has validated the peer and frame. */
 int NcmDot11IsWpa2FinalEapol(const uint8_t *frame, uint32_t bytes);
+enum { NcmEapolEthernetHeaderDelta = 18 };
+uint32_t NcmDot11CopyFinalEapolEthernet(uint8_t *out, uint32_t capacity,
+                                        const uint8_t *frame, uint32_t bytes,
+                                        const uint8_t ap[6], const uint8_t station[6]);
 int NcmDot11StationDataTid(const uint8_t *frame, uint32_t bytes,
                            const uint8_t ap[6], const uint8_t station[6]);
 

@@ -22,6 +22,7 @@ int main(void)
     uint8_t rsn[NcmRsnPskCcmpBytes];
     uint8_t assoc[80];
     uint8_t finalEapol[131] = {0};
+    uint8_t ethernet[sizeof(finalEapol) - NcmEapolEthernetHeaderDelta];
     uint8_t resp[64];
     uint32_t status = 0xffffffff, aid = 0xffffffff;
     int bytes;
@@ -60,9 +61,20 @@ int main(void)
     finalEapol[38] = 0x0a;
     assert(NcmDot11IsStationEapol(finalEapol, sizeof(finalEapol), ap, sta));
     assert(NcmDot11IsWpa2FinalEapol(finalEapol, sizeof(finalEapol)));
+    assert(NcmDot11CopyFinalEapolEthernet(ethernet, sizeof(ethernet), finalEapol,
+                                           sizeof(finalEapol), ap, sta) == sizeof(ethernet));
+    assert(!memcmp(ethernet, ap, 6) && !memcmp(ethernet + 6, sta, 6));
+    assert(ethernet[12] == 0x88 && ethernet[13] == 0x8e);
+    assert(!memcmp(ethernet + 14, finalEapol + 32, sizeof(finalEapol) - 32));
+    assert(!NcmDot11CopyFinalEapolEthernet(ethernet, sizeof(ethernet) - 1, finalEapol,
+                                            sizeof(finalEapol), ap, sta));
+    assert(!NcmDot11CopyFinalEapolEthernet(ethernet, sizeof(ethernet), finalEapol,
+                                            sizeof(finalEapol), sta, ap));
     assert(!NcmDot11IsWpa2FinalEapol(finalEapol, sizeof(finalEapol) - 1));
     finalEapol[38] |= 0x80;
     assert(!NcmDot11IsWpa2FinalEapol(finalEapol, sizeof(finalEapol)));
+    assert(!NcmDot11CopyFinalEapolEthernet(ethernet, sizeof(ethernet), finalEapol,
+                                            sizeof(finalEapol), ap, sta));
     finalEapol[38] &= 0x7f;
     finalEapol[37] = 2;
     assert(!NcmDot11IsWpa2FinalEapol(finalEapol, sizeof(finalEapol)));

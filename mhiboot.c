@@ -5675,12 +5675,12 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker)
 // Only a matching WBM release returns this staging buffer to the worker.
 static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerId,
                                     const UCHAR *packet, ULONG bytes, BOOLEAN protectedFrame,
-                                    BOOLEAN raw, ULONG tid, NcmStationEapolTx *tx)
+                                    BOOLEAN ethernet, ULONG tid, NcmStationEapolTx *tx)
 {
     enum { Entries = 16, RingWords = Entries * NcmDpTxWords, FrameOffset = 0x10e000,
            TclOffset = 0x58000, TclRemote = 0x59000, WbmOffset = 0, WbmRemote = 0x1000,
            BankRegister = 0x00a4408c, BankOpenCipher = 7 << 3,
-           BankCcmpCipher = 6 << 3, BankNative = 1 << 1,
+           BankCcmpCipher = 6 << 3, BankNative = 1 << 1, BankEthernet = 2 << 1,
            BankStation = (1 << 11) | (1 << 14), MapBytes = 0x100000 };
     NcmBootResources *resources = worker->resources;
     NcmMhiContexts *contexts = &resources->contexts;
@@ -5693,7 +5693,7 @@ static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerI
     uint32_t descriptor[NcmDpTxWords], result[NcmDpTxWords], kind, reason, completedPeer;
     ULONG oldWindow, window, bank, bankId = NcmDpStationTxBanks, value;
     ULONG cookie, txNext, rxNext, i;
-    ULONG bankConfig = BankStation | (raw ? 0 : BankNative) |
+    ULONG bankConfig = BankStation | (ethernet ? BankEthernet : BankNative) |
                        (protectedFrame ? BankCcmpCipher : BankOpenCipher);
     ULONG frameBytes = packet && bytes >= 26 && packet[0] == 0x88 ? bytes - 2 : bytes;
     NTSTATUS status;
@@ -5702,8 +5702,10 @@ static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerI
     tx->inFlight = FALSE;
     tx->firmwareDiscard = FALSE;
     if (!packet || bytes < 24 || bytes > NcmDpStationTxMaxBytes ||
-        (raw && (protectedFrame || !NcmDot11IsWpa2FinalEapol(packet, bytes))))
+        (ethernet && (protectedFrame || !NcmDot11IsWpa2FinalEapol(packet, bytes))))
         return STATUS_INVALID_PARAMETER;
+    if (ethernet)
+        frameBytes = bytes - NcmEapolEthernetHeaderDelta;
     if (InterlockedCompareExchange(resources->removed, 0, 0) || KeReadStateEvent(&worker->stopEvent))
         return STATUS_CANCELLED;
     if (worker->wire->cmemSptAddressLow < contexts->dpDevice ||
@@ -5780,7 +5782,13 @@ static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerI
         status = STATUS_CANCELLED;
         goto restore;
     }
-    if (frameBytes != bytes) {
+    if (ethernet) {
+        if (NcmDot11CopyFinalEapolEthernet(frame, NcmDpStationTxMaxBytes, packet, bytes,
+                                            worker->link.bssid, worker->stationMac) != frameBytes) {
+            status = STATUS_INVALID_PARAMETER;
+            goto restore;
+        }
+    } else if (frameBytes != bytes) {
         RtlCopyMemory(frame, packet, 24);
         RtlCopyMemory(frame + 24, packet + 26, bytes - 26);
         frame[0] = 0x08;
@@ -5897,9 +5905,9 @@ static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, U
     sendStatus = NcmSendStationFrame(worker, tx->peerId, packet, bytes, protectedFrame,
                                       FALSE, (ULONG)tid, tx);
     if (final && sendStatus == STATUS_NETWORK_UNREACHABLE && tx->firmwareDiscard) {
-        // Try the host's final handshake frame as-is after firmware rejected
-        // the Native Wi-Fi copy. Ordinary data never takes this path.
-        NcmTraceWdi(NcmTraceStationTxPrepare, (ULONG)sendStatus, 5);
+        // The firmware can classify the Ethernet EtherType directly when it
+        // rejected the Native Wi-Fi copy of the final handshake frame.
+        NcmTraceWdi(NcmTraceStationTxPrepare, (ULONG)sendStatus, 6);
         sendStatus = NcmSendStationFrame(worker, tx->peerId, packet, bytes, FALSE, TRUE, 0, tx);
     }
     tx->status = sendStatus;

@@ -92,6 +92,23 @@ int NcmDot11IsWpa2FinalEapol(const uint8_t *frame, uint32_t bytes)
     return flags == finalFlags;
 }
 
+uint32_t NcmDot11CopyFinalEapolEthernet(uint8_t *out, uint32_t capacity,
+                                        const uint8_t *frame, uint32_t bytes,
+                                        const uint8_t ap[6], const uint8_t station[6])
+{
+    uint32_t i;
+    if (!out || !NcmDot11IsStationEapol(frame, bytes, ap, station) ||
+        !NcmDot11IsWpa2FinalEapol(frame, bytes) || capacity < bytes - NcmEapolEthernetHeaderDelta)
+        return 0;
+    for (i = 0; i < 6; ++i) {
+        out[i] = ap[i];
+        out[6 + i] = station[i];
+    }
+    for (i = 30; i < bytes; ++i)
+        out[i - NcmEapolEthernetHeaderDelta] = frame[i];
+    return bytes - NcmEapolEthernetHeaderDelta;
+}
+
 int NcmDot11StationDataTid(const uint8_t *frame, uint32_t bytes,
                            const uint8_t ap[6], const uint8_t station[6])
 {
