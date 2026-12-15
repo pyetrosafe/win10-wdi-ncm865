@@ -1,4 +1,5 @@
 #include "wmiscan.h"
+#include "wifichannel.h"
 
 static uint32_t NcmScanLe32(const uint8_t *p)
 {
@@ -125,24 +126,96 @@ int NcmWmiBuildScanList(uint32_t *out, uint32_t words, uint32_t pdev,
     return 0;
 }
 
-int NcmWmiBuildPassiveScan(uint32_t *out, uint32_t words)
+static uint32_t NcmWmiInitPassiveScan(uint32_t *out, uint32_t words, uint32_t count)
 {
     uint32_t i;
-    if (!out || words < NcmScanStartWords)
-        return -1;
-    for (i = 0; i < NcmScanStartWords; ++i) out[i] = 0;
+    uint32_t total = 46 + count;
+    if (!out || !count || count > NcmScanMaxChannels || words < total)
+        return 0;
+    for (i = 0; i < total; ++i) out[i] = 0;
     out[0] = 0x004d009c;
     out[1] = 0xa000; out[2] = 1; out[4] = 1; out[5] = 0x5b;
     out[6] = 50; out[7] = 150; out[8] = 50; out[9] = 500;
     out[13] = 20000; out[14] = 5;
     out[15] = 1; /* passive: no probe requests */
-    out[17] = NcmScanChannels; out[18] = 1;
+    out[17] = count; out[18] = 1;
     out[37] = 40; out[38] = 30;
-    out[40] = 0x00100000 | (NcmScanChannels * 4);
+    out[40] = 0x00100000 | (count * 4);
+    out[41 + count] = 0x00130000; /* no SSIDs */
+    out[42 + count] = 0x00130008;
+    out[43 + count] = 0xffffffff;
+    out[44 + count] = 0x0000ffff;
+    out[45 + count] = 0x00110000; /* no extra IEs */
+    return total;
+}
+
+int NcmWmiBuildPassiveScan(uint32_t *out, uint32_t words)
+{
+    uint32_t i;
+    if (!NcmWmiInitPassiveScan(out, words, NcmScanChannels))
+        return -1;
     for (i = 0; i < NcmScanChannels; ++i)
         out[41 + i] = 2412 + i * 5;
-    out[52] = 0x00130000; /* no SSIDs */
-    out[53] = 0x00130008; out[54] = 0xffffffff; out[55] = 0x0000ffff;
-    out[56] = 0x00110000; /* no extra IEs */
     return 0;
+}
+
+uint32_t NcmWmiSelectScanChannels(const uint8_t *rules, uint32_t bytes,
+                                  NcmScanChannel channels[NcmScanMaxChannels])
+{
+    uint32_t band, channel, count = 0;
+    if (!channels)
+        return 0;
+    for (band = NcmWifiBand24; band <= NcmWifiBand5; ++band) {
+        for (channel = 1; channel <= 165 && count < NcmScanMaxChannels; ++channel) {
+            uint32_t freq = NcmWifiFrequency(band, channel), power;
+            if (freq && NcmWmiRegAllows(rules, bytes, freq, &power) == 0) {
+                channels[count].frequency = freq;
+                channels[count++].power = power;
+            }
+        }
+    }
+    return count;
+}
+
+uint32_t NcmWmiBuildScanListBatch(uint32_t *out, uint32_t words, uint32_t pdev,
+                                 const NcmScanChannel *channels, uint32_t count, int append)
+{
+    uint32_t i, total = 5 + count * 7;
+    if (!out || !channels || !count || count > NcmScanListBatchChannels ||
+        words < total || !pdev || pdev > 0xffff)
+        return 0;
+    for (i = 0; i < total; ++i) out[i] = 0;
+    out[0] = 0x004f000c;
+    out[1] = count;
+    out[2] = append ? 1 : 0;
+    out[3] = pdev;
+    out[4] = 0x00120000 | (count * 28 - 4);
+    for (i = 0; i < count; ++i) {
+        uint32_t *channel = out + 5 + i * 7;
+        if (!channels[i].frequency || channels[i].power > 255)
+            return 0;
+        channel[0] = 0x00500018;
+        channel[1] = channel[2] = channels[i].frequency;
+        channel[4] = channels[i].frequency < 5000 ? 0x81 : 0x80;
+        channel[5] = (channels[i].power << 8) | (channels[i].power << 16);
+    }
+    return total;
+}
+
+uint32_t NcmWmiBuildRuntimeScan(uint32_t *out, uint32_t words,
+                                const NcmScanChannel *channels, uint32_t count,
+                                uint32_t timeMs)
+{
+    uint32_t total, i;
+    if (!channels || !timeMs)
+        return 0;
+    total = NcmWmiInitPassiveScan(out, words, count);
+    if (!total)
+        return 0;
+    out[7] = 110;
+    out[8] = 30;
+    out[13] = timeMs;
+    for (i = 0; i < count; ++i)
+        out[41 + i] = channels[i].frequency;
+    return total;
 }

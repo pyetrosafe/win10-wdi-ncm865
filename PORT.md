@@ -1,5 +1,8 @@
 ## Estado Executivo Atual (Handoff)
 
+- **v0.100.74 em hardware:** atualização PnP a quente a partir da v0.100.65 concluída com código 0. A varredura registrou conclusão WMI e WLAN 20023 com status 0 e retornou três redes. A rede autorizada ficou ausente também na comparação sem distinção de maiúsculas e minúsculas.
+- **v0.100.75 compilada e assinada:** a varredura passiva inclui canais de 5 GHz sem DFS quando permitidos pelo firmware. Build WDK, verificação do catálogo e 27 scripts C e dois Python passaram.
+
 - **v0.100.56 em hardware:** após desligamento completo e corte de alimentação, a NCM865 voltou ao PCIe. O Windows carregou a v0.100.56 com PnP código 0, QMI 28/28, abertura etapa 6 e sem retry WLFW. Uma chamada explícita a `WlanScan` retornou 0 e o cache WLAN passou a mostrar três redes. Interface desconectada e sem gateway.
 - **v0.100.62 em hardware após UEFI Off → Auto:** a NCM865 voltou ao PCIe. O teste da v0.100.61 reproduziu Código 10 em `EXECENV=2` antes da abertura. A v0.100.62 foi instalada e permanece em Código 0. A varredura retornou `NDIS_STATUS_REQUEST_ABORTED` e zero redes, tanto durante o reinício PnP pendente quanto após encerrar o coletor e o utilitário. Não houve associação.
 - **v0.100.60 em hardware:** após corte de alimentação, PCIe presente, PnP código 0, WLAN em execução, etapa de abertura 6 e QMI 28/28. A resposta imediata de scan segue o esquema `WDI_SCAN_RESULTS` do WDK 19041, mas a notificação ACM ainda retornou `NDIS_STATUS_REQUEST_ABORTED` e zero redes no cache.

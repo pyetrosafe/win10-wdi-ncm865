@@ -6,6 +6,7 @@
 #include "../rddmassert.h"
 #include "../tal.h"
 #include "../wdicaps.h"
+#include "../wifichannel.h"
 #include "bssindication.h"
 #include <dot11wdi.h>
 #include <evntprov.h>
@@ -1507,8 +1508,7 @@ static NDIS_STATUS NcmSetAdapterConfiguration(NcmAdapter *adapter,
             for (offset = 0; offset < length; offset += sizeof(ULONG)) {
                 ULONG band;
                 RtlCopyMemory(&band, cursor + offset, sizeof(band));
-                // Band ID 1 is the only band advertised by this build.
-                if (band == 1)
+                if (band == NcmWifiBand24 || band == NcmWifiBand5)
                     return NDIS_STATUS_NOT_SUPPORTED;
             }
             break;

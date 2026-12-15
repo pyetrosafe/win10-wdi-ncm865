@@ -1,4 +1,5 @@
 #include "wdicaps.h"
+#include "wifichannel.h"
 #include <stddef.h>
 
 /* WDI TLV header: UINT16 type, UINT16 length, little-endian payload.
@@ -140,10 +141,10 @@ static void stationCapabilities(Builder *b)
     tlvEnd(b, t);
 }
 
-static void radioCapabilities(Builder *b)
+static void radioCapabilities(Builder *b, uint32_t bandId)
 {
     enum {
-        Band2400 = 1,
+        PhyOfdm = 4,
         PhyErp = 6,
         ChannelWidth20MHz = 20,
         DataRateRx = 0x02,
@@ -152,17 +153,21 @@ static void radioCapabilities(Builder *b)
     static const uint16_t rates[] = {2, 4, 11, 22, 12, 18, 24, 36, 48, 72, 96, 108};
     uint32_t band = tlvBegin(b, WdiTlvBandInfo);
     uint32_t t = tlvBegin(b, WdiTlvBandCapabilities);
+    uint32_t phyType = bandId == NcmWifiBand24 ? PhyErp : PhyOfdm;
     uint32_t i, phy;
-    put32(b, Band2400);
+    put32(b, bandId);
     put8(b, 1);
     tlvEnd(b, t);
     t = tlvBegin(b, WdiTlvPhyTypeList);
-    put32(b, PhyErp);
+    put32(b, phyType);
     tlvEnd(b, t);
     t = tlvBegin(b, WdiTlvChannelList);
-    for (i = 1; i <= 11; ++i) {
-        put32(b, i);
-        put32(b, 2407 + 5 * i);
+    for (i = 1; i <= 165; ++i) {
+        uint32_t frequency = NcmWifiFrequency(bandId, i);
+        if (frequency) {
+            put32(b, i);
+            put32(b, frequency);
+        }
     }
     tlvEnd(b, t);
     t = tlvBegin(b, WdiTlvChannelWidthList);
@@ -172,7 +177,7 @@ static void radioCapabilities(Builder *b)
 
     phy = tlvBegin(b, WdiTlvPhyInfo);
     t = tlvBegin(b, WdiTlvPhyCapabilities);
-    put32(b, PhyErp);
+    put32(b, phyType);
     put8(b, 0);        /* CF Poll */
     put32(b, 2304);    /* maximum legacy frame size */
     put32(b, 0);       /* unspecified temperature class */
@@ -182,7 +187,7 @@ static void radioCapabilities(Builder *b)
     put32(b, 1);       /* nominal mW; firmware regulatory limits govern TX */
     tlvEnd(b, t);
     t = tlvBegin(b, WdiTlvPhyDataRateList);
-    for (i = 0; i < sizeof(rates) / sizeof(rates[0]); ++i) {
+    for (i = bandId == NcmWifiBand24 ? 0 : 4; i < sizeof(rates) / sizeof(rates[0]); ++i) {
         put8(b, DataRateRx | DataRateTx);
         put16(b, rates[i]);
     }
@@ -249,7 +254,8 @@ int NcmWdiBuildAdapterCapabilities(uint8_t *out, uint32_t capacity,
         tlvEnd(&b, station);
     }
     datapathCapabilities(&b);
-    radioCapabilities(&b);
+    radioCapabilities(&b, NcmWifiBand24);
+    radioCapabilities(&b, NcmWifiBand5);
     if (b.failed)
         return -1;
     *written = b.used;

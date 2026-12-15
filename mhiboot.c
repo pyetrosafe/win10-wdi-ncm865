@@ -4510,6 +4510,8 @@ struct NcmBootResources {
     BOOLEAN quickWmiStartup;
     BOOLEAN httMacFilterTransferred;
     ULONG wmiRuntimeTail;
+    NcmScanChannel scanChannels[NcmScanMaxChannels];
+    ULONG scanChannelCount;
     NcmMgmtTxState managementTx;
     NcmRxRecord rxRecords[NcmRxBufferCount];
 };
@@ -4902,6 +4904,8 @@ static NTSTATUS NcmBootResourcesServiceCe2(NcmBootResources *resources,
                 if (NcmWmiParseScanEvent(frame, bytes, frame[0], 1,
                                          reply->value, 0, &event) == 0) {
                     NcmTraceWdi(NcmTraceScanFirmware, event.reason, event.type);
+                    if (event.type & 8)
+                        NcmTraceWdi(NcmTraceScanChannel, 0, event.frequency);
                     if (event.type & NcmScanStarted)
                         reply->scanStarted = TRUE;
                     if (event.type & (NcmScanCompleted | NcmScanStartFailed)) {
@@ -5542,6 +5546,34 @@ static NTSTATUS NcmChangeFirmwareStation(NcmIpcrDiagnosticWorker *worker, BOOLEA
     return status;
 }
 
+static NTSTATUS NcmConfigureRuntimeScan(NcmIpcrDiagnosticWorker *worker)
+{
+    NcmBootResources *resources = worker->resources;
+    NcmQmiWireEvidence *wire = worker->wire;
+    uint32_t batch[NcmScanListBatchWords], count, offset;
+    if (resources->scanChannelCount)
+        return STATUS_SUCCESS;
+    count = NcmWmiSelectScanChannels(wire->postInitEvents[2], wire->postInitEventLengths[2],
+                                     resources->scanChannels);
+    if (!count)
+        return STATUS_DEVICE_NOT_READY;
+    for (offset = 0; offset < count; offset += NcmScanListBatchChannels) {
+        uint32_t words = NcmWmiBuildScanListBatch(batch, RTL_NUMBER_OF(batch), wire->vdevPdevId,
+                                                  resources->scanChannels + offset,
+                                                  min(count - offset, NcmScanListBatchChannels),
+                                                  offset != 0);
+        NTSTATUS status;
+        if (!words)
+            return STATUS_INVALID_PARAMETER;
+        status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker, worker->dump,
+                                       wire, 0x3003, batch, words, NULL);
+        if (status != STATUS_SUCCESS)
+            return status;
+    }
+    resources->scanChannelCount = count;
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS NcmIpcrWorkerServiceStation(NcmIpcrDiagnosticWorker *worker)
 {
     KIRQL irql;
@@ -5571,19 +5603,24 @@ static NTSTATUS NcmIpcrWorkerServiceStation(NcmIpcrDiagnosticWorker *worker)
         if (status == STATUS_SUCCESS)
             status = NcmChangeFirmwareStation(worker, TRUE);
     } else if (task == NcmStationScan) {
-        uint32_t scan[NcmScanStartWords];
+        uint32_t scan[NcmScanFullStartWords], words;
         NcmWmiRuntimeReply reply = {0x3001, 0, 0, FALSE, FALSE, FALSE};
-        if (NcmWmiBuildPassiveScan(scan, NcmScanStartWords)) {
-            NcmIpcrWorkerCompleteStation(worker, STATUS_INVALID_PARAMETER, FALSE);
-            return STATUS_SUCCESS;
+        status = NcmConfigureRuntimeScan(worker);
+        if (status != STATUS_SUCCESS) {
+            NcmIpcrWorkerCompleteStation(worker, status, TRUE);
+            return status;
+        }
+        words = NcmWmiBuildRuntimeScan(scan, RTL_NUMBER_OF(scan), resources->scanChannels,
+                                       resources->scanChannelCount, worker->scanTimeMs);
+        if (!words) {
+            NcmIpcrWorkerCompleteStation(worker, STATUS_INVALID_PARAMETER, TRUE);
+            return STATUS_INVALID_PARAMETER;
         }
         scan[1] = 0xa000 | (++worker->scanSequence & 0x0fff);
-        scan[13] = worker->scanTimeMs;
         reply.value = scan[1];
-        // The startup probe programmed the same regulatory-checked channel list.
         status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker,
                                       worker->dump, worker->wire, 0x3001,
-                                      scan, RTL_NUMBER_OF(scan), &reply);
+                                      scan, words, &reply);
         NcmTraceWdi(NcmTraceScanResult, (ULONG)status, (ULONG)reply.scanStarted);
     } else {
         status = NcmProbeStationAssociation(worker);

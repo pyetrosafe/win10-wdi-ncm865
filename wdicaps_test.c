@@ -78,34 +78,41 @@ int main(void)
             assert(rd32(caps + 4) == 0 && caps[8] == 8);
             assert(rd16(caps + 15) == 1 && rd32(caps + 18) == 108);
         } else if (tag == 0x27) {
+            static const uint32_t channels5[] = {36, 40, 44, 48, 149, 153, 157, 161, 165};
             const uint8_t *channels = buffer + offset + 4 + 9 + 8;
-            uint32_t ch;
-            assert(!bandSeen);
-            bandSeen = 1;
-            assert(length == 9 + 8 + 92 + 8);
-            assert(rd16(channels) == 4 && rd16(channels + 2) == 88);
-            for (ch = 1; ch <= 11; ++ch) {
-                assert(rd32(channels + 4 + (ch - 1) * 8) == ch);
-                assert(rd32(channels + 8 + (ch - 1) * 8) == 2407 + 5 * ch);
+            uint32_t band = rd32(buffer + offset + 8), i, count;
+            assert(band == 1 || band == 2);
+            assert((bandSeen & band) == 0);
+            bandSeen |= band;
+            count = band == 1 ? 13 : 9;
+            assert(length == 9 + 8 + 4 + count * 8 + 8);
+            assert(rd16(channels) == 4 && rd16(channels + 2) == count * 8);
+            for (i = 0; i < count; ++i) {
+                uint32_t channel = band == 1 ? i + 1 : channels5[i];
+                assert(rd32(channels + 4 + i * 8) == channel);
+                assert(rd32(channels + 8 + i * 8) == (band == 1 ? 2407 : 5000) + 5 * channel);
             }
         } else if (tag == 0x26) {
             const uint8_t *phy = buffer + offset + 4;
             const uint8_t *rates = phy + 33;
-            uint32_t i;
-            assert(!phySeen);
-            phySeen = 1;
-            assert(length == 21 + 8 + 40);
-            assert(rd16(phy) == 0x1b && rd32(phy + 4) == 6);
-            assert(rd16(phy + 29) == 0x1f && rd16(phy + 31) == 36);
-            for (i = 0; i < 12; ++i)
+            uint32_t i, type = rd32(phy + 4), count;
+            assert(type == 4 || type == 6);
+            assert((phySeen & (1 << type)) == 0);
+            phySeen |= 1 << type;
+            count = type == 6 ? 12 : 8;
+            assert(length == 21 + 8 + 4 + 3 * count);
+            assert(rd16(phy) == 0x1b);
+            assert(rd16(phy + 29) == 0x1f && rd16(phy + 31) == 3 * count);
+            for (i = 0; i < count; ++i)
                 assert(rates[3 * i] == 0x06);
-            assert(rd16(rates + 34) == 108);
+            assert(rd16(rates + 3 * (count - 1) + 1) == 108);
         } else {
             assert(!"unexpected top-level TLV");
         }
         offset += 4 + length;
     }
-    assert(ifaceSeen && stationSeen && bandSeen && phySeen && datapathSeen);
+    assert(ifaceSeen && stationSeen && bandSeen == 3 && phySeen == ((1 << 4) | (1 << 6)) &&
+           datapathSeen);
     assert(offset == written);
     assert(unicastPayload == 24 && multicastPayload == 24);
     assert(stationCapsPayload == 44);

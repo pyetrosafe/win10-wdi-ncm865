@@ -24,6 +24,10 @@ int main(void)
     assert(out[14] == 10 && out[16] == 36 && !memcmp(out + 18, packet, 36));
     assert(out[54] == 11 && out[56] == 8 && out[58] == 0xc1 && out[62] == 70);
     assert(out[66] == 0x3a && out[68] == 8 && out[70] == 1 && out[74] == 1);
+    b.channel = 149; b.frequency = 5745;
+    assert(NcmWdiBuildBss(out, sizeof(out), &n, &b, packet, sizeof(packet), 70) == 0);
+    assert(out[70] == 149 && out[74] == 2);
+    b.channel = 1; b.frequency = 2412;
     memset(out, 0xa5, sizeof(out));
     assert(NcmWdiBuildBss(out, 77, &n, &b, packet, sizeof(packet), 70) != 0);
     assert(n == 0 && out[0] == 0xa5);

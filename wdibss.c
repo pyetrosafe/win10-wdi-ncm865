@@ -1,4 +1,5 @@
 #include "wdibss.h"
+#include "wifichannel.h"
 
 static void Put16(uint8_t *p, uint32_t v)
 {
@@ -22,17 +23,18 @@ int NcmWdiBuildBss(uint8_t *out, uint32_t capacity, uint32_t *written,
                    const NcmBeacon *beacon, const uint8_t *packet,
                    uint32_t packetBytes, uint32_t linkQuality)
 {
-    uint32_t i, total, fc, frameType, expectedFreq;
+    uint32_t i, total, fc, frameType, expectedFreq, band;
     uint8_t *p;
     if (!written)
         return -1;
     *written = 0;
     if (!out || !beacon || !packet || packetBytes < 36 ||
-        packetBytes > 65489 || linkQuality > 100 ||
-        beacon->channel < 1 || beacon->channel > 14)
+        packetBytes > 65489 || linkQuality > 100)
         return -1;
-    expectedFreq = beacon->channel == 14 ? 2484 : 2407 + 5 * beacon->channel;
-    if (beacon->frequency != expectedFreq || (packet[16] & 1))
+    band = beacon->frequency >= 5000 ? NcmWifiBand5 : NcmWifiBand24;
+    expectedFreq = band == NcmWifiBand24 && beacon->channel == 14
+        ? 2484 : NcmWifiFrequency(band, beacon->channel);
+    if (!expectedFreq || beacon->frequency != expectedFreq || (packet[16] & 1))
         return -1;
     for (i = 0; i < 6; ++i)
         if (packet[16 + i] != beacon->bssid[i])
@@ -57,7 +59,7 @@ int NcmWdiBuildBss(uint8_t *out, uint32_t capacity, uint32_t *written,
     Header(p, 0x0b, 8); p += 4;
     Put32(p, (uint32_t)beacon->rssi); Put32(p + 4, linkQuality); p += 8;
     Header(p, 0x3a, 8); p += 4;
-    Put32(p, beacon->channel); Put32(p + 4, 1);
+    Put32(p, beacon->channel); Put32(p + 4, band);
     *written = total;
     return 0;
 }
