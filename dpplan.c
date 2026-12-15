@@ -198,17 +198,17 @@ int NcmDpBuildStationTx(uint32_t out[NcmDpTxWords], uint64_t address, uint32_t c
 
 int NcmDpBuildStationTxExt(uint32_t out[NcmDpTxWords], uint64_t address,
                            uint32_t cookie, uint32_t pdev, uint32_t bank,
-                           uint32_t tid, uint32_t metadataFlags)
+                           uint32_t tid)
 {
     NcmDpLinkAddress link;
     if (!out || !cookie || pdev == 0 || pdev > 3 || bank >= NcmDpStationTxBanks ||
-        tid > 15 || metadataFlags > 0xffff ||
+        tid > 15 ||
         NcmDpEncodeLinkAddress(&link, address, cookie, NcmDpTxReturnManager))
         return -1;
     out[0] = link.addressLow;
     out[1] = link.addressInfo;
     out[2] = (bank << 2) | 2u; /* TCL points to an MSDU extension descriptor. */
-    out[3] = metadataFlags << 16;
+    out[3] = (3u | (pdev << 10)) << 16;
     out[4] = NcmDpStationTxExtBytes | (1u << 21); /* To firmware, with HTT metadata. */
     out[5] = 1u | (tid << 4);
     out[6] = 0;

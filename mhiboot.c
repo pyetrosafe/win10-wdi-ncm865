@@ -5774,7 +5774,7 @@ static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerI
         if (NcmDpBuildStationTxExtData(extension, contexts->dpExtraDevice + FrameOffset,
                                        frameBytes) ||
             NcmDpBuildStationTxExt(descriptor, contexts->dpExtraDevice + ExtOffset,
-                                   cookie, worker->wire->vdevPdevId, bankId, tid, 0x0403)) {
+                                   cookie, worker->wire->vdevPdevId, bankId, tid)) {
             status = STATUS_INVALID_PARAMETER;
             goto restore;
         }
