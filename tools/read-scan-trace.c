@@ -160,6 +160,34 @@ static DWORD WINAPI ConsumeTrace(PVOID context)
     return ProcessTrace(context, 1, NULL, NULL);
 }
 
+static DWORD ConnectSavedProfile(HANDLE wlan, const GUID *target, const WCHAR *requested)
+{
+    WLAN_PROFILE_INFO_LIST *profiles = NULL;
+    WLAN_CONNECTION_PARAMETERS parameters = {0};
+    DWORD i, status = WlanGetProfileList(wlan, target, NULL, &profiles);
+    if (status != ERROR_SUCCESS)
+        return status;
+
+    for (i = 0; i < profiles->dwNumberOfItems; ++i) {
+        const WCHAR *name = profiles->ProfileInfo[i].strProfileName;
+        if (wcscmp(name, requested) == 0) {
+            parameters.strProfile = name;
+            break;
+        }
+        if (!parameters.strProfile && CompareStringOrdinal(name, -1, requested, -1, TRUE) == CSTR_EQUAL)
+            parameters.strProfile = name;
+    }
+    if (parameters.strProfile) {
+        parameters.wlanConnectionMode = wlan_connection_mode_profile;
+        parameters.dot11BssType = dot11_BSS_type_infrastructure;
+        status = WlanConnect(wlan, target, &parameters, NULL);
+    } else {
+        status = ERROR_NOT_FOUND;
+    }
+    WlanFreeMemory(profiles);
+    return status;
+}
+
 static int RunWithHostTrace(GUID *target, BOOL wpp, const WCHAR *profile)
 {
     struct {
@@ -215,15 +243,8 @@ static int RunWithHostTrace(GUID *target, BOOL wpp, const WCHAR *profile)
         goto finish;
     status = WlanOpenHandle(2, NULL, &wlanVersion, &wlan);
     if (status == ERROR_SUCCESS) {
-        if (profile) {
-            WLAN_CONNECTION_PARAMETERS parameters = {0};
-            parameters.wlanConnectionMode = wlan_connection_mode_profile;
-            parameters.strProfile = profile;
-            parameters.dot11BssType = dot11_BSS_type_infrastructure;
-            status = WlanConnect(wlan, target, &parameters, NULL);
-        } else {
-            status = WlanScan(wlan, target, NULL, NULL, NULL);
-        }
+        status = profile ? ConnectSavedProfile(wlan, target, profile)
+                         : WlanScan(wlan, target, NULL, NULL, NULL);
     }
     printf("%s result=%lu\n", profile ? "WlanConnect" : "WlanScan", status);
     if (status == ERROR_SUCCESS) {
