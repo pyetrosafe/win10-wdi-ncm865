@@ -5446,20 +5446,30 @@ static BOOLEAN NcmReadReoSnapshot(NcmBootResources *resources, ULONG ring,
            snapshot->producer % NcmReoDestinationWords == 0;
 }
 
+typedef struct {
+    NcmIpcrDiagnosticWorker *worker;
+    ULONG peerId;
+    NTSTATUS status;
+    BOOLEAN inFlight;
+    BOOLEAN sent;
+} NcmStationEapolTx;
+
+static NDIS_STATUS NcmSendHostStationEapol(PVOID context, const UCHAR *packet, ULONG bytes);
+
 // These buffers belong to the host after REO completion. Inspect the format
 // and protocol only; leave the consumers and refill producer unchanged.
 static ULONG NcmTraceStationReceive(NcmIpcrDiagnosticWorker *worker,
-                                   const ULONG previous[NcmReoDestinationRings])
+                                   const ULONG previous[NcmReoDestinationRings], NcmStationEapolTx *tx)
 {
     enum { SampleLimit = 16 };
     NcmBootResources *resources = worker->resources;
     ULONG ring, sampled = 0, valid = 0, eapol = 0, copied = 0;
-    for (ring = 0; ring < NcmReoDestinationRings && sampled < SampleLimit; ++ring) {
+    for (ring = 0; ring < NcmReoDestinationRings && sampled < SampleLimit && !tx->inFlight; ++ring) {
         NcmReoSnapshot snapshot;
         ULONG cursor = previous[ring];
         if (!NcmReadReoSnapshot(resources, ring, &snapshot) || cursor >= snapshot.words)
             continue;
-        while (cursor != snapshot.producer && sampled < SampleLimit) {
+        while (cursor != snapshot.producer && sampled < SampleLimit && !tx->inFlight) {
             uint32_t descriptor[NcmReoDestinationWords], bytes;
             ULONG i;
             int slot;
@@ -5484,7 +5494,8 @@ static ULONG NcmTraceStationReceive(NcmIpcrDiagnosticWorker *worker,
                         ++copied;
                         if (worker->stationReceive) {
                             NDIS_STATUS status = worker->stationReceive(worker->stationContext,
-                                worker->stationTarget.bssid, resources->stationRxFrame, frameBytes);
+                                worker->stationTarget.bssid, resources->stationRxFrame, frameBytes,
+                                NcmSendHostStationEapol, tx);
                             NcmTraceWdi(NcmTraceTalReceiveIndicate, (ULONG)status, frameBytes);
                         }
                         RtlSecureZeroMemory(resources->stationRxFrame, frameBytes);
@@ -5660,6 +5671,20 @@ unmap:
     return status;
 }
 
+static NDIS_STATUS NcmSendHostStationEapol(PVOID context, const UCHAR *packet, ULONG bytes)
+{
+    NcmStationEapolTx *tx = context;
+    NcmIpcrDiagnosticWorker *worker = tx->worker;
+    if (!NcmDot11IsStationEapol(packet, bytes, worker->stationTarget.bssid, worker->stationMac)) {
+        NcmTraceWdi(NcmTraceTalSend, (ULONG)NDIS_STATUS_INVALID_DATA, bytes);
+        return NDIS_STATUS_INVALID_DATA;
+    }
+    tx->status = NcmSendStationEapol(worker, tx->peerId, packet, bytes, &tx->inFlight);
+    tx->sent = tx->status == STATUS_SUCCESS;
+    NcmTraceWdi(NcmTraceTalSend, (ULONG)tx->status, bytes);
+    return (NDIS_STATUS)tx->status;
+}
+
 static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
 {
     NcmBootResources *resources = worker->resources;
@@ -5755,7 +5780,16 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
             goto failedTransport;
         attempt->exchangeStatus = status;
         if (attempt->stage == 8) {
-            if (NcmTraceStationReceive(worker, initialRx)) {
+            NcmStationEapolTx tx = {0};
+            ULONG received;
+            tx.worker = worker;
+            tx.peerId = map.id;
+            received = NcmTraceStationReceive(worker, initialRx, &tx);
+            if (tx.inFlight) {
+                status = tx.status;
+                goto failedTransport;
+            }
+            if (received && !tx.sent) {
                 UCHAR probe[NcmEapolStartBytes];
                 BOOLEAN inFlight = FALSE;
                 int bytes = NcmDot11BuildEapolStart(probe, sizeof(probe), target->bssid,

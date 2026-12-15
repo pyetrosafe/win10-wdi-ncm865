@@ -18,6 +18,12 @@ static LONG rundownReferences;
 static PNDIS_MINIPORT_WDI_DATA_HANDLERS currentHandlers;
 static BOOLEAN withholdReceive;
 static BOOLEAN peerActive, peerReady, pendingPeerDelete, peerDeleteSignaled;
+static BOOLEAN txReady, submitTx, abortWhileCopy;
+static NET_BUFFER_LIST txNbl;
+static NET_BUFFER txNb;
+static WDI_FRAME_METADATA txMetadata;
+static const UCHAR txPacket[36] = {0x08, 0x01};
+static ULONG txTransferred, txSent, txWorkerCalls, txAborted;
 static const UCHAR testPeer[6] = {2, 0, 0, 0, 0, 1};
 
 static VOID TestRundown(PEX_RUNDOWN_REF ref)
@@ -58,28 +64,35 @@ static VOID TestReleaseSpin(PKSPIN_LOCK lock, KIRQL oldIrql)
 
 static VOID TestInitializeEvent(PRKEVENT event, EVENT_TYPE type, BOOLEAN state)
 {
-    assert(event == &storage.receivePeerDeleted && type == NotificationEvent && !state);
-    peerDeleteSignaled = state;
+    assert(type == NotificationEvent && !state);
+    assert(event == &storage.receivePeerDeleted || event == &storage.stationTxReady);
 }
 
 static VOID TestClearEvent(PRKEVENT event)
 {
-    assert(event == &storage.receivePeerDeleted);
-    peerDeleteSignaled = FALSE;
+    assert(event == &storage.receivePeerDeleted || event == &storage.stationTxReady);
+    if (event == &storage.stationTxReady)
+        txReady = FALSE;
+    else
+        peerDeleteSignaled = FALSE;
 }
 
 static VOID TestSetEvent(PRKEVENT event, KPRIORITY priority, BOOLEAN wait)
 {
-    assert(event == &storage.receivePeerDeleted && !priority && !wait);
-    peerDeleteSignaled = TRUE;
+    assert((event == &storage.receivePeerDeleted || event == &storage.stationTxReady) && !priority && !wait);
+    if (event == &storage.stationTxReady)
+        txReady = TRUE;
+    else
+        peerDeleteSignaled = TRUE;
 }
 
 static NTSTATUS TestWait(PVOID event, KWAIT_REASON reason, KPROCESSOR_MODE mode,
                          BOOLEAN alertable, PLARGE_INTEGER timeout)
 {
-    assert(event == &storage.receivePeerDeleted && reason == Executive && mode == KernelMode);
+    assert(event == &storage.receivePeerDeleted || event == &storage.stationTxReady);
+    assert(reason == Executive && mode == KernelMode);
     assert(!alertable && timeout && timeout->QuadPart < 0);
-    return peerDeleteSignaled ? STATUS_SUCCESS : STATUS_TIMEOUT;
+    return (event == &storage.stationTxReady ? txReady : peerDeleteSignaled) ? STATUS_SUCCESS : STATUS_TIMEOUT;
 }
 
 static NDIS_HANDLE TestAllocatePool(NDIS_HANDLE adapter, PNET_BUFFER_LIST_POOL_PARAMETERS pool)
@@ -152,7 +165,59 @@ static VOID TestIndicate(NDIS_HANDLE path, WDI_RX_INDICATION_LEVEL level, WDI_PE
         assert(nbl == &receiveNbl && receiveBuffer[0] == 0x08 && receiveBuffer[1] == 0x02);
         currentHandlers->RxReturnFramesHandler(&storage, nbl);
     }
+    if (submitTx) {
+        NDIS_STATUS admit;
+        currentHandlers->TxTargetDescInitHandler(&storage, &txNbl, &admit);
+        assert(admit == NDIS_STATUS_SUCCESS && txMetadata.u.txMetaData.TxCost == 1);
+        currentHandlers->TxDataSendHandler(&storage, 0, peer, tid, 1, 1, FALSE);
+    }
     *status = NDIS_STATUS_SUCCESS;
+}
+
+static PVOID TestGetTxData(PNET_BUFFER nb, ULONG bytes, PVOID scratch, UINT alignment, UINT offset)
+{
+    assert(nb == &txNb && bytes == sizeof(txPacket) && scratch && alignment == 1 && !offset);
+    return (PVOID)txPacket;
+}
+
+static VOID TestDequeueTx(NDIS_HANDLE path, UINT32 quantum, UINT8 maxFrames, UINT16 credit,
+                          PNET_BUFFER_LIST *nbl)
+{
+    assert(path == expectedPath && quantum == WDI_QUANTUM_INVALID && maxFrames == 1 && credit == 1);
+    *nbl = &txNbl;
+}
+
+static VOID TestTransferComplete(NDIS_HANDLE path, WDI_TX_FRAME_STATUS status, PNET_BUFFER_LIST nbl)
+{
+    assert(path == expectedPath && status == WDI_TxFrameStatus_Ok && nbl == &txNbl);
+    ++txTransferred;
+    if (abortWhileCopy) {
+        NDIS_STATUS abortStatus;
+        currentHandlers->TxAbortHandler(&storage, 0, 1, &abortStatus);
+        assert(abortStatus == NDIS_STATUS_PENDING);
+    }
+}
+
+static VOID TestSendComplete(NDIS_HANDLE path, WDI_TX_FRAME_STATUS status, UINT16 frames,
+                              WDI_FRAME_ID *ids, WDI_TX_COMPLETE_DATA *details)
+{
+    assert(path == expectedPath && frames == 1 && ids[0] == 9 && !details && txWorkerCalls == 1);
+    assert(status == (abortWhileCopy ? WDI_TxFrameStatus_SendCancelled : WDI_TxFrameStatus_Ok));
+    ++txSent;
+}
+
+static VOID TestTxAbortConfirm(NDIS_HANDLE path)
+{
+    assert(path == expectedPath);
+    ++txAborted;
+}
+
+static NDIS_STATUS TestSend(PVOID context, const UCHAR *frame, ULONG bytes)
+{
+    assert(context == &storage && txTransferred == 1);
+    assert(bytes == sizeof(txPacket) && !memcmp(frame, txPacket, bytes));
+    ++txWorkerCalls;
+    return NDIS_STATUS_SUCCESS;
 }
 
 static VOID TestPeerCreate(NDIS_HANDLE path, WDI_PORT_ID port, WDI_PEER_ID peer, WDI_MAC_ADDRESS address)
@@ -233,6 +298,7 @@ static VOID TestConfirm(NDIS_HANDLE path)
 #define NdisFreeMdl TestFreeMdl
 #define NdisAllocateNetBufferAndNetBufferList TestAllocateNbl
 #define NdisFreeNetBufferList TestFreeNbl
+#define NdisGetDataBuffer TestGetTxData
 #include "tal.c"
 
 int main(void)
@@ -255,27 +321,49 @@ int main(void)
     api.RxFlushConfirm = TestConfirm;
     assert(NcmTalInitialize(adapter, expectedPath, &api, &tal, &handlers,
                             &extraSpace, &starts) == NDIS_STATUS_SUCCESS);
-    assert(NcmTalIndicateReceive(tal, testPeer, frame, sizeof(frame), TestPeerReady, &storage) == NDIS_STATUS_NOT_SUPPORTED);
+    assert(NcmTalIndicateReceive(tal, testPeer, frame, sizeof(frame), TestPeerReady, &storage,
+                                  NULL, NULL) == NDIS_STATUS_NOT_SUPPORTED);
     api.AllocateWiFiFrameMetaData = TestAllocateMetadata;
     api.FreeWiFiFrameMetaData = TestFreeMetadata;
     api.RxInorderDataIndication = TestIndicate;
     api.PeerCreateIndication = TestPeerCreate;
     api.PeerDeleteIndication = TestPeerDelete;
-    assert(NcmTalIndicateReceive(tal, testPeer, frame, sizeof(frame), TestPeerReady, &storage) == NDIS_STATUS_SUCCESS);
+    api.TxDequeueIndication = TestDequeueTx;
+    api.TxTransferCompleteIndication = TestTransferComplete;
+    api.TxSendCompleteIndication = TestSendComplete;
+    api.TxAbortConfirm = TestTxAbortConfirm;
+    NET_BUFFER_LIST_FIRST_NB(&txNbl) = &txNb;
+    NET_BUFFER_DATA_LENGTH(&txNb) = sizeof(txPacket);
+    txNbl.MiniportReserved[0] = &txMetadata;
+    txMetadata.u.txMetaData.Ethertype = 0x888e;
+    txMetadata.u.txMetaData.bTxCompleteRequired = TRUE;
+    txMetadata.FrameID = 9;
+    submitTx = TRUE;
+    assert(NcmTalIndicateReceive(tal, testPeer, frame, sizeof(frame), TestPeerReady, &storage,
+                                  TestSend, &storage) == NDIS_STATUS_SUCCESS);
     assert(receiveFreed == 1 && !receiveAllocated);
+    assert(txSent == 1 && !storage.stationTxBytes && !storage.stationTxFrame[0]);
+    abortWhileCopy = TRUE;
+    assert(NcmTalIndicateReceive(tal, testPeer, frame, sizeof(frame), TestPeerReady, &storage,
+                                  TestSend, &storage) == NDIS_STATUS_SUCCESS);
+    assert(txTransferred == 2 && txSent == 2 && txAborted == 1 && txWorkerCalls == 1);
+    submitTx = FALSE;
     withholdReceive = TRUE;
     pendingPeerDelete = TRUE;
-    assert(NcmTalIndicateReceive(tal, testPeer, frame, sizeof(frame), TestPeerReady, &storage) == NDIS_STATUS_NOT_ACCEPTED);
-    assert(receiveFreed == 2 && rundownReferences == 0);
+    assert(NcmTalIndicateReceive(tal, testPeer, frame, sizeof(frame), TestPeerReady, &storage,
+                                  NULL, NULL) == NDIS_STATUS_NOT_ACCEPTED);
+    assert(receiveFreed == 3 && rundownReferences == 0);
     failMdl = TRUE;
-    assert(NcmTalIndicateReceive(tal, testPeer, frame, sizeof(frame), TestPeerReady, &storage) == NDIS_STATUS_RESOURCES);
-    assert(receiveFreed == 2 && bufferFreed == 3 && !receiveAllocated);
+    assert(NcmTalIndicateReceive(tal, testPeer, frame, sizeof(frame), TestPeerReady, &storage,
+                                  NULL, NULL) == NDIS_STATUS_RESOURCES);
+    assert(receiveFreed == 3 && bufferFreed == 4 && !receiveAllocated);
     handlers.RxStopHandler(tal, 0, &status);
     assert(status == NDIS_STATUS_SUCCESS && flushCalls == 0);
     handlers.RxFlushHandler(tal, 0);
     assert(flushCalls == 1);
     NcmTalMarkRemoved(tal);
-    assert(NcmTalIndicateReceive(tal, testPeer, frame, sizeof(frame), TestPeerReady, &storage) == NDIS_STATUS_ADAPTER_REMOVED);
+    assert(NcmTalIndicateReceive(tal, testPeer, frame, sizeof(frame), TestPeerReady, &storage,
+                                  NULL, NULL) == NDIS_STATUS_ADAPTER_REMOVED);
     handlers.RxFlushHandler(tal, WDI_PORT_ID_ADAPTER);
     assert(flushCalls == 2 && storage.rxFlushCalls == 2);
     NcmTalDeinitialize(tal);

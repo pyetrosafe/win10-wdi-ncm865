@@ -1186,7 +1186,8 @@ static VOID NcmWdiStationPeerReady(PVOID context, const UCHAR bssid[6])
 }
 
 static NDIS_STATUS NcmWdiIndicateStationReceive(PVOID context, const UCHAR bssid[6],
-                                               const UCHAR *frame, ULONG bytes)
+                                               const UCHAR *frame, ULONG bytes,
+                                               NcmWmiStationSend send, PVOID sendContext)
 {
     NcmAdapter *adapter = context;
     NcmTal *tal;
@@ -1200,7 +1201,8 @@ static NDIS_STATUS NcmWdiIndicateStationReceive(PVOID context, const UCHAR bssid
         return NDIS_STATUS_ADAPTER_NOT_READY;
     }
     KeReleaseSpinLock(&adapter->portLock, irql);
-    status = NcmTalIndicateReceive(tal, bssid, frame, bytes, NcmWdiStationPeerReady, adapter);
+    status = NcmTalIndicateReceive(tal, bssid, frame, bytes, NcmWdiStationPeerReady, adapter,
+                                   send, sendContext);
     ExReleaseRundownProtection(&tal->receiveAccess);
     return status;
 }

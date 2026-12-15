@@ -40,6 +40,14 @@ int main(void)
     assert(assoc[0] == 8 && assoc[1] == 1 && memcmp(assoc + 4, ap, 6) == 0);
     assert(memcmp(assoc + 10, sta, 6) == 0 && memcmp(assoc + 16, ap, 6) == 0);
     assert(assoc[22] == 0x60 && assoc[30] == 0x88 && assoc[31] == 0x8e);
+    assert(NcmDot11IsStationEapol(assoc, NcmEapolStartBytes, ap, sta));
+    assert(!NcmDot11IsStationEapol(assoc, NcmEapolStartBytes - 1, ap, sta));
+    assoc[4] ^= 4;
+    assert(!NcmDot11IsStationEapol(assoc, NcmEapolStartBytes, ap, sta));
+    assoc[4] ^= 4;
+    assoc[35] = 1;
+    assert(!NcmDot11IsStationEapol(assoc, NcmEapolStartBytes, ap, sta));
+    assoc[35] = 0;
     assert(assoc[32] == 2 && assoc[33] == 1 && !assoc[34] && !assoc[35]);
 
     assert(NcmDot11BuildRsnPskCcmp(rsn, sizeof(rsn)) == NcmRsnPskCcmpBytes);

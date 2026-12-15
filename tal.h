@@ -4,6 +4,7 @@
 #include <ndis.h>
 #pragma warning(pop)
 #include <dot11wdi.h>
+#include "dpplan.h"
 
 /* The TAL owns RX storage until WDI returns each indicated frame. */
 typedef struct NcmTal {
@@ -20,6 +21,14 @@ typedef struct NcmTal {
     ULONG receiveResumes;
     volatile LONG receivePeerState;
     KEVENT receivePeerDeleted;
+    KEVENT stationTxReady;
+    BOOLEAN stationTxWindow;
+    BOOLEAN stationTxDequeuing;
+    BOOLEAN stationTxAbortPending;
+    BOOLEAN stationTxNotify;
+    WDI_FRAME_ID stationTxId;
+    ULONG stationTxBytes;
+    UCHAR stationTxFrame[NcmDpStationTxMaxBytes];
     volatile LONG removed;
     /* Scalar counters only; safe to log without redaction. */
     volatile LONG txDataSendCalls;
@@ -43,8 +52,10 @@ NcmTalDeinitialize(TAL_TXRX_HANDLE tal);
 
 /* Indicate one received MSDU while the worker holds receiveAccess. */
 typedef VOID (*NcmTalPeerReady)(PVOID context, const UCHAR bssid[6]);
+typedef NDIS_STATUS (*NcmTalStationSend)(PVOID context, const UCHAR *frame, ULONG bytes);
 NDIS_STATUS NcmTalIndicateReceive(NcmTal *tal, const UCHAR bssid[6], const UCHAR *frame, ULONG bytes,
-                                  NcmTalPeerReady ready, PVOID context);
+                                  NcmTalPeerReady ready, PVOID context,
+                                  NcmTalStationSend send, PVOID sendContext);
 
 /* Surprise-removal signal from the adapter: fail every handler promptly. */
 VOID NcmTalMarkRemoved(TAL_TXRX_HANDLE tal);

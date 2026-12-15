@@ -34,7 +34,8 @@ typedef enum {
     NcmTraceStationTxBank,
     NcmTraceStationTxPrepare,
     NcmTraceTalReceivePrepare,
-    NcmTraceTalReceiveIndicate
+    NcmTraceTalReceiveIndicate,
+    NcmTraceTalSend
 } NcmWdiTraceEvent;
 
 // Scalar diagnostics only. Never pass an SSID, MAC, or packet buffer.
@@ -656,7 +657,9 @@ NTSTATUS NcmIpcrWorkerStart(NcmBootResources *resources, volatile LONG *stopFlag
                             VOID (*completed)(PVOID), PVOID completedContext,
                             NcmIpcrDiagnosticWorker **result);
 typedef VOID (*NcmWmiStationComplete)(PVOID context, NTSTATUS status);
-typedef NDIS_STATUS (*NcmWmiStationReceive)(PVOID context, const UCHAR bssid[6], const UCHAR *frame, ULONG bytes);
+typedef NDIS_STATUS (*NcmWmiStationSend)(PVOID context, const UCHAR *frame, ULONG bytes);
+typedef NDIS_STATUS (*NcmWmiStationReceive)(PVOID context, const UCHAR bssid[6], const UCHAR *frame, ULONG bytes,
+                                           NcmWmiStationSend send, PVOID sendContext);
 typedef enum {
     NcmStationCreate,
     NcmStationDelete,

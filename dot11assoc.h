@@ -5,6 +5,8 @@
 enum { NcmEapolStartBytes = 36 };
 int NcmDot11BuildEapolStart(uint8_t *out, uint32_t bytes, const uint8_t ap[6],
                              const uint8_t station[6], uint16_t seq);
+int NcmDot11IsStationEapol(const uint8_t *frame, uint32_t bytes,
+                           const uint8_t ap[6], const uint8_t station[6]);
 
 enum {
     NcmAuthOpenBytes = 30,
