@@ -79,6 +79,13 @@ int NcmWdiParseConnectBss(const uint8_t *tlv, uint32_t bytes,
             if (length < BeaconFixedBytes) return -1;
             result.probeResponse = value;
             result.probeResponseBytes = length;
+        } else if (type == 0x10f) {
+            enum { HostPreferred = 1, RecentAssociationError = 2 };
+            bit = 32;
+            /* These flags annotate the host's candidate order. AP-requested
+             * transition and unknown flags require their own handling. */
+            if (length != 4 || (Le32(value) & ~(HostPreferred | RecentAssociationError)))
+                return ConnectBssElement | type;
         } else {
             /* Parsing may preserve unknown TLVs, but the limited connection
              * check must not ignore possible per-BSS restrictions. */

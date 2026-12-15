@@ -67,9 +67,10 @@ int main(void)
         params[26] = 'A';
         assert(NcmWdiCheckPskCcmpCore(params, sizeof(params), &out) != 0);
         {
-            uint8_t task[sizeof(params) + 42 + sizeof(beacon)];
+            uint8_t task[sizeof(params) + 42 + sizeof(beacon) + 8];
             NcmWdiStationTarget target;
             uint8_t *candidate = task + sizeof(params);
+            uint8_t *selection = candidate + 42 + sizeof(beacon);
             params[26] = 'a';
             Put16(beacon + 8, 100);
             memcpy(task, params, sizeof(params));
@@ -77,11 +78,17 @@ int main(void)
             memcpy(candidate + 42, beacon, sizeof(beacon));
             Put32(candidate + 34, 1);
             Put16(candidate + 40, sizeof(beacon));
-            Put16(candidate + 2, 38 + sizeof(beacon));
+            Put16(candidate + 2, 38 + sizeof(beacon) + 8);
+            Put16(selection, 0x10f);
+            Put16(selection + 2, 4);
+            Put32(selection + 4, 3);
             assert(!NcmWdiSelectPskCcmp(task, sizeof(task), &target));
             assert(target.frequency == 2447 && target.beaconInterval == 100);
             assert(target.ssidBytes == 3 && !memcmp(target.ssid, "abc", 3));
             assert(!memcmp(target.bssid, out.bssid, sizeof(target.bssid)));
+            Put32(selection + 4, 4);
+            assert(NcmWdiSelectPskCcmp(task, sizeof(task), &target) != 0);
+            Put32(selection + 4, 1);
             Put16(candidate + 38, 9);
             assert(!NcmWdiSelectPskCcmp(task, sizeof(task), &target));
             candidate[55] = 33;
