@@ -6,14 +6,12 @@ static uint32_t NcmBeaconLe32(const uint8_t *p)
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-int NcmWmiParseBeaconEx(const uint8_t *frame, uint32_t bytes, NcmBeacon *out,
-                        uint32_t *packetOffset, uint32_t *packetBytes)
+int NcmWmiParseMgmtRx(const uint8_t *frame, uint32_t bytes, NcmMgmtRx *out)
 {
     const uint8_t *rx = 0, *packet = 0;
-    uint32_t payload, trailer, pos, end, rxLen = 0, packetLen = 0, i;
-    uint32_t actual, fc, any = 0, foundSsid = 0;
-    NcmBeacon result = {0};
-    if (!frame || !out || !packetOffset || !packetBytes || bytes < 12 ||
+    uint32_t payload, trailer, pos, end, rxLen = 0, packetLen = 0, actual;
+    NcmMgmtRx result;
+    if (!frame || !out || bytes < 12 ||
         (NcmBeaconLe32(frame + 8) & 0xffffff) != 0x7001)
         return -1;
     payload = NcmBeaconLe32(frame) >> 16;
@@ -45,8 +43,28 @@ int NcmWmiParseBeaconEx(const uint8_t *frame, uint32_t bytes, NcmBeacon *out,
     if (!rx || rxLen < 68 || !packet || NcmBeaconLe32(rx + 20) != 0)
         return -1;
     actual = NcmBeaconLe32(rx + 16);
-    if (actual < 36 || actual > packetLen)
+    if (actual < 24 || actual > packetLen || (packet[0] & 0x0fu))
         return -1;
+    result.offset = (uint32_t)(packet - frame);
+    result.bytes = actual;
+    result.channel = NcmBeaconLe32(rx);
+    result.frequency = NcmBeaconLe32(rx + 64);
+    result.rssi = (int32_t)NcmBeaconLe32(rx + 44);
+    *out = result;
+    return 0;
+}
+
+int NcmWmiParseBeaconEx(const uint8_t *frame, uint32_t bytes, NcmBeacon *out,
+                        uint32_t *packetOffset, uint32_t *packetBytes)
+{
+    const uint8_t *packet;
+    uint32_t pos, fc, i, any = 0, foundSsid = 0;
+    NcmMgmtRx rx;
+    NcmBeacon result = {0};
+    if (!out || !packetOffset || !packetBytes ||
+        NcmWmiParseMgmtRx(frame, bytes, &rx) || rx.bytes < 36)
+        return -1;
+    packet = frame + rx.offset;
     fc = (uint32_t)packet[0] | ((uint32_t)packet[1] << 8);
     if ((fc & 0x00fc) != 0x80 && (fc & 0x00fc) != 0x50)
         return -1;
@@ -58,18 +76,18 @@ int NcmWmiParseBeaconEx(const uint8_t *frame, uint32_t bytes, NcmBeacon *out,
     }
     if (!any)
         return -1;
-    result.channel = NcmBeaconLe32(rx);
-    result.frequency = NcmBeaconLe32(rx + 64);
-    result.rssi = (int32_t)NcmBeaconLe32(rx + 44);
+    result.channel = rx.channel;
+    result.frequency = rx.frequency;
+    result.rssi = rx.rssi;
     result.beaconInterval = (uint16_t)(packet[32] | (packet[33] << 8));
     result.capabilities = (uint16_t)(packet[34] | (packet[35] << 8));
     pos = 36;
-    while (pos < actual) {
+    while (pos < rx.bytes) {
         uint32_t id, n;
-        if (actual - pos < 2) return -1;
+        if (rx.bytes - pos < 2) return -1;
         id = packet[pos++];
         n = packet[pos++];
-        if (n > actual - pos) return -1;
+        if (n > rx.bytes - pos) return -1;
         if (id == 0) {
             if (foundSsid || n > sizeof(result.ssid)) return -1;
             foundSsid = 1;
@@ -85,8 +103,8 @@ int NcmWmiParseBeaconEx(const uint8_t *frame, uint32_t bytes, NcmBeacon *out,
     if (!foundSsid)
         return -1;
     *out = result;
-    *packetOffset = (uint32_t)(packet - frame);
-    *packetBytes = actual;
+    *packetOffset = rx.offset;
+    *packetBytes = rx.bytes;
     return 0;
 }
 

@@ -27,6 +27,8 @@ int main(void)
     assert(out[28] == 0xffffffff && out[29] == 0x00500018 &&
            out[30] == 2447 && out[31] == 2447 && out[33] == 0x81);
     assert(out[34] == 0x00282800 && out[35] == 0x2800 && out[36] == 0x00120000);
+    assert(NcmWmiBuildStaVdevStart(out, NcmWmiVdevStartWords, 2447, 40, 100, 1, 2) == 0);
+    assert(out[33] == 1 && out[34] == 0x00282800);
     assert(NcmWmiBuildPassiveVdevStart(out, NcmWmiVdevStartWords,
                                        2448, 40, 100, 1, 2) != 0);
     assert(NcmWmiBuildPassiveVdevStart(out, NcmWmiVdevStartWords - 1,

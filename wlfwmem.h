@@ -19,6 +19,8 @@ typedef struct {
 
 typedef struct {
     ULONG count;
+    ULONG failedRegion; // One-based request index, zero if no region failed.
+    ULONG allocationFailure;
     NcmWlfwMemRequest request[NcmWlfwMaxRegions];
     PVOID virtual[NcmWlfwMaxRegions];
     PHYSICAL_ADDRESS physical[NcmWlfwMaxRegions];
@@ -30,6 +32,12 @@ typedef struct {
     PHYSICAL_ADDRESS reservationPhysical;
     SIZE_T reservationBytes;
 } NcmWlfwMemory;
+
+enum {
+    NcmWlfwFailureSize = 2,
+    NcmWlfwFailureContiguousAllocation,
+    NcmWlfwFailureAlignment
+};
 
 // Reserve the diagnostic arena before boot DMA competes for low memory.
 _IRQL_requires_(PASSIVE_LEVEL)

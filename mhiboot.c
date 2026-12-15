@@ -18,6 +18,9 @@
 #include "ipcrtx.h"
 #include "wmibeacon.h"
 #include "wmipeer.h"
+#include "wmimgmt.h"
+#include "mgmttxstate.h"
+#include "dot11assoc.h"
 
 #define NcmBarMapLimit (64 * 1024)
 #define NcmProbeWaitMs 500
@@ -1172,7 +1175,7 @@ static int NcmSendWmiProbe(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
     ULONGLONG dma;
     ULONG bytes = (words + 3) * sizeof(ULONG);
     if (!wire->wmiCreditsAvailable || wire->wmiCreditParseErrors ||
-        slot >= 16 || offset < 0x55000 || offset > 0x56000 ||
+        slot >= 32 || offset < 0x55000 || offset > 0x56000 ||
         bytes > 0x56000 - offset || !payload)
         return -1;
     frame = (ULONG *)(contexts->arena + offset);
@@ -1188,7 +1191,7 @@ static int NcmSendWmiProbe(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
     desc[3] = 0;
     --wire->wmiCreditsAvailable;
     KeMemoryBarrier();
-    WRITE_REGISTER_ULONG((PULONG)(map + 0x908), (slot + 1) * 4);
+    WRITE_REGISTER_ULONG((PULONG)(map + 0x908), ((slot + 1) % 32) * 4);
     return 0;
 }
 
@@ -1379,6 +1382,8 @@ static NTSTATUS NcmBootResourcesServiceIpcr(NcmBootResources *resources,
 
 // Keep CE2 serviced, then confirm WMI is responsive with an ECHO.
 // This is still a bounded diagnostic: it does not make adapter open succeed.
+static ULONG NcmCe2HoldMs(const NcmBootResources *resources);
+
 static VOID NcmProbeCe2Hold(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
                             PUCHAR map, volatile ULONG *remoteWords,
                             volatile ULONG *statusWords, NcmCeRxState *rx,
@@ -1387,6 +1392,7 @@ static VOID NcmProbeCe2Hold(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
 {
     ULONG endpoint = (NcmReadLe32(wire->wmiConnectResponse + 12) >> 8) & 0xffu;
     ULONGLONG start = KeQueryInterruptTime(), elapsed;
+    ULONGLONG hold = (ULONGLONG)NcmCe2HoldMs(resources) * 10000;
     const uint32_t echo[] = {0x00950004, 0x86504321};
     const uint32_t stop[] = {0x005d0004, 0};
     const uint32_t del[] = {0x00570004, 0};
@@ -1425,7 +1431,7 @@ static VOID NcmProbeCe2Hold(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
             wire->vdevDeleteProbeStatus = STATUS_SUCCESS;
             break;
         }
-        if (elapsed >= 40000ULL * 10000) {
+        if (elapsed >= hold + 10000ULL * 10000) {
             if (!wire->ce2HoldEchoReceived)
                 wire->ce2HoldEchoStatus = (ULONG)STATUS_IO_TIMEOUT;
             if (startSent && !wire->vdevStartReceived)
@@ -1436,7 +1442,7 @@ static VOID NcmProbeCe2Hold(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
                 wire->vdevDeleteProbeStatus = (ULONG)STATUS_IO_TIMEOUT;
             break;
         }
-        if (!echoSent && elapsed >= 30000ULL * 10000 && wire->wmiCreditsAvailable) {
+        if (!echoSent && elapsed >= hold && wire->wmiCreditsAvailable) {
             if (NcmSendWmiProbe(contexts, wire, map, endpoint, 5, 0x55c00,
                                 0x1d001, echo, RTL_NUMBER_OF(echo))) {
                 wire->ce2HoldEchoStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
@@ -4491,10 +4497,24 @@ struct NcmBootResources {
     volatile LONG ipcrWorkerActive;
     BOOLEAN wmiProbeAttempted;
     BOOLEAN ce2ServiceReady;
+    BOOLEAN quickWmiStartup;
+    ULONG wmiRuntimeTail;
+    NcmMgmtTxState managementTx;
 };
 
-// Allocate the ownership container and map BAR0 as a single operation. No
-// device-visible DMA is published by this constructor.
+static ULONG NcmCe2HoldMs(const NcmBootResources *resources)
+{
+    return resources->quickWmiStartup ? 1000 : 30000;
+}
+
+VOID NcmBootResourcesWlfwFailure(const NcmBootResources *resources,
+                                ULONG *region, ULONG *reason)
+{
+    *region = resources->wlfwMemory.failedRegion;
+    *reason = resources->wlfwMemory.allocationFailure;
+}
+
+// Allocate the ownership container and map BAR0 without publishing DMA.
 NTSTATUS NcmBootResourcesCreate(NDIS_HANDLE adapter, volatile LONG *removed,
                                 NcmBootResources **result)
 {
@@ -4799,12 +4819,23 @@ static NTSTATUS NcmBootResourcesServiceIpcr(NcmBootResources *resources,
 // The same serialized worker services CE2 after the diagnostic WMI setup.
 // Frames are consumed in-place and recycled only after credit accounting.
 // This is not yet a WDI BSS/data indication path.
+typedef struct {
+    ULONG event;
+    ULONG tag;
+    ULONG value;
+    BOOLEAN received;
+    BOOLEAN scanStarted;
+    BOOLEAN scanFailed;
+    BOOLEAN (*match)(PVOID context, const UCHAR *frame, ULONG bytes, UCHAR endpoint);
+    PVOID context;
+} NcmWmiRuntimeReply;
+
 static NTSTATUS NcmBootResourcesServiceCe2(NcmBootResources *resources,
                                            volatile LONG *stopFlag,
                                            NcmQmiWireEvidence *wire,
                                            NcmIpcrWorkerStats *stats,
                                            NcmWmiBeaconSink beaconSink,
-                                           PVOID sinkContext)
+                                           PVOID sinkContext, NcmWmiRuntimeReply *reply)
 {
     volatile ULONG *remoteWords, *statusWords;
     ULONG i;
@@ -4837,6 +4868,36 @@ static NTSTATUS NcmBootResourcesServiceCe2(NcmBootResources *resources,
         NcmTrackWmiCredits(wire, frame, bytes);
         if (wire->wmiCreditParseErrors)
             return STATUS_DEVICE_DATA_ERROR;
+        if (reply && bytes >= 20 && wire->wmiConnectResponseBytes >= 16 &&
+            (NcmReadLe32(frame) & 0xffu) ==
+            ((NcmReadLe32(wire->wmiConnectResponse + 12) >> 8) & 0xffu) &&
+            (NcmReadLe32(frame) >> 16) >= 12 &&
+            (NcmReadLe32(frame) >> 16) <= bytes - 8) {
+            ULONG eventId = NcmReadLe32(frame + 8) & 0xffffffu;
+            if (reply->match) {
+                if (reply->match(reply->context, frame, bytes, frame[0]))
+                    reply->received = TRUE;
+            } else if (eventId == reply->event && reply->event != 0x3001) {
+                if (NcmReadLe32(frame + 12) == reply->tag &&
+                    NcmReadLe32(frame + 16) == reply->value)
+                    reply->received = TRUE;
+            } else if (eventId == reply->event && bytes >= 40 &&
+                       (NcmReadLe32(frame) >> 16) >= 32 &&
+                       (NcmReadLe32(frame + 12) >> 16) == 0x24 &&
+                       (NcmReadLe32(frame + 12) & 0xffffu) >= 24 &&
+                       NcmReadLe32(frame + 28) == 1 &&
+                       NcmReadLe32(frame + 32) == reply->value &&
+                       NcmReadLe32(frame + 36) == 0) {
+                ULONG event = NcmReadLe32(frame + 16);
+                if (event & 1)
+                    reply->scanStarted = TRUE;
+                if (event & (2 | 0x40)) {
+                    reply->received = TRUE;
+                    reply->scanFailed = !reply->scanStarted || (event & 0x40) ||
+                                        NcmReadLe32(frame + 20) != 0;
+                }
+            }
+        }
         if (beaconSink && bytes >= 12 && wire->wmiConnectResponseBytes >= 16 &&
             (NcmReadLe32(frame) & 0xffu) ==
             ((NcmReadLe32(wire->wmiConnectResponse + 12) >> 8) & 0xffu)) {
@@ -4866,7 +4927,442 @@ struct NcmIpcrDiagnosticWorker {
     HANDLE thread;
     NTSTATUS status;
     NcmIpcrWorkerStats stats;
+    KSPIN_LOCK stationLock;
+    BOOLEAN stationStopped;
+    NcmStationTask stationTask;
+    BOOLEAN stationExists;
+    UCHAR stationMac[6];
+    NcmWmiStationComplete stationComplete;
+    PVOID stationContext;
+    ULONG scanSequence;
+    ULONG scanTimeMs;
+    ULONG connectionSequence;
+    volatile LONG scanCancelRequested;
+    NcmWdiStationTarget stationTarget;
+    NcmStationAttempt *stationAttempt;
 };
+
+// Single command at a time. Do not reuse the common buffer unless CE3 has
+// advanced to the new tail. The resource owner retains DMA on any failure.
+static NTSTATUS NcmWmiRuntimeCommand(NcmBootResources *resources,
+                                     volatile LONG *stopFlag,
+                                     NcmIpcrDiagnosticWorker *worker,
+                                     NcmProbeDump *dump, NcmQmiWireEvidence *wire,
+                                     ULONG command, const uint32_t *payload,
+                                     ULONG words, NcmWmiRuntimeReply *reply)
+{
+    enum { CommandOffset = 0x55000, CommandBufferBytes = 512, RingWords = 32 * 4 };
+    NcmIpcrWorkerStats stats = {0};
+    const ULONG endpoint = (NcmReadLe32(wire->wmiConnectResponse + 12) >> 8) & 0xff;
+    const BOOLEAN scan = command == 0x3001;
+    ULONGLONG deadline = KeQueryInterruptTime() +
+                        (scan ? 6000ULL : 1000ULL) * 10000;
+    volatile ULONG *consumer = (volatile ULONG *)(resources->contexts.arena + 0x57000);
+    ULONG tail = resources->wmiRuntimeTail;
+    ULONG next = (tail + 4) % RingWords;
+    BOOLEAN submitted = FALSE;
+    BOOLEAN cancelSent = FALSE;
+
+    if (!endpoint || !resources->window.map || resources->window.mapped < 0x90c ||
+        (scan && (!worker || !reply)))
+        return STATUS_DEVICE_NOT_READY;
+    if (tail >= RingWords || (tail & 3) || !words ||
+        words > CommandBufferBytes / sizeof(ULONG) - 3)
+        return STATUS_INVALID_PARAMETER;
+    do {
+        NTSTATUS status;
+        BOOLEAN cancel = scan && InterlockedCompareExchange(&worker->scanCancelRequested, 0, 0);
+        if (worker && KeReadStateEvent(&worker->stopEvent))
+            return STATUS_CANCELLED;
+        if (cancel && !submitted)
+            return STATUS_CANCELLED;
+        status = NcmBootResourcesServiceIpcr(resources, stopFlag, dump, wire);
+        if (status != STATUS_SUCCESS)
+            return status;
+        status = NcmBootResourcesServiceCe2(resources, stopFlag, wire,
+                                            worker ? &worker->stats : &stats,
+                                            scan && submitted && !cancel ? worker->beaconSink : NULL,
+                                            scan && submitted && !cancel ? worker->sinkContext : NULL,
+                                            submitted ? reply : NULL);
+        if (status != STATUS_SUCCESS)
+            return status;
+        KeMemoryBarrier();
+        if (!submitted) {
+            if (*consumer != tail)
+                return STATUS_DEVICE_DATA_ERROR;
+            if (wire->wmiCreditsAvailable) {
+                if (NcmSendWmiProbe(&resources->contexts, wire, resources->window.map,
+                                    endpoint, tail / 4, CommandOffset,
+                                    command, payload, words))
+                    return STATUS_DEVICE_DATA_ERROR;
+                submitted = TRUE;
+            }
+        } else if (*consumer == next) {
+            resources->wmiRuntimeTail = next;
+            if (!reply || reply->received)
+                return cancel ? STATUS_CANCELLED :
+                    (scan && reply->scanFailed ? STATUS_UNSUCCESSFUL : STATUS_SUCCESS);
+            if (cancel && !cancelSent && wire->wmiCreditsAvailable) {
+                const uint32_t stop[] = {0x004e0014, 1, reply->value, 0, 0, wire->vdevPdevId};
+                if (NcmSendWmiProbe(&resources->contexts, wire, resources->window.map,
+                                    endpoint, next / 4, CommandOffset, 0x3002,
+                                    stop, RTL_NUMBER_OF(stop)))
+                    return STATUS_DEVICE_DATA_ERROR;
+                next = (next + 4) % RingWords;
+                cancelSent = TRUE;
+                deadline = min(deadline, KeQueryInterruptTime() + 500ULL * 10000);
+            }
+        }
+        NcmDelayMs(1);
+    } while (KeQueryInterruptTime() < deadline);
+    return STATUS_IO_TIMEOUT;
+}
+
+typedef struct {
+    const NcmWdiStationTarget *target;
+    const UCHAR *mac;
+    uint32_t descriptor;
+    ULONG pdev;
+    ULONG firmwareStatus;
+    uint32_t dot11Status;
+    uint32_t aid;
+    BOOLEAN association;
+    BOOLEAN txDone;
+    BOOLEAN responseReceived;
+} NcmMgmtExchange;
+
+static BOOLEAN NcmMatchManagementExchange(PVOID context, const UCHAR *frame,
+                                          ULONG bytes, UCHAR endpoint)
+{
+    NcmMgmtExchange *exchange = context;
+    uint32_t pdev, status;
+    NcmMgmtRx rx;
+    if (!NcmWmiMatchMgmtTxCompletion(frame, bytes, endpoint, exchange->descriptor,
+                                     &status, &pdev) && pdev == exchange->pdev) {
+        exchange->firmwareStatus = status;
+        exchange->txDone = TRUE;
+    }
+    if (!exchange->responseReceived && !NcmWmiParseMgmtRx(frame, bytes, &rx) &&
+        rx.frequency == exchange->target->frequency) {
+        int match = exchange->association
+            ? NcmDot11MatchAssocResponse(frame + rx.offset, rx.bytes, exchange->target->bssid,
+                                         exchange->mac, &exchange->dot11Status, &exchange->aid)
+            : NcmDot11MatchAuthResponse(frame + rx.offset, rx.bytes, exchange->target->bssid,
+                                        exchange->mac, &exchange->dot11Status);
+        exchange->responseReceived = match == 0;
+    }
+    return exchange->txDone && (exchange->firmwareStatus || exchange->responseReceived);
+}
+
+static NTSTATUS NcmExchangeManagement(NcmIpcrDiagnosticWorker *worker, BOOLEAN association,
+                                       NcmStationAttempt *attempt)
+{
+    enum { FramesOffset = 0x5e000, FrameCapacity = 512 };
+    NcmBootResources *resources = worker->resources;
+    NcmMgmtExchange exchange = {0};
+    NcmWmiRuntimeReply reply = {0};
+    uint32_t slot, completedSlot, words, command[26];
+    ULONGLONG address;
+    PUCHAR frame;
+    USHORT sequence = (USHORT)((worker->connectionSequence * 2 + association) & 0xfff);
+    int length;
+    NTSTATUS status;
+
+    C_ASSERT(FramesOffset + NcmMgmtTxSlots * FrameCapacity <= NcmMhiRddmVectorOffset);
+    exchange.target = &worker->stationTarget;
+    exchange.mac = worker->stationMac;
+    exchange.association = association;
+    exchange.pdev = worker->wire->vdevPdevId;
+    if (NcmMgmtTxReserve(&resources->managementTx, &slot, &exchange.descriptor))
+        return STATUS_INSUFFICIENT_RESOURCES;
+    frame = resources->contexts.arena + FramesOffset + slot * FrameCapacity;
+    address = resources->contexts.device + FramesOffset + slot * FrameCapacity;
+    length = association
+        ? NcmDot11BuildAssocRequest(frame, FrameCapacity, exchange.target->bssid,
+                                   exchange.mac, sequence, 10, exchange.target->ssid,
+                                   exchange.target->ssidBytes, 1)
+        : NcmDot11BuildAuthOpen(frame, FrameCapacity, exchange.target->bssid,
+                               exchange.mac, sequence);
+    if (length < 0 ||
+        NcmWmiBuildMgmtTx(command, RTL_NUMBER_OF(command), &words, 0,
+                           exchange.descriptor, 0, // On the configured vdev channel.
+                           address, frame, (uint32_t)length)) {
+        NcmMgmtTxCancelUnpublished(&resources->managementTx, slot, exchange.descriptor);
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (NcmMgmtTxPublish(&resources->managementTx, slot, exchange.descriptor))
+        return STATUS_INVALID_DEVICE_STATE;
+    reply.match = NcmMatchManagementExchange;
+    reply.context = &exchange;
+    status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker, worker->dump,
+                                   worker->wire, 0x7008, command, words, &reply);
+    if (exchange.txDone) {
+        if (NcmMgmtTxComplete(&resources->managementTx, exchange.descriptor,
+                              &completedSlot) || completedSlot != slot)
+            return STATUS_DEVICE_DATA_ERROR;
+        RtlSecureZeroMemory(frame, (SIZE_T)length);
+    }
+    if (exchange.responseReceived) {
+        attempt->dot11Status = exchange.dot11Status;
+        attempt->aid = exchange.aid;
+    }
+    if (status == STATUS_SUCCESS && (exchange.dot11Status || exchange.firmwareStatus))
+        return STATUS_CONNECTION_REFUSED;
+    return status;
+}
+
+typedef struct {
+    ULONG request;
+    ULONG status;
+} NcmWmiVdevStartAck;
+
+static BOOLEAN NcmMatchVdevStart(PVOID context, const UCHAR *frame, ULONG bytes,
+                                  UCHAR endpoint)
+{
+    NcmWmiVdevStartAck *ack = context;
+    ULONG payload = NcmReadLe32(frame) >> 16;
+    ULONG trailer = (frame[1] & 2) ? frame[4] : 0;
+    UNREFERENCED_PARAMETER(endpoint);
+    if (bytes < 32 || payload < 24 || trailer > payload - 24 ||
+        (NcmReadLe32(frame + 8) & 0xffffffu) != 0x5001 ||
+        (NcmReadLe32(frame + 12) >> 16) != 0x28 ||
+        (NcmReadLe32(frame + 12) & 0xffffu) < 16 ||
+        NcmReadLe32(frame + 16) || NcmReadLe32(frame + 20) != ack->request ||
+        NcmReadLe32(frame + 24))
+        return FALSE;
+    ack->status = NcmReadLe32(frame + 28);
+    return TRUE;
+}
+
+static BOOLEAN NcmMatchStationPeerDelete(PVOID context, const UCHAR *frame,
+                                         ULONG bytes, UCHAR endpoint)
+{
+    return NcmWmiMatchPeerDelete(frame, bytes, endpoint, context) == 0;
+}
+
+static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
+{
+    NcmBootResources *resources = worker->resources;
+    NcmQmiWireEvidence *wire = worker->wire;
+    NcmStationAttempt *attempt = worker->stationAttempt;
+    const NcmWdiStationTarget *target = &worker->stationTarget;
+    uint32_t create[NcmPeerCreateWords], start[NcmWmiVdevStartWords];
+    uint32_t remove[NcmPeerDeleteWords], power;
+    const uint32_t stop[] = {0x005d0004, 0};
+    NcmWmiVdevStartAck ack = {++worker->connectionSequence, MAXULONG};
+    NcmWmiRuntimeReply startReply = {0};
+    NcmWmiRuntimeReply stopReply = {0x5002, 0x00290004, 0};
+    NcmWmiRuntimeReply removeReply = {0};
+    NTSTATUS status;
+
+    attempt->stage = 1;
+    attempt->dot11Status = MAXULONG;
+    attempt->cleanupStatus = STATUS_DEVICE_NOT_READY;
+    if (NcmWmiRegAllowsStaTx(wire->postInitEvents[2], wire->postInitEventLengths[2],
+                             target->frequency, &power) || power > 127 ||
+        NcmWmiBuildStaVdevStart(start, NcmWmiVdevStartWords, target->frequency,
+                                 power * 2, target->beaconInterval, 1, 2) ||
+        NcmWmiBuildPeerCreate(create, RTL_NUMBER_OF(create), target->bssid) ||
+        NcmWmiBuildPeerDelete(remove, RTL_NUMBER_OF(remove), target->bssid)) {
+        attempt->exchangeStatus = STATUS_NOT_SUPPORTED;
+        attempt->cleanupStatus = STATUS_SUCCESS;
+        return STATUS_NOT_SUPPORTED;
+    }
+    start[2] = ack.request;
+    startReply.match = NcmMatchVdevStart;
+    startReply.context = &ack;
+    removeReply.match = NcmMatchStationPeerDelete;
+    removeReply.context = (PVOID)target->bssid;
+
+    attempt->stage = 2;
+    status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker, worker->dump,
+                                   wire, 0x6001, create, RTL_NUMBER_OF(create), NULL);
+    if (status != STATUS_SUCCESS)
+        goto failedTransport;
+    attempt->stage = 3;
+    status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker, worker->dump,
+                                   wire, 0x5003, start, RTL_NUMBER_OF(start), &startReply);
+    if (status != STATUS_SUCCESS)
+        goto failedTransport;
+    if (ack.status) {
+        attempt->exchangeStatus = STATUS_DEVICE_CONFIGURATION_ERROR;
+    } else {
+        attempt->stage = 4;
+        status = NcmExchangeManagement(worker, FALSE, attempt);
+        if (status == STATUS_SUCCESS) {
+            attempt->stage = 5;
+            attempt->dot11Status = MAXULONG;
+            status = NcmExchangeManagement(worker, TRUE, attempt);
+            if (status == STATUS_SUCCESS)
+                attempt->stage = 6;
+        }
+        if (status != STATUS_SUCCESS && status != STATUS_CONNECTION_REFUSED)
+            goto failedTransport;
+        attempt->exchangeStatus = status;
+        status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker, worker->dump,
+                                       wire, 0x5006, stop, RTL_NUMBER_OF(stop), &stopReply);
+        if (status != STATUS_SUCCESS) {
+            attempt->cleanupStatus = status;
+            return status;
+        }
+    }
+    // WCN7850 deletes a station peer after stopping the vdev.
+    status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker, worker->dump,
+                                   wire, 0x6002, remove, RTL_NUMBER_OF(remove), &removeReply);
+    attempt->cleanupStatus = status;
+    // This probe stops at the management exchange. The data path must be
+    // able to carry EAPOL and keys before WDI can keep this association.
+    return status == STATUS_SUCCESS ? STATUS_NOT_SUPPORTED : status;
+
+failedTransport:
+    attempt->exchangeStatus = status;
+    return status;
+}
+
+NTSTATUS NcmIpcrWorkerQueueStation(NcmIpcrDiagnosticWorker *worker,
+                                  NcmStationTask task, const UCHAR *mac,
+                                  ULONG scanTimeMs, const NcmWdiStationTarget *target,
+                                  NcmStationAttempt *attempt,
+                                  NcmWmiStationComplete complete, PVOID context)
+{
+    KIRQL irql;
+    NTSTATUS status = STATUS_DEVICE_BUSY;
+    if (!worker || !complete || (task == NcmStationCreate && !mac) ||
+        (task == NcmStationScan && (!scanTimeMs || scanTimeMs > 5000)) ||
+        (task == NcmStationConnect && (!target || !attempt)))
+        return STATUS_INVALID_PARAMETER;
+    KeAcquireSpinLock(&worker->stationLock, &irql);
+    if (worker->stationStopped || KeReadStateEvent(&worker->stopEvent))
+        status = STATUS_DEVICE_NOT_READY;
+    else if (!worker->stationComplete) {
+        worker->stationTask = task;
+        worker->scanTimeMs = scanTimeMs;
+        if (task == NcmStationScan)
+            InterlockedExchange(&worker->scanCancelRequested, 0);
+        if (task == NcmStationCreate || (task == NcmStationReset && mac))
+            RtlCopyMemory(worker->stationMac, mac, sizeof(worker->stationMac));
+        if (task == NcmStationConnect)
+            worker->stationTarget = *target;
+        worker->stationAttempt = attempt;
+        worker->stationContext = context;
+        worker->stationComplete = complete;
+        status = STATUS_SUCCESS;
+    }
+    KeReleaseSpinLock(&worker->stationLock, irql);
+    return status;
+}
+
+VOID NcmIpcrWorkerAbortScan(NcmIpcrDiagnosticWorker *worker)
+{
+    KIRQL irql;
+    KeAcquireSpinLock(&worker->stationLock, &irql);
+    if (worker->stationComplete && worker->stationTask == NcmStationScan)
+        InterlockedExchange(&worker->scanCancelRequested, 1);
+    KeReleaseSpinLock(&worker->stationLock, irql);
+}
+
+static VOID NcmIpcrWorkerCompleteStation(NcmIpcrDiagnosticWorker *worker,
+                                         NTSTATUS status, BOOLEAN stopping)
+{
+    KIRQL irql;
+    NcmWmiStationComplete complete;
+    PVOID context;
+    KeAcquireSpinLock(&worker->stationLock, &irql);
+    if (stopping)
+        worker->stationStopped = TRUE;
+    complete = worker->stationComplete;
+    context = worker->stationContext;
+    worker->stationComplete = NULL;
+    worker->stationContext = NULL;
+    worker->stationAttempt = NULL;
+    RtlSecureZeroMemory(&worker->stationTarget, sizeof(worker->stationTarget));
+    KeReleaseSpinLock(&worker->stationLock, irql);
+    if (complete)
+        complete(context, status);
+}
+
+static NTSTATUS NcmChangeFirmwareStation(NcmIpcrDiagnosticWorker *worker, BOOLEAN create)
+{
+    NTSTATUS status;
+    if (create) {
+        uint32_t payload[NcmWmiVdevCreateWords];
+        if (NcmWmiBuildStation(payload, RTL_NUMBER_OF(payload), worker->stationMac,
+                               worker->wire->vdevPdevId, 2))
+            return STATUS_INVALID_PARAMETER;
+        status = NcmWmiRuntimeCommand(worker->resources, worker->stopFlag, worker,
+                                       worker->dump, worker->wire, 0x5001, payload,
+                                       RTL_NUMBER_OF(payload), NULL);
+    } else {
+        const uint32_t payload[] = {0x00570004, 0};
+        NcmWmiRuntimeReply reply = {0x5006, 0x01c20004, 0};
+        status = NcmWmiRuntimeCommand(worker->resources, worker->stopFlag, worker,
+                                       worker->dump, worker->wire, 0x5002, payload,
+                                       RTL_NUMBER_OF(payload), &reply);
+    }
+    if (status == STATUS_SUCCESS)
+        worker->stationExists = create;
+    return status;
+}
+
+static NTSTATUS NcmIpcrWorkerServiceStation(NcmIpcrDiagnosticWorker *worker)
+{
+    KIRQL irql;
+    BOOLEAN pending;
+    NcmBootResources *resources = worker->resources;
+    NTSTATUS status;
+    NcmStationTask task;
+
+    KeAcquireSpinLock(&worker->stationLock, &irql);
+    pending = worker->stationComplete != NULL;
+    KeReleaseSpinLock(&worker->stationLock, irql);
+    if (!pending)
+        return STATUS_SUCCESS;
+    // The queued request remains immutable until this worker completes it.
+    task = worker->stationTask;
+    if (!resources->quickWmiStartup ||
+        (task == NcmStationCreate) == worker->stationExists) {
+        NcmIpcrWorkerCompleteStation(worker, STATUS_INVALID_DEVICE_STATE, FALSE);
+        return STATUS_SUCCESS;
+    }
+    if (task == NcmStationCreate || task == NcmStationDelete) {
+        status = NcmChangeFirmwareStation(worker, task == NcmStationCreate);
+    } else if (task == NcmStationReset) {
+        // This port has no live TAL data or installed keys. Retire its
+        // firmware vdev before establishing the fresh MAC/PHY state.
+        status = NcmChangeFirmwareStation(worker, FALSE);
+        if (status == STATUS_SUCCESS)
+            status = NcmChangeFirmwareStation(worker, TRUE);
+    } else if (task == NcmStationScan) {
+        uint32_t scan[NcmScanStartWords];
+        NcmWmiRuntimeReply reply = {0x3001, 0, 0, FALSE, FALSE, FALSE};
+        if (NcmWmiBuildPassiveScan(scan, NcmScanStartWords)) {
+            NcmIpcrWorkerCompleteStation(worker, STATUS_INVALID_PARAMETER, FALSE);
+            return STATUS_SUCCESS;
+        }
+        scan[1] = 0xa000 | (++worker->scanSequence & 0x0fff);
+        scan[13] = worker->scanTimeMs;
+        reply.value = scan[1];
+        // The startup probe programmed the same regulatory-checked channel list.
+        status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker,
+                                      worker->dump, worker->wire, 0x3001,
+                                      scan, RTL_NUMBER_OF(scan), &reply);
+    } else {
+        status = NcmProbeStationAssociation(worker);
+        if (worker->stationAttempt->cleanupStatus == STATUS_SUCCESS) {
+            NcmIpcrWorkerCompleteStation(worker, status, FALSE);
+            return STATUS_SUCCESS;
+        }
+    }
+    if (task == NcmStationScan &&
+        (status == STATUS_UNSUCCESSFUL ||
+         (status == STATUS_CANCELLED && !KeReadStateEvent(&worker->stopEvent) &&
+          InterlockedCompareExchange(&worker->scanCancelRequested, 0, 0)))) {
+        NcmIpcrWorkerCompleteStation(worker, status, FALSE);
+        return STATUS_SUCCESS;
+    }
+    NcmIpcrWorkerCompleteStation(worker, status, status != STATUS_SUCCESS);
+    return status;
+}
 
 static VOID NcmIpcrDiagnosticThread(PVOID context)
 {
@@ -4879,13 +5375,19 @@ static VOID NcmIpcrDiagnosticThread(PVOID context)
             status = STATUS_SUCCESS;
             break;
         }
+        status = NcmIpcrWorkerServiceStation(worker);
+        if (status != STATUS_SUCCESS)
+            break;
         status = NcmBootResourcesServiceIpcr(worker->resources, worker->stopFlag,
                                               worker->dump, worker->wire);
         if (status != STATUS_SUCCESS)
             break;
         status = NcmBootResourcesServiceCe2(worker->resources, worker->stopFlag,
                                              worker->wire, &worker->stats,
-                                             worker->beaconSink, worker->sinkContext);
+                                             worker->resources->quickWmiStartup
+                                                ? NULL : worker->beaconSink,
+                                             worker->sinkContext,
+                                             NULL);
         if (status != STATUS_SUCCESS)
             break;
         status = KeWaitForSingleObject(&worker->stopEvent, Executive, KernelMode,
@@ -4895,6 +5397,8 @@ static VOID NcmIpcrDiagnosticThread(PVOID context)
         if (status != STATUS_TIMEOUT)
             break;
     }
+    NcmIpcrWorkerCompleteStation(worker, status == STATUS_SUCCESS
+                                  ? STATUS_CANCELLED : status, TRUE);
     worker->status = status;
     // The completion callback is the final access to caller-owned objects
     // (for example rundown protection) and runs exactly once, before the
@@ -4949,6 +5453,7 @@ NTSTATUS NcmIpcrWorkerStart(NcmBootResources *resources,
     worker->status = STATUS_DEVICE_NOT_READY;
     worker->stats.revision = 1;
     KeInitializeEvent(&worker->stopEvent, NotificationEvent, FALSE);
+    KeInitializeSpinLock(&worker->stationLock);
     KeInitializeEvent(&worker->resourcesReleased, NotificationEvent, FALSE);
     InitializeObjectAttributes(&attributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
     status = PsCreateSystemThread(&worker->thread, SYNCHRONIZE, &attributes, NULL, NULL,
@@ -5100,7 +5605,7 @@ NTSTATUS NcmBootResourcesBringupQmi(NcmBootResources *resources,
                                     PDEVICE_OBJECT pdo, PDRIVER_OBJECT driver,
                                     volatile LONG *stopFlag, NcmProbeDump *dump,
                                     NcmRddmEvidence *rddm,
-                                    NcmQmiWireEvidence *wire)
+                                    NcmQmiWireEvidence *wire, BOOLEAN reserveWlfwArena)
 {
     PCI_COMMON_CONFIG pci;
     PVOID image = NULL;
@@ -5129,8 +5634,8 @@ NTSTATUS NcmBootResourcesBringupQmi(NcmBootResources *resources,
     dump->ipcr[NcmIpcrRxStartStatus] = (ULONG)STATUS_DEVICE_NOT_READY;
     dump->ipcr[NcmIpcrMemAllocStatus] = (ULONG)STATUS_DEVICE_NOT_READY;
     dump->ipcr[NcmIpcrTargetBoardId] = NcmQmiBoardIdDefault;
-    // Allocate the requested WLFW regions separately during RESPOND_MEM.
-    status = NcmBootResourcesPrepare(resources, pdo, driver, stopFlag, &pci, &image, FALSE);
+    status = NcmBootResourcesPrepare(resources, pdo, driver, stopFlag, &pci, &image,
+                                     reserveWlfwArena);
     if (status == STATUS_SUCCESS)
         status = NcmBootResourcesStart(resources, pdo, &pci, stopFlag, dump,
                                        rddm, &controlCursor);
@@ -5157,7 +5662,7 @@ NTSTATUS NcmBootResourcesBringupQmi(NcmBootResources *resources,
 // worker concurrently would race the shared rings and evidence buffers.
 NTSTATUS NcmBootResourcesProbeWmi(NcmBootResources *resources,
                                   volatile LONG *stopFlag, NcmProbeDump *dump,
-                                  NcmQmiWireEvidence *wire)
+                                  NcmQmiWireEvidence *wire, BOOLEAN quickStartup)
 {
     NcmMhiContexts *contexts;
     NDIS_HANDLE adapter;
@@ -5175,6 +5680,7 @@ NTSTATUS NcmBootResourcesProbeWmi(NcmBootResources *resources,
     if (InterlockedCompareExchange(resources->removed, 0, 0))
         return STATUS_DEVICE_REMOVED;
     resources->wmiProbeAttempted = TRUE;
+    resources->quickWmiStartup = quickStartup;
     contexts = &resources->contexts;
     adapter = resources->adapter;
     wire->ceSnapshotStatus = wire->dpSnapshotStatus =
@@ -5252,6 +5758,18 @@ NTSTATUS NcmBootResourcesProbeWmi(NcmBootResources *resources,
             return STATUS_DEVICE_NOT_READY;
     }
     resources->ce2ServiceReady = TRUE;
+    if (quickStartup) {
+        const uint32_t payload[] = {0x00950004, 0x86504322};
+        NcmWmiRuntimeReply reply = {0x1d001, 0x00360004, payload[1], FALSE, FALSE, FALSE};
+        resources->wmiRuntimeTail = wire->vdevDeleteTxTail;
+        NcmMgmtTxInitialize(&resources->managementTx);
+        status = NcmWmiRuntimeCommand(resources, stopFlag, NULL, dump, wire,
+                                      0x1d001, payload, RTL_NUMBER_OF(payload), &reply);
+        if (status != STATUS_SUCCESS) {
+            resources->ce2ServiceReady = FALSE;
+            return status;
+        }
+    }
     return STATUS_SUCCESS;
 }
 

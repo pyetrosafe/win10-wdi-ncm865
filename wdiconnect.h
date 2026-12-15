@@ -15,6 +15,14 @@ typedef struct {
     uint32_t unsupported;
 } NcmWdiConnectBss;
 
+typedef struct {
+    uint8_t bssid[6];
+    uint8_t ssid[32];
+    uint32_t ssidBytes;
+    uint32_t frequency;
+    uint16_t beaconInterval;
+} NcmWdiStationTarget;
+
 /* Parse one WDI_TLV_CONNECT_BSS_ENTRY including its four-byte TLV header.
  * Parsing a candidate does not authorize a connection: caller must also
  * enforce the host's SSID, algorithm, BSSID and regulatory restrictions. */
@@ -27,4 +35,8 @@ int NcmWdiParseConnectBss(const uint8_t *tlv, uint32_t bytes,
  * the caller's responsibility. Never persist or log these input buffers. */
 int NcmWdiCheckPskCcmpCore(const uint8_t *parameters, uint32_t bytes,
                            const NcmWdiConnectBss *candidate);
+/* Selects the first supported candidate from a complete task TLV payload.
+ * The output owns its bytes and may be copied into an in-memory worker. */
+int NcmWdiSelectPskCcmp(const uint8_t *tlvs, uint32_t bytes,
+                         NcmWdiStationTarget *out);
 #endif

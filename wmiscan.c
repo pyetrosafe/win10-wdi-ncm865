@@ -6,8 +6,8 @@ static uint32_t NcmScanLe32(const uint8_t *p)
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-int NcmWmiRegAllows(const uint8_t *frame, uint32_t bytes, uint32_t freq,
-                    uint32_t *power)
+static int NcmWmiFindRegRule(const uint8_t *frame, uint32_t bytes, uint32_t freq,
+                             uint32_t rejectedFlags, uint32_t *power)
 {
     uint32_t payload, trailer, pos, end;
     if (!frame || !power || bytes < 76 || freq < 10 ||
@@ -43,7 +43,7 @@ int NcmWmiRegAllows(const uint8_t *frame, uint32_t bytes, uint32_t freq,
                     range = NcmScanLe32(frame + pos);
                     bw = NcmScanLe32(frame + pos + 4);
                     flags = NcmScanLe32(frame + pos + 8);
-                    if (!(flags & 1) && (bw & 0xffff) >= 20 &&
+                    if (!(flags & rejectedFlags) && (bw & 0xffff) >= 20 &&
                         freq - 10 >= (range & 0xffff) && freq + 10 <= (range >> 16)) {
                         *power = (bw >> 16) & 0xff;
                         return 0;
@@ -55,6 +55,26 @@ int NcmWmiRegAllows(const uint8_t *frame, uint32_t bytes, uint32_t freq,
         pos = arrayEnd;
     }
     return -1;
+}
+
+int NcmWmiRegAllows(const uint8_t *frame, uint32_t bytes, uint32_t freq,
+                    uint32_t *power)
+{
+    return NcmWmiFindRegRule(frame, bytes, freq, 1, power);
+}
+
+int NcmWmiRegAllowsStaTx(const uint8_t *frame, uint32_t bytes, uint32_t freq,
+                         uint32_t *power)
+{
+    enum {
+        Disabled = 1 << 0, NoIr = 1 << 1, Radar = 1 << 3,
+        NoOfdm = 1 << 6, IndoorOnly = 1 << 9, No20Mhz = 1 << 11
+    };
+    if (freq < 2412 || freq > 2462 || (freq - 2412) % 5)
+        return -1;
+    return NcmWmiFindRegRule(frame, bytes, freq,
+                             Disabled | NoIr | Radar | NoOfdm | IndoorOnly | No20Mhz,
+                             power);
 }
 
 int NcmWmiBuildScanList(uint32_t *out, uint32_t words, uint32_t pdev,

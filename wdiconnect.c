@@ -81,8 +81,9 @@ static int Contains32(const uint8_t *p, uint32_t bytes, uint32_t value)
     return 0;
 }
 
-int NcmWdiCheckPskCcmpCore(const uint8_t *parameters, uint32_t bytes,
-                           const NcmWdiConnectBss *candidate)
+static int CheckPskCcmp(const uint8_t *parameters, uint32_t bytes,
+                        const NcmWdiConnectBss *candidate,
+                        NcmWdiStationTarget *target)
 {
     const uint8_t *ssid = 0;
     uint32_t ssidBytes = 0, pos, end, seen = 0, matchingSsid = 0, i;
@@ -156,5 +157,60 @@ int NcmWdiCheckPskCcmpCore(const uint8_t *parameters, uint32_t bytes,
         seen |= bit;
         pos += length;
     }
-    return seen == 15 && matchingSsid ? 0 : -1;
+    if (seen != 15 || !matchingSsid)
+        return -1;
+    if (target) {
+        NcmWdiStationTarget selected = {0};
+        selected.beaconInterval = (uint16_t)Le16(candidate->beacon + 32);
+        if (!selected.beaconInterval)
+            return -1;
+        selected.ssidBytes = ssidBytes;
+        selected.frequency = 2407 + 5 * candidate->channel;
+        for (i = 0; i < 6; ++i)
+            selected.bssid[i] = candidate->bssid[i];
+        for (i = 0; i < ssidBytes; ++i)
+            selected.ssid[i] = ssid[i];
+        *target = selected;
+    }
+    return 0;
+}
+
+int NcmWdiCheckPskCcmpCore(const uint8_t *parameters, uint32_t bytes,
+                           const NcmWdiConnectBss *candidate)
+{
+    return CheckPskCcmp(parameters, bytes, candidate, 0);
+}
+
+int NcmWdiSelectPskCcmp(const uint8_t *tlvs, uint32_t bytes,
+                         NcmWdiStationTarget *out)
+{
+    uint32_t pos, size, parameters = 0, parametersBytes = 0;
+    if (!tlvs || !out)
+        return -1;
+    for (pos = 0; pos < bytes; pos += size) {
+        if (bytes - pos < 4)
+            return -1;
+        size = Le16(tlvs + pos + 2) + 4;
+        if (size > bytes - pos)
+            return -1;
+        if (Le16(tlvs + pos) == 0x33) {
+            if (parametersBytes)
+                return -1;
+            parameters = pos;
+            parametersBytes = size;
+        } else if (Le16(tlvs + pos) != 0x34) {
+            return -1;
+        }
+    }
+    if (!parametersBytes)
+        return -1;
+    for (pos = 0; pos < bytes; pos += size) {
+        NcmWdiConnectBss candidate;
+        size = Le16(tlvs + pos + 2) + 4;
+        if (Le16(tlvs + pos) == 0x34 &&
+            !NcmWdiParseConnectBss(tlvs + pos, size, &candidate) &&
+            !CheckPskCcmp(tlvs + parameters, parametersBytes, &candidate, out))
+            return 0;
+    }
+    return -1;
 }

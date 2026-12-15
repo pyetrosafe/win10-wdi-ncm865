@@ -1,9 +1,12 @@
 #pragma once
+#include "wdiconnect.h"
 #include "pci.h"
 #include "mhictx.h"
 #include <ntstatus.h>
 
 typedef struct NcmBootResources NcmBootResources;
+VOID NcmBootResourcesWlfwFailure(const NcmBootResources *resources,
+                                ULONG *region, ULONG *reason);
 
 // Creates a private owner and maps the MHI window; no DMA is published. The
 // caller must serialize access and keep the adapter and removal flag valid
@@ -618,6 +621,31 @@ NTSTATUS NcmIpcrWorkerStart(NcmBootResources *resources, volatile LONG *stopFlag
                             NcmWmiBeaconSink beaconSink, PVOID sinkContext,
                             VOID (*completed)(PVOID), PVOID completedContext,
                             NcmIpcrDiagnosticWorker **result);
+typedef VOID (*NcmWmiStationComplete)(PVOID context, NTSTATUS status);
+typedef enum {
+    NcmStationCreate,
+    NcmStationDelete,
+    NcmStationScan,
+    NcmStationConnect,
+    NcmStationReset
+} NcmStationTask;
+typedef struct {
+    ULONG stage;
+    ULONG dot11Status;
+    ULONG aid;
+    NTSTATUS exchangeStatus;
+    NTSTATUS cleanupStatus;
+} NcmStationAttempt;
+// Accepts one station lifecycle command at a time. The callback runs once
+// on the worker after success, failure, or cancellation during shutdown.
+_IRQL_requires_max_(DISPATCH_LEVEL)
+NTSTATUS NcmIpcrWorkerQueueStation(NcmIpcrDiagnosticWorker *worker,
+                                  NcmStationTask task, const UCHAR *mac,
+                                  ULONG scanTimeMs, const NcmWdiStationTarget *target,
+                                  NcmStationAttempt *attempt,
+                                  NcmWmiStationComplete complete, PVOID context);
+_IRQL_requires_max_(DISPATCH_LEVEL)
+VOID NcmIpcrWorkerAbortScan(NcmIpcrDiagnosticWorker *worker);
 // Nonblocking: STATUS_PENDING means running; STATUS_SUCCESS means *workerStatus
 // is the completed thread's result. Caller serializes this with StopAndJoin.
 _IRQL_requires_(PASSIVE_LEVEL)
@@ -666,14 +694,14 @@ NTSTATUS NcmBootResourcesBringupQmi(NcmBootResources *resources,
                                     PDEVICE_OBJECT pdo, PDRIVER_OBJECT driver,
                                     volatile LONG *stopFlag, NcmProbeDump *dump,
                                     NcmRddmEvidence *rddm,
-                                    NcmQmiWireEvidence *wire);
+                                    NcmQmiWireEvidence *wire, BOOLEAN reserveWlfwArena);
 
 // Diagnostic WMI/HTT setup, scan and vdev cycle; not a persistent WDI service.
 // Caller must serialize all access and must not have an IPCR worker active.
 _IRQL_requires_(PASSIVE_LEVEL)
 NTSTATUS NcmBootResourcesProbeWmi(NcmBootResources *resources,
                                   volatile LONG *stopFlag, NcmProbeDump *dump,
-                                  NcmQmiWireEvidence *wire);
+                                  NcmQmiWireEvidence *wire, BOOLEAN quickStartup);
 
 enum {
     NcmProbeFinalStatus = 0,

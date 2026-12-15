@@ -50,6 +50,26 @@ int main(void)
         assert(!NcmWdiCheckPskCcmpCore(params, sizeof(params), &out));
         params[26] = 'A';
         assert(NcmWdiCheckPskCcmpCore(params, sizeof(params), &out) != 0);
+        {
+            uint8_t task[sizeof(params) + 42 + sizeof(beacon)];
+            NcmWdiStationTarget target;
+            uint8_t *candidate = task + sizeof(params);
+            params[26] = 'a';
+            Put16(beacon + 32, 100);
+            memcpy(task, params, sizeof(params));
+            memcpy(candidate, f, 42);
+            memcpy(candidate + 42, beacon, sizeof(beacon));
+            Put32(candidate + 34, 1);
+            Put16(candidate + 40, sizeof(beacon));
+            Put16(candidate + 2, 38 + sizeof(beacon));
+            assert(!NcmWdiSelectPskCcmp(task, sizeof(task), &target));
+            assert(target.frequency == 2447 && target.beaconInterval == 100);
+            assert(target.ssidBytes == 3 && !memcmp(target.ssid, "abc", 3));
+            assert(!memcmp(target.bssid, out.bssid, sizeof(target.bssid)));
+            assert(NcmWdiSelectPskCcmp(task, sizeof(task) - 1, &target) != 0);
+            task[26] = 'A';
+            assert(NcmWdiSelectPskCcmp(task, sizeof(task), &target) != 0);
+        }
         params[26] = 'a'; params[11] = 1; /* MFP not implemented. */
         assert(NcmWdiCheckPskCcmpCore(params, sizeof(params), &out) != 0);
         params[11] = 0; Put32(params + 49, 2); /* Wrong cipher. */

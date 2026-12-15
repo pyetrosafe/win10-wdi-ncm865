@@ -75,53 +75,34 @@ NTSTATUS NcmWlfwAllocateMemory(NcmWlfwMemory *memory)
         return STATUS_SUCCESS;
     }
 
-    // Allocate the same requested regions in reverse order to perturb their
-    // physical placement; replies remain indexed in firmware-request order.
-    for (i = memory->count; i-- > 0;) {
+    // Allocate each region independently in firmware-request order.
+    for (i = 0; i < memory->count; ++i) {
         const NcmWlfwMemRequest *request = &memory->request[i];
-        // Diagnostic perturbation: reserve one extra aligned guard region
-        // ahead of the firmware-visible range. Keep the advertised size
-        // unchanged and the entire range within the driver's allocation.
-        SIZE_T bytes = (SIZE_T)request->size + 2 * NcmWlfwAlignment;
+        SIZE_T bytes = (SIZE_T)request->size + NcmWlfwAlignment - 1;
         PHYSICAL_ADDRESS physical;
-        PHYSICAL_ADDRESS regionHighest = highest;
         ULONGLONG aligned;
         PVOID block;
 
-        // Two consecutive failures used 0x82e70000 for segment 0, while
-        // many recent successes used 0x83e80000. Avoid reusing that exact
-        // neighborhood as a diagnostic experiment, not as a hardware rule.
-        lowest.QuadPart = i == 0 ? 0x82e80000 : 0;
-        if (i == 1 && memory->count == 2)
-            regionHighest.QuadPart = 0xbfffffff;
-        // Diagnostic: observed successful two-segment boots placed segment
-        // zero above segment one; the recurrent RESPOND_MEM assertions
-        // placed it below. Preserve that ordering without assuming exact
-        // physical addresses or publishing memory outside our allocations.
-        if (i == 0 && memory->count == 2 && memory->address[1]) {
-            ULONGLONG end = memory->address[1] + memory->request[1].size;
-            if (end < memory->address[1] || end > (ULONGLONG)highest.QuadPart) {
-                NcmWlfwFreeMemory(memory);
-                return STATUS_INSUFFICIENT_RESOURCES;
-            }
-            if (end > (ULONGLONG)lowest.QuadPart)
-                lowest.QuadPart = (LONGLONG)end;
-        }
-        if (!request->size || request->size > (ULONG)(bytes - 2 * NcmWlfwAlignment)) {
+        if (!request->size || bytes < request->size) {
+            memory->failedRegion = i + 1;
+            memory->allocationFailure = NcmWlfwFailureSize;
             NcmWlfwFreeMemory(memory);
             return STATUS_INVALID_PARAMETER;
         }
-        block = MmAllocateContiguousMemorySpecifyCache(bytes, lowest, regionHighest,
+        block = MmAllocateContiguousMemorySpecifyCache(bytes, lowest, highest,
                                                        boundary, MmNonCached);
         if (!block) {
+            memory->failedRegion = i + 1;
+            memory->allocationFailure = NcmWlfwFailureContiguousAllocation;
             NcmWlfwFreeMemory(memory);
             return STATUS_INSUFFICIENT_RESOURCES;
         }
         physical = MmGetPhysicalAddress(block);
         aligned = ((ULONGLONG)physical.QuadPart + (NcmWlfwAlignment - 1)) &
                   ~((ULONGLONG)NcmWlfwAlignment - 1);
-        aligned += NcmWlfwAlignment;
         if (aligned + request->size > (ULONGLONG)physical.QuadPart + bytes) {
+            memory->failedRegion = i + 1;
+            memory->allocationFailure = NcmWlfwFailureAlignment;
             MmFreeContiguousMemorySpecifyCache(block, bytes, MmNonCached);
             NcmWlfwFreeMemory(memory);
             return STATUS_INSUFFICIENT_RESOURCES;

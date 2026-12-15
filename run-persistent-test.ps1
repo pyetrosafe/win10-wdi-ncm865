@@ -81,7 +81,10 @@ $openRaw = Get-ItemPropertyValue -LiteralPath $keyPath -Name 'Ncm865OpenMetrics'
 if ($openRaw -is [byte[]] -and
     (($openRaw.Length -eq 12 -and [BitConverter]::ToUInt32($openRaw, 0) -eq 1) -or
      ($openRaw.Length -eq 40 -and [BitConverter]::ToUInt32($openRaw, 0) -eq 2) -or
-     ($openRaw.Length -eq 64 -and [BitConverter]::ToUInt32($openRaw, 0) -eq 3))) {
+     ($openRaw.Length -eq 64 -and [BitConverter]::ToUInt32($openRaw, 0) -eq 3) -or
+     ($openRaw.Length -eq 76 -and [BitConverter]::ToUInt32($openRaw, 0) -eq 4) -or
+     ($openRaw.Length -eq 84 -and [BitConverter]::ToUInt32($openRaw, 0) -eq 5) -or
+     ($openRaw.Length -eq 92 -and [BitConverter]::ToUInt32($openRaw, 0) -eq 6))) {
     $openFields = [ordered]@{
         Stage = [BitConverter]::ToUInt32($openRaw, 4)
         Status = [BitConverter]::ToUInt32($openRaw, 8)
@@ -95,7 +98,7 @@ if ($openRaw -is [byte[]] -and
         $openFields.RddmStatus = '0x{0:X8}' -f [BitConverter]::ToUInt32($openRaw, 32)
         $openFields.DiscardStatus = '0x{0:X8}' -f [BitConverter]::ToUInt32($openRaw, 36)
     }
-    if ($openRaw.Length -eq 64) {
+    if ($openRaw.Length -ge 64) {
         $openFields.QmiSent = [BitConverter]::ToUInt32($openRaw, 40)
         $openFields.MemReady = [BitConverter]::ToUInt32($openRaw, 44)
         $openFields.AssertFound = [BitConverter]::ToUInt32($openRaw, 48)
@@ -104,6 +107,19 @@ if ($openRaw -is [byte[]] -and
             $openFields.AssertCaller = '0x{0:X8}' -f [BitConverter]::ToUInt32($openRaw, 56)
             $openFields.AssertLine = [BitConverter]::ToUInt32($openRaw, 60)
         }
+    }
+    if ($openRaw.Length -ge 76) {
+        $openFields.MemAllocStatus = '0x{0:X8}' -f [BitConverter]::ToUInt32($openRaw, 64)
+        $openFields.MemFailedRegion = [BitConverter]::ToUInt32($openRaw, 68)
+        $openFields.MemAllocationFailure = [BitConverter]::ToUInt32($openRaw, 72)
+    }
+    if ($openRaw.Length -ge 84 -and [BitConverter]::ToUInt32($openRaw, 76)) {
+        $openFields.InitialWlfwFailure = '0x{0:X8}' -f [BitConverter]::ToUInt32($openRaw, 76)
+        $openFields.RetryResetStatus = '0x{0:X8}' -f [BitConverter]::ToUInt32($openRaw, 80)
+    }
+    if ($openRaw.Length -eq 92) {
+        $openFields.InitialExecEnv = [BitConverter]::ToUInt32($openRaw, 84)
+        $openFields.BootRecoveryStatus = '0x{0:X8}' -f [BitConverter]::ToUInt32($openRaw, 88)
     }
     $openMetrics = [pscustomobject]$openFields
 }
@@ -135,14 +151,24 @@ $oidMetrics = $null
 $oidRaw = Get-ItemPropertyValue -LiteralPath $keyPath -Name 'Ncm865OidMetrics' -ErrorAction SilentlyContinue
 if ($oidRaw -is [byte[]] -and
     (($oidRaw.Length -eq 24 -and [BitConverter]::ToUInt32($oidRaw, 0) -eq 2) -or
-     ($oidRaw.Length -eq 28 -and [BitConverter]::ToUInt32($oidRaw, 0) -eq 3))) {
+     ($oidRaw.Length -eq 28 -and [BitConverter]::ToUInt32($oidRaw, 0) -eq 3) -or
+     ($oidRaw.Length -eq 36 -and [BitConverter]::ToUInt32($oidRaw, 0) -eq 4) -or
+     ($oidRaw.Length -eq 60 -and [BitConverter]::ToUInt32($oidRaw, 0) -eq 5))) {
     $oidMetrics = [pscustomobject]@{
         CapabilitiesCalls = [BitConverter]::ToUInt32($oidRaw, 4)
         CapabilitiesStatus = '0x{0:X8}' -f [BitConverter]::ToUInt32($oidRaw, 8)
         FirstUnsupportedOid = '0x{0:X8}' -f [BitConverter]::ToUInt32($oidRaw, 12)
         TalInitStatus = '0x{0:X8}' -f [BitConverter]::ToUInt32($oidRaw, 16)
         TalApiRevision = [BitConverter]::ToUInt32($oidRaw, 20)
-        TalStartCalls = if ($oidRaw.Length -eq 28) { [BitConverter]::ToUInt32($oidRaw, 24) }
+        TalStartCalls = $(if ($oidRaw.Length -ge 28) { [BitConverter]::ToUInt32($oidRaw, 24) })
+        AdapterConfigStatus = $(if ($oidRaw.Length -ge 36) { '0x{0:X8}' -f [BitConverter]::ToUInt32($oidRaw, 28) })
+        UnsupportedConfigTlv = $(if ($oidRaw.Length -ge 36) { '0x{0:X4}' -f [BitConverter]::ToUInt32($oidRaw, 32) })
+        ResetOidCalls = $(if ($oidRaw.Length -eq 60) { [BitConverter]::ToUInt32($oidRaw, 36) })
+        ResetOidStatus = $(if ($oidRaw.Length -eq 60) { '0x{0:X8}' -f [BitConverter]::ToUInt32($oidRaw, 40) })
+        ResetRequestType = $(if ($oidRaw.Length -eq 60) { [BitConverter]::ToUInt32($oidRaw, 44) })
+        ResetUnsupportedTlv = $(if ($oidRaw.Length -eq 60) { '0x{0:X4}' -f [BitConverter]::ToUInt32($oidRaw, 48) })
+        ResetCompletionCalls = $(if ($oidRaw.Length -eq 60) { [BitConverter]::ToUInt32($oidRaw, 52) })
+        ResetCompletionStatus = $(if ($oidRaw.Length -eq 60) { '0x{0:X8}' -f [BitConverter]::ToUInt32($oidRaw, 56) })
     }
 }
 

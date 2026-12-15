@@ -11,6 +11,13 @@ int main(void)
                         (2472u << 16) | 2402, (20u << 16) | 40, 0};
     assert(NcmWmiRegAllows((const uint8_t *)event, sizeof(event), 2412, &power) == 0);
     assert(power == 20);
+    assert(NcmWmiRegAllowsStaTx((const uint8_t *)event, sizeof(event), 2412, &power) == 0);
+    event[22] = 1u << 1;
+    assert(NcmWmiRegAllows((const uint8_t *)event, sizeof(event), 2412, &power) == 0);
+    assert(NcmWmiRegAllowsStaTx((const uint8_t *)event, sizeof(event), 2412, &power) != 0);
+    event[22] = 1u << 11;
+    assert(NcmWmiRegAllowsStaTx((const uint8_t *)event, sizeof(event), 2412, &power) != 0);
+    event[22] = 0;
     for (i = 0; i < NcmScanChannels; ++i) {
         assert(NcmWmiRegAllows((const uint8_t *)event, sizeof(event), 2412 + i * 5, &p[i]) == 0);
         assert(p[i] == 20);

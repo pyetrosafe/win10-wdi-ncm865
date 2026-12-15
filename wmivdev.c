@@ -27,6 +27,18 @@ int NcmWmiBuildPassiveVdevStart(uint32_t *out, uint32_t words,
     return 0;
 }
 
+int NcmWmiBuildStaVdevStart(uint32_t *out, uint32_t words,
+                             uint32_t frequency, uint32_t powerHalfDbm,
+                             uint32_t beaconInterval, uint32_t dtim,
+                             uint32_t chains)
+{
+    if (NcmWmiBuildPassiveVdevStart(out, words, frequency, powerHalfDbm,
+                                    beaconInterval, dtim, chains))
+        return -1;
+    out[33] &= ~0x80u;
+    return 0;
+}
+
 static uint32_t NcmVdevLe32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |

@@ -11,4 +11,9 @@ int NcmWmiBuildPassiveVdevStart(uint32_t *out, uint32_t words,
                                 uint32_t frequency, uint32_t powerHalfDbm,
                                 uint32_t beaconInterval, uint32_t dtim,
                                 uint32_t chains);
+/* Caller must first validate a TX-permitted channel with the firmware rules. */
+int NcmWmiBuildStaVdevStart(uint32_t *out, uint32_t words,
+                             uint32_t frequency, uint32_t powerHalfDbm,
+                             uint32_t beaconInterval, uint32_t dtim,
+                             uint32_t chains);
 #endif

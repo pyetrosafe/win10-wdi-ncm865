@@ -1,6 +1,12 @@
 ## Estado Executivo Atual (Handoff)
 
-- **Versão Atual:** `v0.100.46` — instalação/reinício 0, MHI/comando 0, QMI 3 enviados/3 respondidos. A abertura parou ao preparar `RESPOND_MEM` (`0xC000009A`, recursos insuficientes), antes de enviar o pedido. Descarte/reset/liberação 0; PnP código 10 após reativação. Sem sessão WDI ou Wi-Fi.
+- **v0.100.56 em hardware:** após desligamento completo e corte de alimentação, a NCM865 voltou ao PCIe. O Windows carregou a v0.100.56 com PnP código 0, QMI 28/28, abertura etapa 6 e sem retry WLFW. Uma chamada explícita a `WlanScan` retornou 0 e o cache WLAN passou a mostrar três redes. Interface desconectada e sem gateway.
+- **v0.100.62 em hardware após UEFI Off → Auto:** a NCM865 voltou ao PCIe. O teste da v0.100.61 reproduziu Código 10 em `EXECENV=2` antes da abertura. A v0.100.62 foi instalada e permanece em Código 0. A varredura retornou `NDIS_STATUS_REQUEST_ABORTED` e zero redes, tanto durante o reinício PnP pendente quanto após encerrar o coletor e o utilitário. Não houve associação.
+- **v0.100.60 em hardware:** após corte de alimentação, PCIe presente, PnP código 0, WLAN em execução, etapa de abertura 6 e QMI 28/28. A resposta imediata de scan segue o esquema `WDI_SCAN_RESULTS` do WDK 19041, mas a notificação ACM ainda retornou `NDIS_STATUS_REQUEST_ABORTED` e zero redes no cache.
+- **v0.100.51–0.100.52 em hardware:** QMI 28/28, `MEM_READY=1`, abertura etapa 6/status 0, configuração WDI 0 e TAL iniciou. A primeira rejeição passou a `OID_WDI_TASK_CREATE_PORT` (`0xE440000C`). A v0.100.52 confirmou o mesmo ponto com janela de observação CE2 de 1 s na abertura normal. PnP código 10.
+- **v0.100.57 após corte de alimentação:** o Windows carregou o binário da v0.100.57, com PCIe presente, PnP código 0 e WLAN AutoConfig em execução. Uma varredura explícita retornou a notificação de falha `0xC001000C` (`NDIS_STATUS_REQUEST_ABORTED`), com os dois rádios ativos e zero redes no cache. A atualização a quente para v0.100.59 expirou em `Query-remove`.
+- **v0.100.54 em hardware:** a primeira abertura falhou em WLFW (`0xC0000185`). Após reativar, a abertura chegou à etapa 6 e o Windows apresentou uma interface WLAN com PnP código 0, desconectada, sem redes no cache e sem gateway. Create STA passou no caminho de inicialização; a exclusão em hardware ainda não foi comprovada.
+- **v0.100.55–0.100.56:** a v0.100.55 tenta uma segunda alocação WLFW após reset confirmado. A atualização expirou em `Query-remove`. A v0.100.56 está compilada, assinada e no repositório de drivers. No teste pós-reinício, a NCM865 apareceu apenas como instância histórica (`CM_PROB_PHANTOM`), sem dispositivo PCIe presente para carregar o driver.
 - **Pacote v0.100.30:** contadores após join registraram 400 lotes CE2, 14 conclusões e 14 repostagens no worker. Não comprova wrap, concorrência, falha de reset, indicação WDI ou tráfego.
 - **Pacote v0.100.23:** evidência redigida validada: WMI INIT e ECHO pós-init 0; espera CE2 30.184 ms, 46 eventos, status 0 e ECHO confirmado. Start/stop/delete vdev individuais 0; o status agregado `0x103` é atribuído deliberadamente após o caminho de scan, não propagado do ciclo CE2. Não comprova serviço WDI, wrap nem conectividade.
 - **Pacote v0.100.28:** teste físico Lifecycle no mesmo proprietário: DP/CE/HTT, WMI INIT/ECHO, scan e start/stop/delete vdev com status 0; espera CE2 30.172 ms, 43 eventos e ECHO confirmado. Worker IPCR e reset também concluíram no caminho normal; não há WDI persistente, associação ou tráfego.
@@ -54,8 +60,6 @@
 - **Fonte posterior não instalada:** criação do conjunto de recursos e mapeamento MHI agrupados em construtor sem publicação DMA; `build.cmd` passou. Não implementa abertura WDI persistente.
 - **Fonte posterior não instalada:** desmontagem dos recursos centralizada em rotina que conserva alocações se a posse DMA permanecer pendente. Build e teste offline da guarda passaram; rotina não exercitada no hardware.
 - **Fonte posterior não instalada:** sonda enfileirada verifica parada após adquirir rundown e não inicia leitura de hardware se já estiver cancelada; build passou. Não cobre remoção que ocorra depois dessa verificação.
-- **Fonte posterior não instalada:** serializador e parser de conclusão TX de gerenciamento rejeitam identificador zero, conforme o controle de posse local; testes offline e build passaram. Não há TX integrado ao hardware.
-- **Fonte posterior não instalada:** reset, espera e confirmação de posse DMA agrupados em `NcmBootResourcesStop`; build e teste offline da guarda passaram. A rotina ainda não é usada por fechamento WDI nem testada em hardware.
 - **O que já está validado (hardware, v0.99.4 e v0.100.7):**
   - Identificação PCI/BAR0 e leitura de registradores BHI/MHI em hardware real.
   - Preparação nativa de `wlanfw20.mbn` via common buffers DMA e pulso de reset global do SoC.
@@ -68,14 +72,10 @@
   - `build.cmd` compila e liga os dois módulos; todos os 16 testes offline passam.
 - **Novo em `v0.100.1` (offline):** serialização WMI de associação de peer legada e de TX de gerenciamento, validação de conclusão, estado de posse DMA por descritor e parser limitado de candidato WDI. A resposta de associação verifica limites HTC/TLV. As capturas são apagadas antes da persistência; o coletor rejeita formato antigo. Os testes passaram; nenhum comando novo foi enviado ao hardware.
 - **Próximo Passo Imediato:**
-  - Trabalho pausado a pedido do usuário. Ao retomar, identificar qual restrição da alocação separada retornou `0xC000009A` antes de ensaiar outra configuração.
-  - Validar cancelamento, remoção concorrente, wrap e falhas de reset.
-  0. Resolver ou contornar com segurança a falha intermitente em `RESPOND_MEM`
-     antes de confiar em novos testes físicos.
-  1. Complementar `WMI_PEER_ASSOC_COMPLETE` com capacidades negociadas e encadear peer → assoc → vdev up.
-  2. Ligar os quadros de `dot11assoc.c` ao TX WMI, mantendo o DMA até conclusão ou reset, e tratar respostas.
-   3. Implementar porta e fluxo de quadros TAL TX/RX sobre a sessão persistente.
-  4. Só depois: chaves PTK/GTK, autorização do peer e tráfego.
+  - Instrumentar admissão, publicação WMI e conclusão da varredura na sessão ativa. Coletar o primeiro resultado de abertura antes de solicitar outro ciclo PnP.
+  - Em rede própria de 2,4 GHz, validar o TX de gerenciamento, autenticação e associação WPA2-PSK/CCMP pela porta WDI.
+  - Negociar capacidades para `WMI_PEER_ASSOC_COMPLETE` e `VDEV_UP`; implementar EAPOL e quadros TAL TX/RX, chaves PTK/GTK e autorização do peer.
+  - Verificar DHCP e tráfego pela NCM865, além de falhas de boot WLFW, reset, remoção concorrente e wrap.
 - **Bloqueio conhecido:** sem elevação não é possível instalar/rodar o pacote. O Windows 10 não possui `wificx.sys`, logo o driver OEM (build 22000+) não serve e o port WDI 1.x continua obrigatório.
 
 ---
@@ -1827,3 +1827,69 @@ nem testado em hardware.
 **v0.100.46 — comparação WLFW:** abertura persistente usa o ramo existente de alocação contígua por segmento durante RESPOND_MEM; a sonda independente mantém a arena. Imagem do firmware e formato QMI mantidos; teste de limites DMA, build, assinatura e Inf2Cat passaram. Hipótese de efeito da alocação ainda sem teste físico.
 
 **v0.100.46 — último teste antes da pausa:** instalação/reinício 0, MHI/comando 0; QMI etapa 3, três pedidos enviados e três respostas. A preparação de RESPOND_MEM retornou 0xC000009A antes de publicar a resposta; MEM_READY=0, sem captura RDDM ou métricas de OID/fechamento. Descarte 0; código PnP 10 após reativação. Firmware e regdb idênticos aos da v0.100.45. Testes offline de limites DMA, guarda de reset e serializador WDI passaram; sem associação, IP ou tráfego pela NCM865. Nenhum novo teste físico após este resultado.
+
+**v0.100.47 — diagnóstico e teste físico:** métrica de abertura revisão 4 registra o status de alocação WLFW, índice da região e etapa de falha. Build, assinatura e Inf2Cat passaram. Instalação/reinício 0; a chamada de alocação contígua da região 1 falhou com `0xC000009A`. MHI/comando 0, QMI 3/3, `RESPOND_MEM` ausente, descarte 0 e PnP código 10.
+
+**v0.100.48 — pacote de comparação:** cada região volta a usar a faixa inteira abaixo de 4 GiB, em ordem de solicitação, com espaço adicional suficiente para alinhar o início a 64 KiB. A arena da sonda independente continua disponível. Firmware e regdb iguais aos da v0.100.46. Build, assinatura, Inf2Cat e testes `test-wlfwrange.cmd`, `test-resetguard.cmd` e `test-wdicaps.cmd` passaram.
+
+**v0.100.48 — teste físico:** instalação/reinício 0, QMI 28/28, `MEM_READY=1`, abertura etapa 6/status 0. Uma consulta de capacidades e uma chamada de início do TAL. Primeira rejeição `OID_WDI_SET_ADAPTER_CONFIGURATION` (`0xE4400055`). Join/reset/liberação 0, PnP código 10. Sem associação ou tráfego.
+
+**v0.100.49 — configuração WDI:** handler para `OID_WDI_SET_ADAPTER_CONFIGURATION` valida limites dos TLVs e responde com o mesmo cabeçalho de transação. O mapa de barras é processado pelo Windows, conforme a documentação do OID. Build, assinatura e Inf2Cat passaram.
+
+**v0.100.49 — teste físico:** QMI 28/28, `MEM_READY=1`, abertura etapa 6, join e liberação 0. O OID de configuração continuou como primeira rejeição. PnP código 10.
+
+**v0.100.50 — diagnóstico:** a métrica do OID revisão 4 registra status e tipo do TLV recusado, sem persistir seu conteúdo. Build, assinatura, Inf2Cat, parser do coletor e 26 testes offline passaram. Na abertura física, QMI 28/28, `MEM_READY=1`, etapa 6/status 0. A configuração retornou `0xC00000BB` no TLV `0x00B1`.
+
+**v0.100.51 — configuração WDI:** aceita o campo de detecção de perda de alcance (`0x00B1`, UINT32) e valida a lista de bandas proibidas; rejeita uma configuração que proíba a única banda anunciada. Ainda não há monitor de alcance para estação associada. Build, assinatura e Inf2Cat passaram.
+
+**v0.100.51 e v0.100.52 — testes físicos:** QMI 28/28, `MEM_READY=1`, abertura etapa 6/status 0, configuração WDI aceitou e a primeira rejeição avançou para `OID_WDI_TASK_CREATE_PORT`. PnP código 10 e release 0. A v0.100.52 reduziu a espera CE2 na abertura normal de 30 s para 1 s, manteve as confirmações e passou a somente indicar BSS de uma porta WDI registrada.
+
+**v0.100.53 — ECHO no caminho persistente:** nova troca depois do descarte do vdev da sonda verifica consumo CE3 e resposta CE2 antes de publicar a abertura. Build, assinatura e Inf2Cat passaram. Uma abertura física parou no QMI com `0xC0000185`; após reativação houve QMI 28/28, etapa 6 e rejeição em `OID_WDI_TASK_CREATE_PORT`, o que exercitou o novo ECHO.
+
+**v0.100.54 — porta STA:** recebe tarefas WDI, enfileira um comando de porta por vez no worker e preserva a transação na indicação de conclusão. Create espera consumo CE3; delete exige consumo CE3 e o evento do firmware. Pluga a porta criada à indicação BSS. Build, assinatura e Inf2Cat passaram. Associação, chaves e quadros TAL continuam pendentes.
+
+**v0.100.54 — teste físico:** a abertura medida registrou QMI 4 enviados/3 respondidos, `MEM_READY=0`, RDDM com asserção 2137 e reset/liberação 0. Depois da reativação, a abertura chegou à etapa 6, PnP código 0 e o serviço WLAN reconheceu a interface desconectada. A consulta do cache WLAN retornou zero redes e a interface não tinha gateway. Criar a porta foi exercitado no caminho normal. A exclusão ainda requer observação física.
+
+**v0.100.55 — recuperação WLFW:** após falha específica ao negociar a memória, tenta uma vez com a arena reservada antes do boot, após confirmar reset e liberação do proprietário anterior. Registra a falha inicial e o resultado do reset. Build, assinatura, Inf2Cat e parser do coletor passaram. A instalação configurou o novo INF, mas o SetupAPI parou em `Query-remove` da instância ativa. A troca efetiva do binário e a recuperação continuam pendentes.
+
+**v0.100.56 — varredura WDI:** pacote compilado e assinado. Encaminha pedidos compatíveis de varredura passiva de 2,4 GHz para o worker WMI, indica BSS ao Windows e aguarda evento de conclusão para a sessão; o caminho de aborto da tarefa ainda está pendente. TAL confirma a parada das filas vazias. Hardware ainda pendente pela operação PnP anterior.
+
+**Preparação do reinício:** a atualização da v0.100.55 expirou no SetupAPI com `0xCFFFFFFF`; o log indicou necessidade de reiniciar o dispositivo. A v0.100.56 foi adicionada ao repositório de drivers sem solicitar outra remoção da instância. Após autorização do usuário, foi agendado um teste único da v0.100.56 após o reinício, com registro em `build/test-0.100.56/post-restart-result.json`. O teste conta redes sem registrar nomes.
+
+**v0.100.56 — tentativa pós-reinício:** o teste único terminou com `InstallExit=0` e `device missing`. A instância histórica ficou `CM_PROB_PHANTOM` e a porta downstream PCIe estava presente, sem filhos ativos. Nova detecção PnP e reinício da porta dedicada (retorno 0) mantiveram a NCM865 ausente. Não houve carga do miniport, varredura ou tráfego nessa tentativa.
+
+**v0.100.56 — teste físico após corte de alimentação:** PCIe voltou e o Windows carregou a v0.100.56 com PnP código 0. QMI 28/28, etapa 6, sem tentativa alternativa WLFW. Pedido explícito `WlanScan` retornou sucesso; consulta após 7 s contou três redes sem gravar nomes. Interface desconectada e sem gateway. Enumeração, abertura, porta STA e varredura WDI estão demonstradas neste boot.
+
+**v0.100.57 — sonda de associação:** seleciona candidato WPA2-PSK/CCMP em memória, aplica as regras do rádio para TX, cria o peer, inicia o vdev, envia autenticação e associação e exige conclusão de DMA e resposta 802.11. Para a sonda, para o vdev e exclui o peer em seguida; não mantém associação sem EAPOL e chaves. Registra somente estágios, status e presença de AID. Build e assinatura passaram. A instalação expirou durante `Query-remove`; associação ainda não testada em hardware.
+
+**v0.100.58–0.100.59 — transição PnP e scan:** envio de gerenciamento no canal do vdev, fechamento WDI enfileirado, chave de métricas aberta antes do fechamento e cancelamento de scan correlacionado pela transação WDI e ID do scan. Ambos os pacotes compilaram e foram assinados. A v0.100.59 entrou no Driver Store, com teste físico pendente. A parada administrativa do WLAN AutoConfig, tentada com a Wi-Fi desconectada durante o travamento PnP, permaneceu pendente. Não foi confirmada uma causa para a falha de remoção.
+
+**v0.100.57 — teste após desligamento completo:** PCIe voltou e PnP código 0; a versão do binário configurado correspondia à v0.100.57. WLAN AutoConfig voltou a executar. `WlanScan` aceitou o pedido, mas a notificação ACM final retornou `NDIS_STATUS_REQUEST_ABORTED`. Rádio hardware e software ativados, zero redes no cache e nenhuma tentativa de associação. A reenumeração restaurou a interface e conservou o pacote selecionado na tentativa de atualização anterior.
+
+**v0.100.60 — contrato WDI de scan:** o WDK 19041 define resultado imediato `WDI_SCAN_RESULTS` somente com `WDI_MESSAGE_HEADER`; o driver agora aceita esse tamanho de buffer e retorna o cabeçalho, além de mapear cancelamento para `NDIS_STATUS_REQUEST_ABORTED`. Build, assinatura e Inf2Cat passaram. A diferença do esquema é observada; a causa do abort na v0.100.57 ainda precisa de teste em hardware.
+
+**v0.100.59–0.100.60 — atualização:** o PnP da v0.100.59 expirou em 242 s com `0xCFFFFFFF`. A v0.100.60 foi adicionada ao Driver Store. A seleção pelo SetupAPI com flags de reinício posterior registrou erro de acesso em uma etapa, mas o Windows passou a reportar a v0.100.60 e o caminho da imagem do serviço aponta para um binário com o mesmo hash do pacote. A conclusão da operação e o carregamento no kernel ainda precisam de confirmação. Os 26 testes offline passaram.
+
+**v0.100.60 — teste após corte de alimentação:** o Windows carregou o pacote, PnP código 0, WLAN em execução, abertura etapa 6 e QMI 28/28. `WlanScan` retornou zero na solicitação, mas a notificação ACM de falha retornou `0xC001000C`. Cache WLAN com zero redes; associação e tráfego não foram exercitados. O ajuste de tamanho da resposta, sozinho, não resolveu a falha.
+
+**v0.100.61 — reset STA:** a métrica de OIDs disponível apontou `OID_WDI_TASK_DOT11_RESET` como primeira rejeição. O novo handler valida os TLVs de reset e MAC, enfileira o ciclo WMI de excluir/recriar o vdev e emite conclusão WDI com o ID da transação. Build, assinatura, Inf2Cat e adição ao Driver Store passaram. Ainda é hipótese que resolver o OID afete o aborto do scan. A inspeção de `WdiWiFi.sys` confirmou que `CScanJob::OnJobStarted` também pode gerar `0xC001000C` antes de enviar um scan se o job já estiver cancelado; o ponto efetivo precisa de evidência do miniport.
+
+**v0.100.60 — reinício do adaptador:** `pnputil /restart-device` continuou pendente por 269 s e o processo de teste foi encerrado. A métrica de fechamento permaneceu idêntica à anterior. A v0.100.61 está apenas no Driver Store; os 26 testes offline passaram e o Windows carregava a v0.100.60 nesta medição.
+
+**v0.100.61 — seleção:** a atualização a quente expirou em 242 s com `0xCFFFFFFF`. A seleção pelo SetupAPI para o próximo boot registrou `0x00000005` numa etapa, mas a propriedade do dispositivo passou a 0.100.61.0 e o caminho da imagem do serviço correspondeu ao SHA-256 do pacote. Encerrei o utilitário que continuava pendente e reconfirmei a seleção. WLAN AutoConfig permaneceu em execução. Carregamento e scan seguem pendentes após desligamento completo.
+
+**v0.100.61 — boot após desligamento completo:** WLAN AutoConfig em execução e boot tipo 0. NCM865 ausente no PCIe, apenas instância histórica em código 45. A última chegada registrada antecede o boot atual. Porta downstream presente e sem filhos ativos. Rescan PnP, reinício da porta dedicada e novo rescan retornaram 0, sem reenumerar a placa. A seleção do pacote e o hash do serviço ficaram corretos; reset WDI, scan e associação não foram exercitados.
+
+**v0.100.61 — reaparecimento após UEFI Off → Auto:** dispositivo PCIe presente com v0.100.61 e Código 10 (`0xC0000001`). WLAN AutoConfig em execução. Métrica disponível etapa 6 e QMI 28/28; fechamento/OID podem ser anteriores. Build, assinatura, Inf2Cat e parser do coletor da v0.100.62 foram preparados para distinguir chegada, rejeição e conclusão de `OID_WDI_TASK_DOT11_RESET` com métricas escalares.
+
+**v0.100.61 — nova medição elevada:** o pacote já estava associado (instalador 259), reinício PnP 0, código 10 após abertura e reativação. Limpeza anterior das métricas comprovou ausência de registros novos de abertura, fechamento e OID. BHI acessível, versão 2.0 e `EXECENV=2` (AMSS), enquanto o gate de abertura exigia `EXECENV=0`. A falha dessa execução precedeu o tratamento de reset STA.
+
+**v0.100.62 — recuperação de AMSS na abertura:** quando a abertura encontra BHI 2.0 e AMSS, usa um proprietário temporário sem buffers DMA e o reset já validado para exigir PBL/MHI quiescente antes de iniciar uma nova sessão. Registra estado inicial e resultado da recuperação, além das métricas de solicitação e conclusão do reset WDI. Build, assinatura e Inf2Cat passaram. Teste físico iniciado.
+
+**v0.100.62 — instalação física:** SetupAPI concluiu a associação do pacote e foi observada uma interface WLAN desconectada com PnP código 0. O coletor limpou as métricas do primeiro carregamento antes de solicitar reinício, então não há confirmação de qual ramo da abertura foi exercitado. `WlanScan` foi aceito, mas retornou `0xC001000C` e zero redes enquanto o reinício PnP estava pendente.
+
+**v0.100.62 — após o teste de reinício:** o comando continuava pendente após 271 s. Encerrei o coletor e o utilitário PnP identificados pela árvore de processos; não restou processo de teste ativo. O dispositivo conservou Código 0, WLAN AutoConfig em execução e Wi‑Fi desconectado. Um novo `WlanScan` retornou novamente `0xC001000C` e zero redes. O estado do pedido interno de PnP e a origem do cancelamento da varredura permanecem indeterminados.
+
+**Auditoria do plano:** a v0.100.62 foi reconfirmada no Windows 10 com a NCM865 presente e Código 0. Marquei detecção e ativação. A varredura teve sucesso na v0.100.56, mas ficou aberta pela regressão nas versões atuais. Associação e internet seguem abertas. Como o repositório Git começa em `win10`, mantenho uma cópia versionada de `PLAN.md` ali, sincronizada com a raiz do workspace.
+
+**Baseline auditada:** build WDK, 26 testes C e dois testes Python passaram. O INF original na raiz declara build 22000 como piso; o trabalho permanece no miniport WDI para o Windows 10.

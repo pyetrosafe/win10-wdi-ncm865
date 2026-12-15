@@ -28,6 +28,18 @@ int main(void)
     assert(b.ssidBytes == 2 && !memcmp(b.ssid, "ab", 2));
     assert(b.frequency == 2412 && b.channel == 1 && b.rssi == -60);
     assert(b.beaconInterval == 100 && b.capabilities == 0x11);
+    {
+        NcmMgmtRx frame;
+        packet[0] = 0xb0;
+        put32(rx + 16, 30);
+        assert(NcmWmiParseMgmtRx(f, sizeof(f), &frame) == 0);
+        assert(frame.offset == 88 && frame.bytes == 30 && frame.frequency == 2412);
+        assert(NcmWmiParseBeacon(f, sizeof(f), &b) != 0);
+        packet[0] = 0x08;
+        assert(NcmWmiParseMgmtRx(f, sizeof(f), &frame) != 0);
+        packet[0] = 0x80;
+        put32(rx + 16, 40);
+    }
     packet[37] = 3;
     assert(NcmWmiParseBeacon(f, sizeof(f), &b) != 0);
     packet[37] = 2; packet[16] = 1;

@@ -14,7 +14,8 @@ static VOID NcmTxAbort(TAL_TXRX_HANDLE ctx, WDI_PORT_ID port, WDI_PEER_ID peer,
     UNREFERENCED_PARAMETER(peer);
     if (tal)
         InterlockedIncrement(&tal->txAbortCalls);
-    *status = NDIS_STATUS_NOT_SUPPORTED;
+    // No TX descriptors have been accepted, so the transmit queue is empty.
+    *status = NDIS_STATUS_SUCCESS;
 }
 
 static VOID NcmTxTargetDescInit(TAL_TXRX_HANDLE ctx, PNET_BUFFER_LIST nbl,
@@ -96,7 +97,8 @@ static VOID NcmRxStop(TAL_TXRX_HANDLE ctx, WDI_PORT_ID port, NDIS_STATUS *status
     UNREFERENCED_PARAMETER(port);
     if (tal)
         InterlockedIncrement(&tal->rxStopCalls);
-    *status = NDIS_STATUS_NOT_SUPPORTED;
+    // No receive frames are indicated through the TAL data path yet.
+    *status = NDIS_STATUS_SUCCESS;
 }
 
 static VOID NcmRxFlush(TAL_TXRX_HANDLE ctx, WDI_PORT_ID port)
