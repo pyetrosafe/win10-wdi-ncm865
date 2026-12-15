@@ -1893,3 +1893,5 @@ nem testado em hardware.
 **Auditoria do plano:** a v0.100.62 foi reconfirmada no Windows 10 com a NCM865 presente e Código 0. Marquei detecção e ativação. A varredura teve sucesso na v0.100.56, mas ficou aberta pela regressão nas versões atuais. Associação e internet seguem abertas. Como o repositório Git começa em `win10`, mantenho uma cópia versionada de `PLAN.md` ali, sincronizada com a raiz do workspace.
 
 **Baseline auditada:** build WDK, 26 testes C e dois testes Python passaram. O INF original na raiz declara build 22000 como piso; o trabalho permanece no miniport WDI para o Windows 10.
+
+**v0.100.63 — rastreio da varredura:** provedor ETW registra retorno do OID, rejeições, publicação CE3, eventos de firmware, conclusão WDI e cancelamento. Os eventos carregam só dois escalares de status/detalhe, sem conteúdo dos quadros. Build, assinatura, Inf2Cat e 28 testes passaram. O leitor `tools/read-scan-trace.c` compilou com `cl /W4 /WX tools\read-scan-trace.c advapi32.lib` e decodificou um evento ETW de referência. Atualização física iniciada; a varredura continua aberta no plano.

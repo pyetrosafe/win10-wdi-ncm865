@@ -5,6 +5,18 @@
 #include <ntstatus.h>
 
 typedef struct NcmBootResources NcmBootResources;
+typedef enum {
+    NcmTraceScanOid = 1,
+    NcmTraceScanRejected,
+    NcmTraceScanPublished,
+    NcmTraceScanFirmware,
+    NcmTraceScanResult,
+    NcmTraceScanIndicated,
+    NcmTraceScanAbort
+} NcmWdiTraceEvent;
+
+// Scalar diagnostics only. Never pass an SSID, MAC, or packet buffer.
+VOID NcmTraceWdi(NcmWdiTraceEvent event, ULONG status, ULONG detail);
 VOID NcmBootResourcesWlfwFailure(const NcmBootResources *resources,
                                 ULONG *region, ULONG *reason);
 

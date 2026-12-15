@@ -1339,6 +1339,7 @@ static ULONG NcmProbePassiveScan(NcmMhiContexts *contexts, NcmQmiWireEvidence *w
                 NcmReadLe32(frame + 32) == 0xa000 &&
                 NcmReadLe32(frame + 36) == 0) {
                 ULONG event = NcmReadLe32(frame + 16);
+                NcmTraceWdi(NcmTraceScanFirmware, NcmReadLe32(frame + 20), event);
                 wire->scanEvents++;
                 wire->scanReason = NcmReadLe32(frame + 20);
                 wire->scanLastFrequency = NcmReadLe32(frame + 24);
@@ -4996,6 +4997,8 @@ static NTSTATUS NcmWmiRuntimeCommand(NcmBootResources *resources,
                                     command, payload, words))
                     return STATUS_DEVICE_DATA_ERROR;
                 submitted = TRUE;
+                if (scan)
+                    NcmTraceWdi(NcmTraceScanPublished, 0, tail);
             }
         } else if (*consumer == next) {
             resources->wmiRuntimeTail = next;
@@ -5346,6 +5349,7 @@ static NTSTATUS NcmIpcrWorkerServiceStation(NcmIpcrDiagnosticWorker *worker)
         status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker,
                                       worker->dump, worker->wire, 0x3001,
                                       scan, RTL_NUMBER_OF(scan), &reply);
+        NcmTraceWdi(NcmTraceScanResult, (ULONG)status, (ULONG)reply.scanStarted);
     } else {
         status = NcmProbeStationAssociation(worker);
         if (worker->stationAttempt->cleanupStatus == STATUS_SUCCESS) {

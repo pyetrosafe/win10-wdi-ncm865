@@ -8,6 +8,26 @@
 #include "../wdicaps.h"
 #include "bssindication.h"
 #include <dot11wdi.h>
+#include <evntprov.h>
+
+static const GUID NcmTraceProvider =
+    {0xa12f8651, 0xa479, 0x4c98, {0x81, 0x7c, 0x19, 0x8a, 0x65, 0x54, 0x32, 0x11}};
+static REGHANDLE NcmTraceHandle;
+
+VOID NcmTraceWdi(NcmWdiTraceEvent event, ULONG status, ULONG detail)
+{
+    EVENT_DESCRIPTOR descriptor = {0};
+    EVENT_DATA_DESCRIPTOR data;
+    ULONG values[] = {status, detail};
+    if (!NcmTraceHandle || !EtwProviderEnabled(NcmTraceHandle, 4, 1))
+        return;
+    descriptor.Id = (USHORT)event;
+    descriptor.Version = 1;
+    descriptor.Level = 4;
+    descriptor.Keyword = 1;
+    EventDataDescCreate(&data, values, sizeof(values));
+    (void)EtwWrite(NcmTraceHandle, &descriptor, NULL, 1, &data);
+}
 
 // Close-time evidence: scalars only, safe to persist without redaction.
 typedef struct {
@@ -1105,6 +1125,8 @@ static VOID NcmWdiStationComplete(PVOID context, NTSTATUS status)
     }
     else
         indication.StatusCode = NDIS_STATUS_WDI_INDICATION_SCAN_COMPLETE;
+    if (task == NcmStationScan)
+        NcmTraceWdi(NcmTraceScanIndicated, header.Status, 0);
     indication.StatusBuffer = bytes;
     indication.StatusBufferSize = size;
     NdisMIndicateStatusEx(adapter->handle, &indication);
@@ -1295,6 +1317,12 @@ static NDIS_STATUS NcmWdiResetTask(NcmAdapter *adapter, PNDIS_OID_REQUEST reques
     return NDIS_STATUS_SUCCESS;
 }
 
+static NDIS_STATUS NcmScanReject(NDIS_STATUS status, ULONG detail)
+{
+    NcmTraceWdi(NcmTraceScanRejected, status, detail);
+    return status;
+}
+
 static NDIS_STATUS NcmWdiScanTask(NcmAdapter *adapter, PNDIS_OID_REQUEST request)
 {
     enum {
@@ -1315,71 +1343,71 @@ static NDIS_STATUS NcmWdiScanTask(NcmAdapter *adapter, PNDIS_OID_REQUEST request
     request->DATA.METHOD_INFORMATION.BytesWritten = 0;
     request->DATA.METHOD_INFORMATION.BytesNeeded = 0;
     if (!cursor || input < sizeof(header))
-        return NDIS_STATUS_INVALID_LENGTH;
+        return NcmScanReject(NDIS_STATUS_INVALID_LENGTH, 0);
     if (request->DATA.METHOD_INFORMATION.OutputBufferLength < sizeof(header)) {
         request->DATA.METHOD_INFORMATION.BytesNeeded = sizeof(header);
-        return NDIS_STATUS_BUFFER_TOO_SHORT;
+        return NcmScanReject(NDIS_STATUS_BUFFER_TOO_SHORT, 0);
     }
     RtlCopyMemory(&header, cursor, sizeof(header));
     if (header.PortId != 0)
-        return NDIS_STATUS_INVALID_PARAMETER;
+        return NcmScanReject(NDIS_STATUS_INVALID_PARAMETER, 0);
     cursor += sizeof(header);
     remaining = input - sizeof(header);
     while (remaining) {
         USHORT type, length;
         if (remaining < 4)
-            return NDIS_STATUS_INVALID_LENGTH;
+            return NcmScanReject(NDIS_STATUS_INVALID_LENGTH, 0);
         RtlCopyMemory(&type, cursor, sizeof(type));
         RtlCopyMemory(&length, cursor + sizeof(type), sizeof(length));
         cursor += 4;
         remaining -= 4;
         if (length > remaining)
-            return NDIS_STATUS_INVALID_LENGTH;
+            return NcmScanReject(NDIS_STATUS_INVALID_LENGTH, type);
         switch (type) {
         case TlvBssid:
             if (length != sizeof(broadcast) || bssid ||
                 RtlCompareMemory(cursor, broadcast, sizeof(broadcast)) != sizeof(broadcast))
-                return NDIS_STATUS_NOT_SUPPORTED;
+                return NcmScanReject(NDIS_STATUS_NOT_SUPPORTED, type);
             bssid = TRUE;
             break;
         case TlvSsid:
             if (length)
-                return NDIS_STATUS_NOT_SUPPORTED;
+                return NcmScanReject(NDIS_STATUS_NOT_SUPPORTED, type);
             break;
         case TlvScanMode: {
             ULONG scanType;
             if (length != 10 || mode)
-                return NDIS_STATUS_INVALID_PARAMETER;
+                return NcmScanReject(NDIS_STATUS_INVALID_PARAMETER, type);
             RtlCopyMemory(&scanType, cursor + 1, sizeof(scanType));
             if (cursor[0] != 1 ||
                 (scanType != ScanTypePassive && scanType != ScanTypeAuto))
-                return NDIS_STATUS_NOT_SUPPORTED;
+                return NcmScanReject(NDIS_STATUS_NOT_SUPPORTED, type);
             mode = TRUE;
             break;
         }
         case TlvDwell:
             if (length != 12 || timeMs)
-                return NDIS_STATUS_INVALID_PARAMETER;
+                return NcmScanReject(NDIS_STATUS_INVALID_PARAMETER, type);
             RtlCopyMemory(&timeMs, cursor + 8, sizeof(timeMs));
             if (timeMs < 1800)
-                return NDIS_STATUS_NOT_SUPPORTED;
+                return NcmScanReject(NDIS_STATUS_NOT_SUPPORTED, type);
             break;
         case TlvVendorIe:
         case TlvBandChannel:
             // Passive scans omit probe IEs. WDI permits scanning a superset.
             break;
         default:
-            return NDIS_STATUS_NOT_SUPPORTED;
+            return NcmScanReject(NDIS_STATUS_NOT_SUPPORTED, type);
         }
         cursor += length;
         remaining -= length;
     }
     if (!mode || !bssid || !timeMs)
-        return NDIS_STATUS_INVALID_PARAMETER;
+        return NcmScanReject(NDIS_STATUS_INVALID_PARAMETER, 0);
     status = NcmWdiQueueStation(adapter, NcmStationScan, &header, NULL,
                                 min(timeMs, 5000u), NULL);
     if (status != NDIS_STATUS_SUCCESS)
-        return status;
+        return NcmScanReject(status, 0);
     header.Status = NDIS_STATUS_SUCCESS;
     // The WDK WDI_SCAN_RESULTS schema has no TLVs after the header.
     RtlCopyMemory(request->DATA.METHOD_INFORMATION.InformationBuffer, &header,
@@ -1663,6 +1691,10 @@ NcmOid(NDIS_HANDLE context, PNDIS_OID_REQUEST request)
         InterlockedExchange(&adapter->resetOidStatus, (LONG)status);
         InterlockedIncrement(&adapter->resetOidCalls);
     }
+    if (oid == OID_WDI_TASK_SCAN)
+        NcmTraceWdi(NcmTraceScanOid, status, request->RequestType);
+    if (oid == OID_WDI_ABORT_TASK)
+        NcmTraceWdi(NcmTraceScanAbort, status, request->RequestType);
     if (oid && status == NDIS_STATUS_NOT_SUPPORTED) {
         InterlockedCompareExchange(&adapter->firstUnsupportedOid, (LONG)oid, 0);
     }
@@ -1701,6 +1733,8 @@ NcmUnload(PDRIVER_OBJECT driver)
 {
     UNREFERENCED_PARAMETER(driver);
     NdisMDeregisterWdiMiniportDriver(driverHandle);
+    if (NcmTraceHandle)
+        (void)EtwUnregister(NcmTraceHandle);
 }
 
 NTSTATUS
@@ -1708,6 +1742,7 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING path)
 {
     NDIS_MINIPORT_DRIVER_CHARACTERISTICS miniport = {0};
     NDIS_MINIPORT_DRIVER_WDI_CHARACTERISTICS wdi = {0};
+    NTSTATUS status;
     owner = driver;
 
     miniport.Header.Type = NDIS_OBJECT_TYPE_MINIPORT_DRIVER_CHARACTERISTICS;
@@ -1731,6 +1766,11 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING path)
     wdi.TalTxRxInitializeHandler = NcmInitializeDataPath;
     wdi.TalTxRxDeinitializeHandler = NcmTalDeinitialize;
     wdi.HangDiagnoseHandler = NcmHangDiagnose;
-    return NdisMRegisterWdiMiniportDriver(driver, path, NULL, &miniport, &wdi,
-                                          &driverHandle);
+    if (!NT_SUCCESS(EtwRegister(&NcmTraceProvider, NULL, NULL, &NcmTraceHandle)))
+        NcmTraceHandle = 0;
+    status = NdisMRegisterWdiMiniportDriver(driver, path, NULL, &miniport, &wdi,
+                                            &driverHandle);
+    if (!NT_SUCCESS(status) && NcmTraceHandle)
+        (void)EtwUnregister(NcmTraceHandle);
+    return status;
 }
