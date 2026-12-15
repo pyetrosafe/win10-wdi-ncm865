@@ -24,6 +24,7 @@ typedef struct NcmTal {
     BOOLEAN stationTxWindow;
     BOOLEAN stationTxDequeuing;
     BOOLEAN stationTxAbortPending;
+    BOOLEAN stationTxCreditPaused;
     BOOLEAN stationTxNotify;
     WDI_FRAME_ID stationTxId;
     ULONG stationTxBytes;

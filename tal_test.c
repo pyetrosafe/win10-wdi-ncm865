@@ -23,7 +23,7 @@ static NET_BUFFER_LIST txNbl;
 static NET_BUFFER txNb;
 static WDI_FRAME_METADATA txMetadata;
 static const UCHAR txPacket[36] = {0x08, 0x01};
-static ULONG txTransferred, txSent, txWorkerCalls, txAborted, txRestarts;
+static ULONG txTransferred, txSent, txWorkerCalls, txAborted, txRestarts, creditPauses, creditRestarts;
 static const UCHAR testPeer[6] = {2, 0, 0, 0, 0, 1};
 
 static VOID TestRundown(PEX_RUNDOWN_REF ref)
@@ -184,7 +184,9 @@ static VOID TestDequeueTx(NDIS_HANDLE path, UINT32 quantum, UINT8 maxFrames, UIN
 static VOID TestTransferComplete(NDIS_HANDLE path, WDI_TX_FRAME_STATUS status, PNET_BUFFER_LIST nbl)
 {
     assert(path == expectedPath && status == WDI_TxFrameStatus_Ok && nbl == &txNbl);
+    assert(creditPauses == creditRestarts + 1);
     ++txTransferred;
+    currentHandlers->TxDataSendHandler(&storage, 0, 1, WDI_EXT_TID_UNKNOWN, 1, 1, FALSE);
     if (abortWhileCopy) {
         NDIS_STATUS abortStatus;
         currentHandlers->TxAbortHandler(&storage, 0, 1, &abortStatus);
@@ -209,9 +211,23 @@ static VOID TestTxAbortConfirm(NDIS_HANDLE path)
 static VOID TestTxRestart(NDIS_HANDLE path, WDI_PORT_ID port, WDI_PEER_ID peer, UINT32 tids,
                           WDI_TX_PAUSE_REASON reason)
 {
-    assert(path == expectedPath && port == 0 && peer == 1 && peerActive);
-    assert(tids == UINT32_MAX && reason == WDI_TX_PAUSE_REASON_PEER_CREATE);
-    ++txRestarts;
+    assert(path == expectedPath && port == 0 && peerActive && tids == UINT32_MAX);
+    if (reason == WDI_TX_PAUSE_REASON_CREDIT) {
+        assert(peer == WDI_PEER_ANY && creditPauses == creditRestarts + 1);
+        ++creditRestarts;
+    } else {
+        assert(peer == 1 && reason == WDI_TX_PAUSE_REASON_PEER_CREATE);
+        ++txRestarts;
+    }
+}
+
+static VOID TestTxPause(NDIS_HANDLE path, WDI_PORT_ID port, WDI_PEER_ID peer, UINT32 tids,
+                        WDI_TX_PAUSE_REASON reason)
+{
+    assert(path == expectedPath && port == 0 && peer == WDI_PEER_ANY && peerActive);
+    assert(tids == UINT32_MAX && reason == WDI_TX_PAUSE_REASON_CREDIT);
+    assert(creditPauses == creditRestarts);
+    ++creditPauses;
 }
 
 static NDIS_STATUS TestSend(PVOID context, const UCHAR *frame, ULONG bytes)
@@ -320,6 +336,7 @@ static NDIS_STATUS TestStationFrame(NcmTal *tal, const UCHAR *frame, ULONG bytes
     if (send && submitTx && !abortWhileCopy) {
         NcmTalServiceStationTx(tal, TestDeferSend, &storage);
         assert(!txSent && storage.stationTxBytes == sizeof(txPacket));
+        assert(creditPauses == creditRestarts + 1);
     }
     NcmTalServiceStationTx(tal, send, &storage);
     assert(NcmTalStopStation(tal) == NDIS_STATUS_SUCCESS);
@@ -356,6 +373,7 @@ int main(void)
     api.TxTransferCompleteIndication = TestTransferComplete;
     api.TxSendCompleteIndication = TestSendComplete;
     api.TxAbortConfirm = TestTxAbortConfirm;
+    api.TxSendPauseIndication = TestTxPause;
     api.TxSendRestartIndication = TestTxRestart;
     NET_BUFFER_LIST_FIRST_NB(&txNbl) = &txNb;
     NET_BUFFER_DATA_LENGTH(&txNb) = sizeof(txPacket);
@@ -370,6 +388,7 @@ int main(void)
     abortWhileCopy = TRUE;
     assert(TestStationFrame(tal, frame, sizeof(frame), TestSend) == NDIS_STATUS_SUCCESS);
     assert(txTransferred == 2 && txSent == 2 && txAborted == 1 && txWorkerCalls == 1);
+    assert(creditPauses == 2 && creditRestarts == 2);
     submitTx = FALSE;
     withholdReceive = TRUE;
     pendingPeerDelete = TRUE;
