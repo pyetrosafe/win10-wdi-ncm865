@@ -9,6 +9,20 @@ typedef struct {
     uint32_t bytes;
 } NcmRxRecord;
 
+enum { NcmRxRefillEntries = 512, NcmRxBufferCount = 256, NcmRxRefillWords = 2 };
+
+typedef struct {
+    uint16_t queued[NcmRxRefillEntries];
+    uint8_t consumed[NcmRxBufferCount];
+    uint32_t head;
+    uint32_t tail;
+} NcmRxRefill;
+
+void NcmRxRefillInit(NcmRxRefill *refill);
+int NcmRxRefillObserve(NcmRxRefill *refill, uint32_t tailWords);
+int NcmRxRefillRepost(NcmRxRefill *refill, uint32_t slot,
+                      const NcmRxRecord *record, NcmDpLinkAddress *entry);
+
 /* Prepare host-owned descriptors only. No ring pointer is published. */
 int NcmRxPrepare(NcmDpLinkAddress *ring, uint32_t ringEntries,
                  NcmRxRecord *records, uint64_t *spt, uint32_t count,
@@ -23,6 +37,8 @@ int NcmRxFindRecord(const NcmRxRecord *records, uint32_t count,
 /* Recognize a routed, single-buffer MSDU from a REO destination descriptor. */
 int NcmRxDescribeReo(const uint32_t descriptor[NcmReoDestinationWords],
                       const NcmRxRecord *records, uint32_t count, uint32_t *bytes);
+int NcmRxReoBuffer(const uint32_t descriptor[NcmReoDestinationWords],
+                    const NcmRxRecord *records, uint32_t count);
 
 typedef struct {
     const uint8_t *payload;

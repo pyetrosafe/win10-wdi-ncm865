@@ -845,14 +845,14 @@ restore:
     return status;
 }
 
-enum { NcmRxBufferCount = 256, NcmRxBufferBytes = 2048 };
+enum { NcmRxBufferBytes = 2048, NcmRxRefillOffset = 0x61000,
+       NcmRxRefillHead = 0x62000, NcmRxRefillTail = 0x62004 };
 
 // Construct an LMAC RX refill ring without publishing its producer pointer.
 static NTSTATUS NcmPrepareRxRing(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
                                  NcmRxRecord records[NcmRxBufferCount])
 {
-    enum { RingOffset = 0x61000, BuffersOffset = 0x70000,
-           RingEntries = 512, RxPptIndex = 256 };
+    enum { BuffersOffset = 0x70000, RxPptIndex = 256 };
     ULONGLONG buffers, sptAddress, sptOffset, bufferOffset;
     NcmDpLinkAddress *ring;
     uint64_t *spt;
@@ -872,17 +872,17 @@ static NTSTATUS NcmPrepareRxRing(NcmMhiContexts *contexts, NcmQmiWireEvidence *w
     if (bufferOffset > contexts->dpExtraBytes ||
         NcmRxBufferCount * NcmRxBufferBytes > contexts->dpExtraBytes - bufferOffset)
         return STATUS_BUFFER_TOO_SMALL;
-    ring = (NcmDpLinkAddress *)(contexts->dpExtraArena + RingOffset);
+    ring = (NcmDpLinkAddress *)(contexts->dpExtraArena + NcmRxRefillOffset);
     spt = (uint64_t *)(contexts->dpArena + (SIZE_T)sptOffset);
     RtlZeroMemory(contexts->dpExtraArena + (SIZE_T)bufferOffset, NcmRxBufferCount * NcmRxBufferBytes);
-    if (NcmRxPrepare(ring, RingEntries, records, spt, NcmRxBufferCount,
+    if (NcmRxPrepare(ring, NcmRxRefillEntries, records, spt, NcmRxBufferCount,
                      buffers, NcmRxBufferBytes, RxPptIndex, 6))
         return STATUS_INVALID_PARAMETER;
     for (i = 0; i < NcmRxBufferCount; ++i) {
         if (!spt[i] || NcmRxFindRecord(records, NcmRxBufferCount, &ring[i], spt[i]) != (int)i)
             return STATUS_DEVICE_DATA_ERROR;
     }
-    wire->rxRingDeviceLow = (ULONG)(contexts->dpExtraDevice + RingOffset);
+    wire->rxRingDeviceLow = (ULONG)(contexts->dpExtraDevice + NcmRxRefillOffset);
     wire->rxBuffersDeviceLow = (ULONG)buffers;
     wire->rxPreparedCount = NcmRxBufferCount;
     wire->rxFirstDescriptor[0] = ring[0].addressLow;
@@ -1881,8 +1881,7 @@ static VOID NcmProbeHttVersion(NcmMhiContexts *contexts, NcmQmiWireEvidence *wir
 static VOID NcmProbeHttRxSetup(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
                                PUCHAR map, volatile LONG *stopFlag)
 {
-    enum { RingOff = 0x61000, HeadOff = 0x62000, TailOff = 0x62004,
-           TxRingOff = 0x104000, TxRemoteOff = 0x10c000, TxBufOff = 0x10d040 };
+    enum { TxRingOff = 0x104000, TxRemoteOff = 0x10c000, TxBufOff = 0x10d040 };
     uint32_t msg[NcmHttSetupWords + 2];
     ULONG endpoint, *desc;
     volatile ULONG *head, *tail, *txTail;
@@ -1891,21 +1890,21 @@ static VOID NcmProbeHttRxSetup(NcmMhiContexts *contexts, NcmQmiWireEvidence *wir
     wire->httRxSetupStatus = (ULONG)STATUS_DEVICE_NOT_READY;
     if (wire->httProbeStatus != STATUS_SUCCESS || wire->httFrameBytes < 12 ||
         ((NcmReadLe32(wire->httFrame + 8) >> 16) & 0xffu) != 3 ||
-        wire->rxPreparedCount != 256)
+        wire->rxPreparedCount != NcmRxBufferCount)
         return;
     endpoint = (NcmReadLe32(wire->htcConnectResponse + 12) >> 8) & 0xffu;
-    ringAddr = contexts->dpExtraDevice + RingOff;
-    headAddr = contexts->dpExtraDevice + HeadOff;
-    tailAddr = contexts->dpExtraDevice + TailOff;
+    ringAddr = contexts->dpExtraDevice + NcmRxRefillOffset;
+    headAddr = contexts->dpExtraDevice + NcmRxRefillHead;
+    tailAddr = contexts->dpExtraDevice + NcmRxRefillTail;
     if (!endpoint || NcmHttBuildRxSetup(msg + 2, NcmHttSetupWords,
-                                        ringAddr, headAddr, tailAddr, 512))
+                                        ringAddr, headAddr, tailAddr, NcmRxRefillEntries))
         return;
     msg[0] = ((sizeof(msg) - 8) << 16) | endpoint;
     msg[1] = 0x100; // second frame on this HTC endpoint
-    head = (volatile ULONG *)(contexts->dpExtraArena + HeadOff);
-    tail = (volatile ULONG *)(contexts->dpExtraArena + TailOff);
+    head = (volatile ULONG *)(contexts->dpExtraArena + NcmRxRefillHead);
+    tail = (volatile ULONG *)(contexts->dpExtraArena + NcmRxRefillTail);
     txTail = (volatile ULONG *)(contexts->dpExtraArena + TxRemoteOff);
-    *head = wire->rxPreparedCount * 2;
+    *head = wire->rxPreparedCount * NcmRxRefillWords;
     *tail = 0;
     dma = contexts->dpExtraDevice + TxBufOff;
     RtlCopyMemory(contexts->dpExtraArena + TxBufOff, msg, sizeof(msg));
@@ -4532,6 +4531,8 @@ struct NcmBootResources {
     ULONG stationTxCookie;
     NcmMgmtTxState managementTx;
     NcmRxRecord rxRecords[NcmRxBufferCount];
+    NcmRxRefill rxRefill;
+    ULONG rxConsumer[NcmReoDestinationRings];
     UCHAR stationRxFrame[NcmRxBufferBytes + 18]; // 802.3 to three-address 802.11 + SNAP
 };
 
@@ -5066,7 +5067,7 @@ typedef struct {
     PVOID context;
     ULONGLONG deadline;
     ULONG peerId;
-    ULONG rxCursor[NcmReoDestinationRings];
+    ULONG rxSkipWords[NcmReoDestinationRings];
     UCHAR bssid[6];
     ULONG installedKeys;
     NcmWdiCcmpKey keys[5]; /* PTK and the four GTK indices */
@@ -5458,6 +5459,7 @@ typedef struct {
     const volatile uint32_t *entries;
     ULONG producer;
     ULONG words;
+    ULONG tailRegister;
 } NcmReoSnapshot;
 
 static BOOLEAN NcmReadReoSnapshot(NcmBootResources *resources, ULONG ring,
@@ -5478,6 +5480,7 @@ static BOOLEAN NcmReadReoSnapshot(NcmBootResources *resources, ULONG ring,
         return FALSE;
     snapshot->entries = (const volatile uint32_t *)(arena + storage.ringOffset);
     snapshot->words = spec.ringBytes / sizeof(uint32_t);
+    snapshot->tailRegister = 0x80000 + (spec.location.r2 & 0x7ffff) + 4;
     snapshot->producer = *(const volatile uint32_t *)(arena + storage.producerOffset);
     KeMemoryBarrier();
     return snapshot->producer < snapshot->words &&
@@ -5494,36 +5497,91 @@ typedef struct {
 
 static NDIS_STATUS NcmSendHostStationEapol(PVOID context, const UCHAR *packet, ULONG bytes);
 
-// These buffers belong to the host after REO completion. Inspect the format
-// and protocol only; leave the consumers and refill producer unchanged.
-static VOID NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker)
+static NTSTATUS NcmReleaseReoEntries(NcmBootResources *resources, ULONG tailRegister,
+                                     ULONG previous, ULONG cursor)
+{
+    enum { MapBytes = 0x100000 };
+    PHYSICAL_ADDRESS bar;
+    ULONGLONG length;
+    PUCHAR map;
+    ULONG window, selected;
+    NTSTATUS status = NcmLocateBar0(resources->adapter, &bar, &length);
+    if (status != STATUS_SUCCESS)
+        return status;
+    if (length < MapBytes)
+        return STATUS_BUFFER_TOO_SMALL;
+    map = MmMapIoSpaceEx(bar, MapBytes, PAGE_READWRITE | PAGE_NOCACHE);
+    if (!map)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    window = READ_REGISTER_ULONG((PULONG)(map + 0x310c));
+    status = STATUS_DEVICE_NOT_CONNECTED;
+    if (window != MAXULONG) {
+        selected = (window & ~0x3fu) | 0x40000014u;
+        WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), selected);
+        status = STATUS_DEVICE_CONFIGURATION_ERROR;
+        if (READ_REGISTER_ULONG((PULONG)(map + 0x310c)) == selected &&
+            READ_REGISTER_ULONG((PULONG)(map + tailRegister)) == previous &&
+            !InterlockedCompareExchange(resources->removed, 0, 0)) {
+            WRITE_REGISTER_ULONG((PULONG)(map + tailRegister), cursor);
+            if (READ_REGISTER_ULONG((PULONG)(map + tailRegister)) == cursor)
+                status = STATUS_SUCCESS;
+        }
+        if (!InterlockedCompareExchange(resources->removed, 0, 0))
+            WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), window);
+    }
+    MmUnmapIoSpace(map, MapBytes);
+    return status;
+}
+
+static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker)
 {
     enum { SampleLimit = 16 };
     NcmBootResources *resources = worker->resources;
     NcmStationLink *link = &worker->link;
+    const NcmMhiContexts *contexts = &resources->contexts;
+    NcmRxRefill *refill = &resources->rxRefill;
+    NcmDpLinkAddress *refillRing;
+    volatile ULONG *head, *tail;
     ULONG ring, sampled = 0, valid = 0, eapol = 0, copied = 0;
+    if (!resources->quickWmiStartup || worker->wire->httRxSetupStatus != STATUS_SUCCESS)
+        return STATUS_SUCCESS;
+    if (!contexts->dpExtraArena || contexts->dpExtraBytes < NcmRxRefillTail + sizeof(ULONG))
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    refillRing = (NcmDpLinkAddress *)(contexts->dpExtraArena + NcmRxRefillOffset);
+    head = (volatile ULONG *)(contexts->dpExtraArena + NcmRxRefillHead);
+    tail = (volatile ULONG *)(contexts->dpExtraArena + NcmRxRefillTail);
     for (ring = 0; ring < NcmReoDestinationRings && sampled < SampleLimit; ++ring) {
         NcmReoSnapshot snapshot;
-        ULONG cursor = link->rxCursor[ring];
-        if (!NcmReadReoSnapshot(resources, ring, &snapshot) || cursor >= snapshot.words)
+        ULONG previous = resources->rxConsumer[ring], cursor = previous;
+        if (!NcmReadReoSnapshot(resources, ring, &snapshot) || cursor == snapshot.producer)
             continue;
+        if (cursor >= snapshot.words || NcmRxRefillObserve(refill, *tail))
+            return STATUS_DEVICE_DATA_ERROR;
+        KeMemoryBarrier();
         while (cursor != snapshot.producer && sampled < SampleLimit) {
             uint32_t descriptor[NcmReoDestinationWords], bytes;
             ULONG i;
             int slot;
+            BOOLEAN deliver = link->datapath && !link->rxSkipWords[ring];
             for (i = 0; i < NcmReoDestinationWords; ++i)
                 descriptor[i] = snapshot.entries[cursor + i];
-            slot = NcmRxDescribeReo(descriptor, resources->rxRecords, NcmRxBufferCount, &bytes);
+            slot = NcmRxReoBuffer(descriptor, resources->rxRecords, NcmRxBufferCount);
             if (slot >= 0) {
                 const NcmRxRecord *record = &resources->rxRecords[slot];
-                const NcmMhiContexts *contexts = &resources->contexts;
                 ULONGLONG offset = record->deviceAddress - contexts->dpExtraDevice;
+                PUCHAR buffer;
                 NcmRxMsdu msdu;
+                if (offset > contexts->dpExtraBytes ||
+                    record->bytes > contexts->dpExtraBytes - offset)
+                    return STATUS_DEVICE_DATA_ERROR;
+                // If the firmware tail writeback is still in flight, retry this entry.
+                if (!refill->consumed[slot])
+                    break;
+                buffer = contexts->dpExtraArena + (SIZE_T)offset;
                 ++valid;
-                if (contexts->dpExtraArena && offset <= contexts->dpExtraBytes &&
-                    record->bytes <= contexts->dpExtraBytes - offset &&
-                    NcmRxReadMsdu(contexts->dpExtraArena + (SIZE_T)offset, record->bytes,
-                                   bytes, &msdu) == 0 && NcmRxIsEapol(&msdu)) {
+                if (deliver && NcmRxDescribeReo(descriptor, resources->rxRecords,
+                    NcmRxBufferCount, &bytes) == slot &&
+                    NcmRxReadMsdu(buffer, record->bytes, bytes, &msdu) == 0 && NcmRxIsEapol(&msdu)) {
                     ULONG frameBytes = NcmRxCopyStationEapol(resources->stationRxFrame,
                         sizeof(resources->stationRxFrame), &msdu, worker->stationMac,
                         link->bssid);
@@ -5538,17 +5596,34 @@ static VOID NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker)
                         RtlSecureZeroMemory(resources->stationRxFrame, frameBytes);
                     }
                 }
+                RtlSecureZeroMemory(buffer, record->bytes);
+                if (NcmRxRefillRepost(refill, (ULONG)slot, record, &refillRing[refill->head]))
+                    return STATUS_DEVICE_DATA_ERROR;
             }
             ++sampled;
+            if (link->rxSkipWords[ring])
+                link->rxSkipWords[ring] -= NcmReoDestinationWords;
             cursor = (cursor + NcmReoDestinationWords) % snapshot.words;
         }
-        link->rxCursor[ring] = cursor;
+        if (cursor != previous) {
+            NTSTATUS status;
+            if (InterlockedCompareExchange(resources->removed, 0, 0) ||
+                KeReadStateEvent(&worker->stopEvent))
+                return STATUS_CANCELLED;
+            status = NcmReleaseReoEntries(resources, snapshot.tailRegister, previous, cursor);
+            if (status != STATUS_SUCCESS)
+                return status;
+            resources->rxConsumer[ring] = cursor;
+            KeMemoryBarrier();
+            *head = refill->head * NcmRxRefillWords;
+        }
     }
     if (sampled) {
         NcmTraceWdi(NcmTraceReoReceive, valid, sampled);
         NcmTraceWdi(NcmTraceReoEapol, eapol, valid);
         NcmTraceWdi(NcmTraceWdiEapol, copied, eapol);
     }
+    return STATUS_SUCCESS;
 }
 
 // Only a matching WBM release returns this staging buffer to the worker.
@@ -5811,7 +5886,6 @@ static NTSTATUS NcmMaintainStationLink(NcmIpcrDiagnosticWorker *worker)
         return NcmCloseStationLink(worker, NcmStationDisassociatedUnableToMaintain, TRUE);
     tx.worker = worker;
     tx.peerId = link->peerId;
-    NcmServiceStationReceive(worker);
     link->datapath->serviceTx(link->context, NcmSendHostStationEapol, &tx);
     if (tx.inFlight || tx.fatal) {
         (void)NcmCloseStationLink(worker, NcmStationDisassociatedUnableToMaintain, FALSE);
@@ -5991,7 +6065,7 @@ static NTSTATUS NcmAssociateStation(NcmIpcrDiagnosticWorker *worker)
     for (ring = 0; ring < NcmReoDestinationRings; ++ring) {
         NcmReoSnapshot snapshot;
         initialRx[ring] = NcmReadReoSnapshot(resources, ring, &snapshot)
-            ? snapshot.producer : MAXULONG;
+            ? (snapshot.words + snapshot.producer - resources->rxConsumer[ring]) % snapshot.words : 0;
     }
 
     attempt->stage = 2;
@@ -6046,7 +6120,7 @@ static NTSTATUS NcmAssociateStation(NcmIpcrDiagnosticWorker *worker)
                 link->deadline = KeQueryInterruptTime() + 8000ULL * 10000;
                 link->peerId = map.id;
                 RtlCopyMemory(link->bssid, target->bssid, sizeof(link->bssid));
-                RtlCopyMemory(link->rxCursor, initialRx, sizeof(link->rxCursor));
+                RtlCopyMemory(link->rxSkipWords, initialRx, sizeof(link->rxSkipWords));
                 attempt->cleanupStatus = STATUS_PENDING;
                 return STATUS_SUCCESS;
             }
@@ -6299,6 +6373,9 @@ static VOID NcmIpcrDiagnosticThread(PVOID context)
         if (status != STATUS_SUCCESS)
             break;
         status = NcmIpcrWorkerServiceKeys(worker);
+        if (status != STATUS_SUCCESS)
+            break;
+        status = NcmServiceStationReceive(worker);
         if (status != STATUS_SUCCESS)
             break;
         status = NcmMaintainStationLink(worker);
@@ -6647,6 +6724,7 @@ NTSTATUS NcmBootResourcesProbeWmi(NcmBootResources *resources,
     NCM_WMI_DIAG_STEP(cmemProbeStatus, NcmProbeCookiePages(adapter, contexts, wire));
     NCM_WMI_DIAG_STEP(cookieConfigStatus, NcmProbeCookieConfig(adapter, wire));
     NCM_WMI_DIAG_STEP(rxPrepareStatus, NcmPrepareRxRing(contexts, wire, resources->rxRecords));
+    NcmRxRefillInit(&resources->rxRefill);
     NCM_WMI_DIAG_STEP(ce0ProbeStatus, NcmProbeCeSourceEmpty(adapter, contexts, wire, 0));
     NCM_WMI_DIAG_STEP(ce3ProbeStatus, NcmProbeCeSourceEmpty(adapter, contexts, wire, 3));
     if (wire->rxPreparedCount != 256)

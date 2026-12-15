@@ -3,6 +3,45 @@
 
 enum { RxSptEntries = 512 };
 
+void NcmRxRefillInit(NcmRxRefill *refill)
+{
+    uint32_t slot;
+    for (slot = 0; slot < NcmRxBufferCount; ++slot) {
+        refill->queued[slot] = (uint16_t)slot;
+        refill->consumed[slot] = 0;
+    }
+    refill->head = NcmRxBufferCount;
+    refill->tail = 0;
+}
+
+int NcmRxRefillObserve(NcmRxRefill *refill, uint32_t tailWords)
+{
+    const uint32_t mask = NcmRxRefillEntries - 1;
+    uint32_t tail = tailWords / NcmRxRefillWords;
+    if (tail >= NcmRxRefillEntries || tailWords % NcmRxRefillWords ||
+        ((tail - refill->tail) & mask) > ((refill->head - refill->tail) & mask))
+        return -1;
+    while (refill->tail != tail) {
+        uint32_t slot = refill->queued[refill->tail];
+        refill->consumed[slot] = 1;
+        refill->tail = (refill->tail + 1) & mask;
+    }
+    return 0;
+}
+
+int NcmRxRefillRepost(NcmRxRefill *refill, uint32_t slot,
+                      const NcmRxRecord *record, NcmDpLinkAddress *entry)
+{
+    uint32_t next = (refill->head + 1) & (NcmRxRefillEntries - 1);
+    if (slot >= NcmRxBufferCount || !refill->consumed[slot] || next == refill->tail ||
+        NcmDpEncodeLinkAddress(entry, record->deviceAddress, record->cookie, 6))
+        return -1;
+    refill->queued[refill->head] = (uint16_t)slot;
+    refill->consumed[slot] = 0;
+    refill->head = next;
+    return 0;
+}
+
 int NcmRxPrepare(NcmDpLinkAddress *ring, uint32_t ringEntries,
                  NcmRxRecord *records, uint64_t *spt, uint32_t count,
                  uint64_t buffersDevice, uint32_t bufferBytes,
@@ -61,20 +100,28 @@ int NcmRxFindRecord(const NcmRxRecord *records, uint32_t count,
     return (int)index;
 }
 
-int NcmRxDescribeReo(const uint32_t descriptor[NcmReoDestinationWords],
-                      const NcmRxRecord *records, uint32_t count, uint32_t *bytes)
+int NcmRxReoBuffer(const uint32_t descriptor[NcmReoDestinationWords],
+                    const NcmRxRecord *records, uint32_t count)
 {
     NcmDpLinkAddress address;
     uint64_t converted;
+    if (!descriptor || (descriptor[7] & 1)) /* Link descriptor, not an MSDU buffer. */
+        return -1;
+    address.addressLow = descriptor[0];
+    address.addressInfo = descriptor[1];
+    converted = descriptor[5] | ((uint64_t)descriptor[6] << 32);
+    return NcmRxFindRecord(records, count, &address, converted);
+}
+
+int NcmRxDescribeReo(const uint32_t descriptor[NcmReoDestinationWords],
+                      const NcmRxRecord *records, uint32_t count, uint32_t *bytes)
+{
     uint32_t length;
     int slot;
     if (!descriptor || !bytes || (descriptor[7] & 0x1fff) != 2 ||
         (descriptor[4] & 0x20007) != 3)
         return -1;
-    address.addressLow = descriptor[0];
-    address.addressInfo = descriptor[1];
-    converted = descriptor[5] | ((uint64_t)descriptor[6] << 32);
-    slot = NcmRxFindRecord(records, count, &address, converted);
+    slot = NcmRxReoBuffer(descriptor, records, count);
     length = (descriptor[4] >> 3) & 0x3fff;
     if (slot < 0 || !length || length > records[slot].bytes)
         return -1;

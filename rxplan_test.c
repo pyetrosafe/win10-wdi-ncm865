@@ -4,11 +4,37 @@
 #include <stdio.h>
 #include <string.h>
 
+static void TestRefill(void)
+{
+    NcmRxRefill refill;
+    NcmRxRecord records[NcmRxBufferCount];
+    NcmDpLinkAddress ring[NcmRxRefillEntries];
+    uint64_t spt[512];
+    uint32_t i;
+    assert(!NcmRxPrepare(ring, NcmRxRefillEntries, records, spt, NcmRxBufferCount,
+                         0x400000, 2048, 256, 6));
+    NcmRxRefillInit(&refill);
+    assert(NcmRxRefillObserve(&refill, 1) < 0);
+    assert(NcmRxRefillObserve(&refill, 514) < 0 && refill.tail == 0);
+    assert(NcmRxRefillRepost(&refill, 0, records, &ring[refill.head]) < 0);
+    for (i = 0; i < 3 * NcmRxRefillEntries; ++i) {
+        uint32_t slot = i % NcmRxBufferCount;
+        uint32_t nextTail = (i + 1) % NcmRxRefillEntries;
+        uint32_t head = refill.head;
+        assert(!NcmRxRefillObserve(&refill, nextTail * NcmRxRefillWords));
+        assert(!NcmRxRefillRepost(&refill, slot, &records[slot], &ring[head]));
+        assert(NcmRxFindRecord(records, NcmRxBufferCount, &ring[head], spt[slot]) == (int)slot);
+        assert(NcmRxRefillRepost(&refill, slot, &records[slot], &ring[refill.head]) < 0);
+    }
+    assert(refill.tail == 0 && refill.head == NcmRxBufferCount);
+}
+
 int main(void)
 {
     NcmDpLinkAddress ring[8];
     NcmRxRecord records[4];
     uint64_t spt[512] = {0};
+    TestRefill();
     assert(NcmRxPrepare(ring, 8, records, spt, 4, 0x400000, 2048, 256, 6) == 0);
     assert(ring[0].addressLow == 0x400000 && ring[0].addressInfo == 0x20000600);
     assert(ring[3].addressLow == 0x401800 && records[3].cookie == 0x20003);
@@ -29,10 +55,12 @@ int main(void)
         received[7] = 2;
         assert(NcmRxDescribeReo(received, records, 4, &length) == 3 && length == 100);
         received[7] |= 1;
+        assert(NcmRxReoBuffer(received, records, 4) < 0);
         assert(NcmRxDescribeReo(received, records, 4, &length) < 0);
         received[7] = 2;
         received[4] |= 4;
         assert(NcmRxDescribeReo(received, records, 4, &length) < 0);
+        assert(NcmRxReoBuffer(received, records, 4) == 3);
         received[4] = (2049u << 3) | 3u;
         assert(NcmRxDescribeReo(received, records, 4, &length) < 0);
     }
