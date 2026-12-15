@@ -105,8 +105,9 @@ static VOID NcmRxFlush(TAL_TXRX_HANDLE ctx, WDI_PORT_ID port)
 {
     NcmTal *tal = (NcmTal *)ctx;
     UNREFERENCED_PARAMETER(port);
-    if (tal)
-        InterlockedIncrement(&tal->rxFlushCalls);
+    InterlockedIncrement(&tal->rxFlushCalls);
+    // The receive queue is empty. WDI still waits for this confirmation.
+    tal->api->RxFlushConfirm(tal->dataPathHandle);
 }
 
 static VOID NcmRxRestart(TAL_TXRX_HANDLE ctx, WDI_PORT_ID port)
@@ -234,7 +235,8 @@ NcmTalInitialize(NDIS_HANDLE adapterHandle, NDIS_HANDLE path, PNDIS_WDI_DATA_API
         return NDIS_STATUS_INVALID_PARAMETER;
     if (api->Header.Type != NDIS_OBJECT_TYPE_WDI_DATA_API ||
         api->Header.Revision < NDIS_OBJECT_TYPE_WDI_DATA_API_REVISION_1 ||
-        api->Header.Size < NDIS_SIZEOF_WDI_DATA_API_REVISION_1)
+        api->Header.Size < NDIS_SIZEOF_WDI_DATA_API_REVISION_1 ||
+        !api->RxFlushConfirm)
         return NDIS_STATUS_INVALID_PARAMETER;
     if (KeGetCurrentIrql() != PASSIVE_LEVEL)
         return NDIS_STATUS_FAILURE;
