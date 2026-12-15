@@ -832,15 +832,16 @@ restore:
     return status;
 }
 
-// Construct an LMAC RX refill ring and its SPT records but do not give the
-// ring address or its producer pointer to firmware yet.
-static NTSTATUS NcmPrepareRxRing(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire)
+enum { NcmRxBufferCount = 256 };
+
+// Construct an LMAC RX refill ring without publishing its producer pointer.
+static NTSTATUS NcmPrepareRxRing(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
+                                 NcmRxRecord records[NcmRxBufferCount])
 {
-    enum { RingOffset = 0x61000, RecordsOffset = 0x63000, BuffersOffset = 0x70000,
-           RingEntries = 512, Count = 256, BufferBytes = 2048, RxPptIndex = 256 };
+    enum { RingOffset = 0x61000, BuffersOffset = 0x70000,
+           RingEntries = 512, BufferBytes = 2048, RxPptIndex = 256 };
     ULONGLONG buffers, sptAddress, sptOffset, bufferOffset;
     NcmDpLinkAddress *ring;
-    NcmRxRecord *records;
     uint64_t *spt;
     ULONG i;
 
@@ -856,27 +857,25 @@ static NTSTATUS NcmPrepareRxRing(NcmMhiContexts *contexts, NcmQmiWireEvidence *w
     buffers = (contexts->dpExtraDevice + BuffersOffset + 127) & ~127ULL;
     bufferOffset = buffers - contexts->dpExtraDevice;
     if (bufferOffset > contexts->dpExtraBytes ||
-        Count * BufferBytes > contexts->dpExtraBytes - bufferOffset ||
-        RecordsOffset + Count * sizeof(NcmRxRecord) > BuffersOffset)
+        NcmRxBufferCount * BufferBytes > contexts->dpExtraBytes - bufferOffset)
         return STATUS_BUFFER_TOO_SMALL;
     ring = (NcmDpLinkAddress *)(contexts->dpExtraArena + RingOffset);
-    records = (NcmRxRecord *)(contexts->dpExtraArena + RecordsOffset);
     spt = (uint64_t *)(contexts->dpArena + (SIZE_T)sptOffset);
-    RtlZeroMemory(contexts->dpExtraArena + (SIZE_T)bufferOffset, Count * BufferBytes);
-    if (NcmRxPrepare(ring, RingEntries, records, spt, Count,
+    RtlZeroMemory(contexts->dpExtraArena + (SIZE_T)bufferOffset, NcmRxBufferCount * BufferBytes);
+    if (NcmRxPrepare(ring, RingEntries, records, spt, NcmRxBufferCount,
                      buffers, BufferBytes, RxPptIndex, 6))
         return STATUS_INVALID_PARAMETER;
-    for (i = 0; i < Count; ++i) {
-        if (spt[i] != (uint64_t)(uintptr_t)&records[i])
+    for (i = 0; i < NcmRxBufferCount; ++i) {
+        if (!spt[i] || NcmRxFindRecord(records, NcmRxBufferCount, &ring[i], spt[i]) != (int)i)
             return STATUS_DEVICE_DATA_ERROR;
     }
     wire->rxRingDeviceLow = (ULONG)(contexts->dpExtraDevice + RingOffset);
     wire->rxBuffersDeviceLow = (ULONG)buffers;
-    wire->rxPreparedCount = Count;
+    wire->rxPreparedCount = NcmRxBufferCount;
     wire->rxFirstDescriptor[0] = ring[0].addressLow;
     wire->rxFirstDescriptor[1] = ring[0].addressInfo;
-    wire->rxLastDescriptor[0] = ring[Count - 1].addressLow;
-    wire->rxLastDescriptor[1] = ring[Count - 1].addressInfo;
+    wire->rxLastDescriptor[0] = ring[NcmRxBufferCount - 1].addressLow;
+    wire->rxLastDescriptor[1] = ring[NcmRxBufferCount - 1].addressInfo;
     KeMemoryBarrier();
     return STATUS_SUCCESS;
 }
@@ -4498,6 +4497,7 @@ struct NcmBootResources {
     BOOLEAN quickWmiStartup;
     ULONG wmiRuntimeTail;
     NcmMgmtTxState managementTx;
+    NcmRxRecord rxRecords[NcmRxBufferCount];
 };
 
 static ULONG NcmCe2HoldMs(const NcmBootResources *resources)
@@ -5774,7 +5774,7 @@ NTSTATUS NcmBootResourcesProbeWmi(NcmBootResources *resources,
     }
     NCM_WMI_DIAG_STEP(cmemProbeStatus, NcmProbeCookiePages(adapter, contexts, wire));
     NCM_WMI_DIAG_STEP(cookieConfigStatus, NcmProbeCookieConfig(adapter, wire));
-    NCM_WMI_DIAG_STEP(rxPrepareStatus, NcmPrepareRxRing(contexts, wire));
+    NCM_WMI_DIAG_STEP(rxPrepareStatus, NcmPrepareRxRing(contexts, wire, resources->rxRecords));
     NCM_WMI_DIAG_STEP(ce0ProbeStatus, NcmProbeCeSourceEmpty(adapter, contexts, wire, 0));
     NCM_WMI_DIAG_STEP(ce3ProbeStatus, NcmProbeCeSourceEmpty(adapter, contexts, wire, 3));
     if (wire->rxPreparedCount != 256)
@@ -5985,7 +5985,8 @@ NTSTATUS NcmRunBootProbe(NDIS_HANDLE adapter, PDEVICE_OBJECT pdo,
                                     wire->cookieConfigStatus = (ULONG)NcmProbeCookieConfig(adapter, wire);
                                 if (wire->cmemProbeStatus == STATUS_SUCCESS &&
                                     wire->cookieConfigStatus == STATUS_SUCCESS)
-                                    wire->rxPrepareStatus = (ULONG)NcmPrepareRxRing(contexts, wire);
+                                    wire->rxPrepareStatus = (ULONG)NcmPrepareRxRing(contexts, wire,
+                                                                                    resources->rxRecords);
                             }
                         }
                     }

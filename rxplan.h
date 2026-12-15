@@ -15,4 +15,9 @@ int NcmRxPrepare(NcmDpLinkAddress *ring, uint32_t ringEntries,
                  uint64_t buffersDevice, uint32_t bufferBytes,
                  uint32_t pptIndex, uint32_t returnManager);
 
+/* Resolve a ring address against the host-owned table. A converted address is
+ * an optional identity check and is never dereferenced. */
+int NcmRxFindRecord(const NcmRxRecord *records, uint32_t count,
+                     const NcmDpLinkAddress *address, uint64_t convertedAddress);
+
 #endif
