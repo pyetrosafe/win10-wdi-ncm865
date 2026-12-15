@@ -72,7 +72,7 @@
   - `build.cmd` compila e liga os dois módulos; todos os 16 testes offline passam.
 - **Novo em `v0.100.1` (offline):** serialização WMI de associação de peer legada e de TX de gerenciamento, validação de conclusão, estado de posse DMA por descritor e parser limitado de candidato WDI. A resposta de associação verifica limites HTC/TLV. As capturas são apagadas antes da persistência; o coletor rejeita formato antigo. Os testes passaram; nenhum comando novo foi enviado ao hardware.
 - **Próximo Passo Imediato:**
-  - Instrumentar admissão, publicação WMI e conclusão da varredura na sessão ativa. Coletar o primeiro resultado de abertura antes de solicitar outro ciclo PnP.
+  - Validar a v0.100.63 selecionada após o boot, sem novo ciclo PnP. Correlacionar retorno OID, publicação WMI e conclusão no ETW.
   - Em rede própria de 2,4 GHz, validar o TX de gerenciamento, autenticação e associação WPA2-PSK/CCMP pela porta WDI.
   - Negociar capacidades para `WMI_PEER_ASSOC_COMPLETE` e `VDEV_UP`; implementar EAPOL e quadros TAL TX/RX, chaves PTK/GTK e autorização do peer.
   - Verificar DHCP e tráfego pela NCM865, além de falhas de boot WLFW, reset, remoção concorrente e wrap.
@@ -1895,3 +1895,5 @@ nem testado em hardware.
 **Baseline auditada:** build WDK, 26 testes C e dois testes Python passaram. O INF original na raiz declara build 22000 como piso; o trabalho permanece no miniport WDI para o Windows 10.
 
 **v0.100.63 — rastreio da varredura:** provedor ETW registra retorno do OID, rejeições, publicação CE3, eventos de firmware, conclusão WDI e cancelamento. Os eventos carregam só dois escalares de status/detalhe, sem conteúdo dos quadros. Build, assinatura, Inf2Cat e 28 testes passaram. O leitor `tools/read-scan-trace.c` compilou com `cl /W4 /WX tools\read-scan-trace.c advapi32.lib` e decodificou um evento ETW de referência. Atualização física iniciada; a varredura continua aberta no plano.
+
+**v0.100.63 — seleção e comparação com o host:** a atualização a quente expirou em 243 s. A seleção para o próximo boot reportou 0.100.63.0 e o SHA-256 da imagem do serviço igualou o pacote. O leitor, compilado também com `ole32.lib wlanapi.lib`, passou na amostra ETW de referência e no teste em tempo real com a v0.100.62 carregada: o host iniciou a varredura e concluiu com `0xC001000C`, sem redes. O leitor descarta eventos de outros adaptadores e não grava o rastreio do Windows em disco. O primeiro teste após o boot evita reinício do adaptador e coleta o resultado antes de outra troca de driver.

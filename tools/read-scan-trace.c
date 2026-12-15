@@ -3,10 +3,61 @@
 #include <windows.h>
 #include <evntrace.h>
 #include <evntcons.h>
+#include <objbase.h>
 #include <stdio.h>
+#include <wchar.h>
+#include <wlanapi.h>
 
 static const GUID NcmProvider =
     {0xa12f8651, 0xa479, 0x4c98, {0x81, 0x7c, 0x19, 0x8a, 0x65, 0x54, 0x32, 0x11}};
+static const GUID AutoConfigProvider =
+    {0x9580d7dd, 0x0379, 0x4658, {0x98, 0x70, 0xd5, 0xbe, 0x7d, 0x52, 0xd6, 0xde}};
+static const GUID NativeWifiProvider =
+    {0x0bd3506a, 0x9030, 0x4f76, {0x9b, 0x88, 0x3e, 0x8f, 0xe1, 0xf7, 0xcf, 0xb6}};
+static const GUID NdisProvider =
+    {0xcdead503, 0x17f5, 0x4a3e, {0xb7, 0xae, 0xdf, 0x8c, 0xc2, 0x90, 0x2e, 0xb9}};
+
+static void OnWindowsEvent(const EVENT_RECORD *event, const GUID *target)
+{
+    const GUID *provider = &event->EventHeader.ProviderId;
+    const BYTE *data = event->UserData;
+    USHORT id = event->EventHeader.EventDescriptor.Id;
+    ULONG pointerBytes = event->EventHeader.Flags & EVENT_HEADER_FLAG_32_BIT_HEADER ? 4 : 8;
+    ULONG guidOffset = 0, statusOffset = 0;
+    ULONG status, oid;
+    GUID interfaceId;
+
+    if (IsEqualGUID(provider, &AutoConfigProvider) && (id == 20022 || id == 20023)) {
+        if (id == 20023)
+            statusOffset = sizeof(GUID);
+    } else if (IsEqualGUID(provider, &NativeWifiProvider) && id == 10002) {
+        guidOffset = pointerBytes;
+        statusOffset = guidOffset + sizeof(GUID);
+    } else if (IsEqualGUID(provider, &NdisProvider) && id == 10101) {
+        statusOffset = sizeof(GUID) + sizeof(ULONG) + sizeof(ULONGLONG) +
+                       pointerBytes + sizeof(ULONG);
+        if (event->UserDataLength != statusOffset + 2 * sizeof(ULONG))
+            return;
+        CopyMemory(&oid, data + statusOffset + sizeof(ULONG), sizeof(oid));
+        if (oid != 0xe4400004)
+            return;
+    } else {
+        return;
+    }
+    if (event->UserDataLength < guidOffset + sizeof(GUID) ||
+        (statusOffset && event->UserDataLength < statusOffset + sizeof(status)))
+        return;
+    CopyMemory(&interfaceId, data + guidOffset, sizeof(interfaceId));
+    if (!IsEqualGUID(&interfaceId, target))
+        return;
+    if (!statusOffset) {
+        printf("windows-scan-start event=%u\n", id);
+    } else {
+        CopyMemory(&status, data + statusOffset, sizeof(status));
+        printf("windows-scan event=%u status=0x%08lx\n", id, status);
+    }
+    fflush(stdout);
+}
 
 static VOID WINAPI OnEvent(PEVENT_RECORD event)
 {
@@ -16,13 +67,96 @@ static VOID WINAPI OnEvent(PEVENT_RECORD event)
     };
     ULONG values[2];
     USHORT id = event->EventHeader.EventDescriptor.Id;
-    if (!IsEqualGUID(&event->EventHeader.ProviderId, &NcmProvider) ||
-        event->EventHeader.EventDescriptor.Version != 1 ||
+    if (!IsEqualGUID(&event->EventHeader.ProviderId, &NcmProvider)) {
+        if (event->UserContext && event->UserData)
+            OnWindowsEvent(event, event->UserContext);
+        return;
+    }
+    if (event->EventHeader.EventDescriptor.Version != 1 ||
         event->UserDataLength != sizeof(values) || !event->UserData)
         return;
     CopyMemory(values, event->UserData, sizeof(values));
     printf("%s status=0x%08lx detail=0x%08lx\n",
            id < ARRAYSIZE(names) ? names[id] : names[0], values[0], values[1]);
+    fflush(stdout);
+}
+
+static DWORD WINAPI ConsumeTrace(PVOID context)
+{
+    return ProcessTrace(context, 1, NULL, NULL);
+}
+
+static int ScanWithHostTrace(GUID *target)
+{
+    struct {
+        EVENT_TRACE_PROPERTIES properties;
+        WCHAR name[48];
+    } config = {0};
+    EVENT_TRACE_LOGFILEW log = {0};
+    TRACEHANDLE session = 0, trace = INVALID_PROCESSTRACE_HANDLE;
+    HANDLE reader = NULL, wlan = NULL;
+    ULONG status, wlanVersion;
+    int result = 1;
+
+    swprintf_s(config.name, ARRAYSIZE(config.name), L"Ncm865HostScan-%lu",
+               GetCurrentProcessId());
+    config.properties.Wnode.BufferSize = sizeof(config);
+    config.properties.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+    config.properties.Wnode.ClientContext = 1;
+    config.properties.LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
+    config.properties.LoggerNameOffset = sizeof(config.properties);
+    status = StartTraceW(&session, config.name, &config.properties);
+    if (status != ERROR_SUCCESS) {
+        fprintf(stderr, "StartTrace: %lu\n", status);
+        return 1;
+    }
+    status = EnableTraceEx2(session, &AutoConfigProvider, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                            TRACE_LEVEL_INFORMATION, 0x24, 0, 0, NULL);
+    if (status == ERROR_SUCCESS)
+        status = EnableTraceEx2(session, &NativeWifiProvider, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                                TRACE_LEVEL_INFORMATION, 0x22, 0, 0, NULL);
+    if (status == ERROR_SUCCESS)
+        status = EnableTraceEx2(session, &NdisProvider, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                                TRACE_LEVEL_VERBOSE, 1, 0, 0, NULL);
+    if (status == ERROR_SUCCESS)
+        status = EnableTraceEx2(session, &NcmProvider, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                                TRACE_LEVEL_INFORMATION, 1, 0, 0, NULL);
+    if (status != ERROR_SUCCESS) {
+        fprintf(stderr, "EnableTraceEx2: %lu\n", status);
+        goto finish;
+    }
+    log.LoggerName = config.name;
+    log.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
+    log.EventRecordCallback = OnEvent;
+    log.Context = target;
+    trace = OpenTraceW(&log);
+    if (trace == INVALID_PROCESSTRACE_HANDLE)
+        goto finish;
+    reader = CreateThread(NULL, 0, ConsumeTrace, &trace, 0, NULL);
+    if (!reader)
+        goto finish;
+    status = WlanOpenHandle(2, NULL, &wlanVersion, &wlan);
+    if (status == ERROR_SUCCESS)
+        status = WlanScan(wlan, target, NULL, NULL, NULL);
+    printf("WlanScan result=%lu\n", status);
+    if (status == ERROR_SUCCESS) {
+        Sleep(12000);
+        result = 0;
+    }
+
+ finish:
+    if (wlan)
+        WlanCloseHandle(wlan, NULL);
+    status = ControlTraceW(session, config.name, &config.properties, EVENT_TRACE_CONTROL_STOP);
+    if (status != ERROR_SUCCESS && reader)
+        (void)CloseTrace(trace);
+    if (reader) {
+        WaitForSingleObject(reader, INFINITE);
+        CloseHandle(reader);
+    }
+    if (trace != INVALID_PROCESSTRACE_HANDLE && (status == ERROR_SUCCESS || !reader))
+        CloseTrace(trace);
+    return result;
 }
 
 int wmain(int argc, wchar_t **argv)
@@ -30,12 +164,22 @@ int wmain(int argc, wchar_t **argv)
     EVENT_TRACE_LOGFILEW log = {0};
     TRACEHANDLE trace;
     ULONG status;
-    if (argc != 2) {
-        fputs("usage: read-scan-trace trace.etl\n", stderr);
+    GUID target;
+    if (argc == 3 && wcscmp(argv[1], L"--host") == 0 &&
+        SUCCEEDED(CLSIDFromString(argv[2], &target)))
+        return ScanWithHostTrace(&target);
+    if (argc == 4 && wcscmp(argv[1], L"--live") == 0 &&
+        SUCCEEDED(CLSIDFromString(argv[3], &target))) {
+        log.LoggerName = argv[2];
+        log.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME;
+        log.Context = &target;
+    } else if (argc == 2) {
+        log.LogFileName = argv[1];
+    } else {
+        fputs("usage: read-scan-trace trace.etl | --host {interface-guid} | --live logger {interface-guid}\n", stderr);
         return 2;
     }
-    log.LogFileName = argv[1];
-    log.ProcessTraceMode = PROCESS_TRACE_MODE_EVENT_RECORD;
+    log.ProcessTraceMode |= PROCESS_TRACE_MODE_EVENT_RECORD;
     log.EventRecordCallback = OnEvent;
     trace = OpenTraceW(&log);
     if (trace == INVALID_PROCESSTRACE_HANDLE) {
