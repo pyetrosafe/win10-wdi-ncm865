@@ -92,6 +92,23 @@ int NcmDot11IsWpa2FinalEapol(const uint8_t *frame, uint32_t bytes)
     return flags == finalFlags;
 }
 
+int NcmDot11StationDataTid(const uint8_t *frame, uint32_t bytes,
+                           const uint8_t ap[6], const uint8_t station[6])
+{
+    uint32_t header, i;
+    if (!frame || !ap || !station || bytes < 32 ||
+        (frame[0] != 0x08 && frame[0] != 0x88) || (frame[1] & 0x87) != 1 ||
+        (frame[22] & 0xf) || !SameMac(frame + 4, ap) || !SameMac(frame + 10, station))
+        return -1;
+    header = frame[0] == 0x88 ? 26 : 24;
+    if (bytes < header + 8 || (header == 26 && (frame[24] & 0x80)))
+        return -1;
+    for (i = 0; i < 6; ++i)
+        if (frame[header + i] != EapolSnap[i])
+            return -1;
+    return header == 26 ? frame[24] & 0x0f : 0;
+}
+
 int NcmDot11BuildAuthOpen(uint8_t *out, uint32_t bytes, const uint8_t da[6],
                           const uint8_t sa[6], uint16_t seq)
 {

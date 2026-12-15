@@ -177,11 +177,11 @@ int NcmDpLocateReoStorage(uint32_t index, NcmReoDestinationStorage *storage)
 }
 
 int NcmDpBuildStationTx(uint32_t out[NcmDpTxWords], uint64_t address, uint32_t cookie,
-                         uint32_t bytes, uint32_t pdev, uint32_t bank)
+                         uint32_t bytes, uint32_t pdev, uint32_t bank, uint32_t tid)
 {
     NcmDpLinkAddress link;
     if (!out || !cookie || bytes < 24 || bytes > NcmDpStationTxMaxBytes ||
-        !pdev || pdev > 3 || bank >= NcmDpStationTxBanks ||
+        !pdev || pdev > 3 || bank >= NcmDpStationTxBanks || tid > 15 ||
         NcmDpEncodeLinkAddress(&link, address, cookie, NcmDpTxReturnManager) ||
         bytes > (UINT64_C(1) << 40) - address)
         return -1;
@@ -190,7 +190,7 @@ int NcmDpBuildStationTx(uint32_t out[NcmDpTxWords], uint64_t address, uint32_t c
     out[2] = bank << 2;
     out[3] = (1u | (pdev << 10)) << 16; /* HTT vdev metadata for station vdev 0 */
     out[4] = bytes;
-    out[5] = 1; /* TID override for EAPOL */
+    out[5] = 1u | (tid << 4); /* Preserve the TID carried in WDI's QoS header. */
     out[6] = 0;
     out[7] = 0;
     return 0;

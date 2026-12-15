@@ -42,6 +42,7 @@ int main(void)
     assert(memcmp(assoc + 10, sta, 6) == 0 && memcmp(assoc + 16, ap, 6) == 0);
     assert(assoc[22] == 0x60 && assoc[30] == 0x88 && assoc[31] == 0x8e);
     assert(NcmDot11IsStationEapol(assoc, NcmEapolStartBytes, ap, sta));
+    assert(NcmDot11StationDataTid(assoc, NcmEapolStartBytes, ap, sta) == 0);
     assert(!NcmDot11IsStationEapol(assoc, NcmEapolStartBytes - 1, ap, sta));
     assoc[4] ^= 4;
     assert(!NcmDot11IsStationEapol(assoc, NcmEapolStartBytes, ap, sta));
@@ -68,6 +69,15 @@ int main(void)
     finalEapol[37] = 3;
     finalEapol[130] = 1;
     assert(!NcmDot11IsWpa2FinalEapol(finalEapol, sizeof(finalEapol)));
+    memmove(finalEapol + 26, finalEapol + 24, 12);
+    finalEapol[0] = 0x88;
+    finalEapol[1] |= 0x40;
+    finalEapol[24] = 7;
+    assert(NcmDot11StationDataTid(finalEapol, 38, ap, sta) == 7);
+    assert(NcmDot11StationDataTid(finalEapol, 38, sta, ap) < 0);
+    assert(NcmDot11StationDataTid(finalEapol, 33, ap, sta) < 0);
+    finalEapol[24] |= 0x80;
+    assert(NcmDot11StationDataTid(finalEapol, 38, ap, sta) < 0);
 
     assert(NcmDot11BuildRsnPskCcmp(rsn, sizeof(rsn)) == NcmRsnPskCcmpBytes);
     assert(rsn[0] == 48 && rsn[1] == 20 && rsn[2] == 1 && rsn[3] == 0);

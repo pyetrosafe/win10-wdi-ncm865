@@ -9,6 +9,8 @@ int NcmDot11IsStationEapol(const uint8_t *frame, uint32_t bytes,
                            const uint8_t ap[6], const uint8_t station[6]);
 /* Call only after NcmDot11IsStationEapol has validated the peer and frame. */
 int NcmDot11IsWpa2FinalEapol(const uint8_t *frame, uint32_t bytes);
+int NcmDot11StationDataTid(const uint8_t *frame, uint32_t bytes,
+                           const uint8_t ap[6], const uint8_t station[6]);
 
 enum {
     NcmAuthOpenBytes = 30,

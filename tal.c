@@ -153,6 +153,7 @@ NDIS_STATUS NcmTalStartStation(NcmTal *tal, const UCHAR bssid[6])
         return NDIS_STATUS_ADAPTER_NOT_READY;
     RtlCopyMemory(&peer, bssid, sizeof(peer));
     KeAcquireSpinLock(&tal->receiveLock, &irql);
+    tal->stationTxAuthorized = FALSE;
     tal->stationTxWindow = tal->api->TxDequeueIndication && tal->api->TxTransferCompleteIndication &&
               tal->api->TxSendCompleteIndication && tal->api->TxAbortConfirm &&
               tal->api->TxSendPauseIndication && tal->api->TxSendRestartIndication &&
@@ -170,6 +171,15 @@ NDIS_STATUS NcmTalStartStation(NcmTal *tal, const UCHAR bssid[6])
     return NDIS_STATUS_SUCCESS;
 }
 
+VOID NcmTalAuthorizeStation(NcmTal *tal)
+{
+    KIRQL irql;
+    KeAcquireSpinLock(&tal->receiveLock, &irql);
+    if (tal->stationTxWindow)
+        tal->stationTxAuthorized = TRUE;
+    KeReleaseSpinLock(&tal->receiveLock, irql);
+}
+
 VOID NcmTalServiceStationTx(NcmTal *tal, NcmTalStationSend send, PVOID sendContext)
 {
     KIRQL irql;
@@ -177,8 +187,10 @@ VOID NcmTalServiceStationTx(NcmTal *tal, NcmTalStationSend send, PVOID sendConte
     BOOLEAN canSend;
     KeAcquireSpinLock(&tal->receiveLock, &irql);
     canSend = send && tal->stationTxWindow && !InterlockedCompareExchange(&tal->removed, 0, 0);
-    if (!send)
+    if (!send) {
         tal->stationTxWindow = FALSE;
+        tal->stationTxAuthorized = FALSE;
+    }
     txBytes = tal->stationTxBytes;
     KeReleaseSpinLock(&tal->receiveLock, irql);
     if (txBytes) {
@@ -239,6 +251,7 @@ static VOID NcmTxAbort(TAL_TXRX_HANDLE ctx, WDI_PORT_ID port, WDI_PEER_ID peer,
             (peer == NcmTalStationPeer || peer == WDI_PEER_ANY)) {
             KeAcquireSpinLock(&tal->receiveLock, &irql);
             tal->stationTxWindow = FALSE;
+            tal->stationTxAuthorized = FALSE;
             if (tal->stationTxDequeuing || tal->stationTxBytes) {
                 tal->stationTxAbortPending = TRUE;
                 *status = NDIS_STATUS_PENDING;
@@ -246,6 +259,15 @@ static VOID NcmTxAbort(TAL_TXRX_HANDLE ctx, WDI_PORT_ID port, WDI_PEER_ID peer,
             KeReleaseSpinLock(&tal->receiveLock, irql);
         }
     }
+}
+
+static BOOLEAN NcmStationTxAllowed(const NcmTal *tal, const WDI_TX_METADATA *metadata)
+{
+    if (metadata->PortID != NcmTalStationPort)
+        return FALSE;
+    if (metadata->Ethertype == 0x888e || metadata->Ethertype == 0x8e88)
+        return TRUE;
+    return tal->stationTxAuthorized && metadata->ExemptionAction == WDI_EXEMPT_NO_EXEMPTION;
 }
 
 static VOID NcmTxTargetDescInit(TAL_TXRX_HANDLE ctx, PNET_BUFFER_LIST nbl,
@@ -260,11 +282,10 @@ static VOID NcmTxTargetDescInit(TAL_TXRX_HANDLE ctx, PNET_BUFFER_LIST nbl,
         if (metadata)
             InterlockedExchange(&tal->stationTxLastEtherType, metadata->u.txMetaData.Ethertype);
     }
-    if (!tal || !metadata || metadata->u.txMetaData.PortID != NcmTalStationPort ||
-        (metadata->u.txMetaData.Ethertype != 0x888e && metadata->u.txMetaData.Ethertype != 0x8e88))
+    if (!tal || !metadata)
         return;
     KeAcquireSpinLock(&tal->receiveLock, &irql);
-    if (tal->stationTxWindow) {
+    if (tal->stationTxWindow && NcmStationTxAllowed(tal, &metadata->u.txMetaData)) {
         metadata->u.txMetaData.TxCost = 1;
         *status = NDIS_STATUS_SUCCESS;
         InterlockedIncrement(&tal->stationTxDescAccepted);
@@ -307,8 +328,7 @@ static VOID NcmTakeStationTx(NcmTal *tal, WDI_PORT_ID port, WDI_PEER_ID peer, UI
         bytes = nb ? NET_BUFFER_DATA_LENGTH(nb) : 0;
         KeAcquireSpinLock(&tal->receiveLock, &irql);
         if (tal->stationTxWindow && bytes >= 24 && bytes <= sizeof(tal->stationTxFrame) &&
-            !NET_BUFFER_NEXT_NB(nb) && metadata && metadata->u.txMetaData.PortID == NcmTalStationPort &&
-            (metadata->u.txMetaData.Ethertype == 0x888e || metadata->u.txMetaData.Ethertype == 0x8e88)) {
+            !NET_BUFFER_NEXT_NB(nb) && metadata && NcmStationTxAllowed(tal, &metadata->u.txMetaData)) {
             data = NdisGetDataBuffer(nb, bytes, tal->stationTxFrame, 1, 0);
             if (data) {
                 if (data != tal->stationTxFrame)

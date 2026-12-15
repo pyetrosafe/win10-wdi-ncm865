@@ -22,6 +22,7 @@ typedef struct NcmTal {
     volatile LONG receivePeerState;
     KEVENT receivePeerDeleted;
     BOOLEAN stationTxWindow;
+    BOOLEAN stationTxAuthorized;
     BOOLEAN stationTxDequeuing;
     BOOLEAN stationTxAbortPending;
     BOOLEAN stationTxCreditPaused;
@@ -59,6 +60,7 @@ NDIS_STATUS NcmTalStartStation(NcmTal *tal, const UCHAR bssid[6]);
 NDIS_STATUS NcmTalStationReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes);
 VOID NcmTalServiceStationTx(NcmTal *tal, NcmTalStationSend send, PVOID sendContext);
 NDIS_STATUS NcmTalStopStation(NcmTal *tal);
+VOID NcmTalAuthorizeStation(NcmTal *tal);
 
 /* Surprise-removal signal from the adapter: fail every handler promptly. */
 VOID NcmTalMarkRemoved(TAL_TXRX_HANDLE tal);

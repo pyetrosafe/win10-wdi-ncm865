@@ -401,6 +401,15 @@ int main(void)
     withholdReceive = FALSE;
     assert(NcmTalStartStation(tal, testPeer) == NDIS_STATUS_SUCCESS);
     TestPeerReady(&storage, testPeer);
+    txMetadata.u.txMetaData.Ethertype = 0x0800;
+    handlers.TxTargetDescInitHandler(tal, &txNbl, &status);
+    assert(status == NDIS_STATUS_NOT_SUPPORTED);
+    NcmTalAuthorizeStation(tal);
+    handlers.TxTargetDescInitHandler(tal, &txNbl, &status);
+    assert(status == NDIS_STATUS_SUCCESS);
+    txMetadata.u.txMetaData.ExemptionAction = WDI_EXEMPT_ALWAYS;
+    handlers.TxTargetDescInitHandler(tal, &txNbl, &status);
+    assert(status == NDIS_STATUS_NOT_SUPPORTED);
     assert(NcmTalStationReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_SUCCESS);
     assert(NcmTalStationReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_SUCCESS);
     assert(peerActive && receiveFreed == 5 && NcmTalStopStation(tal) == NDIS_STATUS_SUCCESS);

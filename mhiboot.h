@@ -673,6 +673,7 @@ typedef struct {
     NDIS_STATUS (*receive)(PVOID context, const UCHAR *frame, ULONG bytes);
     BOOLEAN (*receiveBeacons)(PVOID context);
     VOID (*serviceTx)(PVOID context, NcmWmiStationSend send, PVOID sendContext);
+    VOID (*authorize)(PVOID context);
     NDIS_STATUS (*stop)(PVOID context);
     VOID (*disconnected)(PVOID context, const UCHAR bssid[6], ULONG reason);
 } NcmWmiStationDatapath;

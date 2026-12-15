@@ -4528,7 +4528,7 @@ struct NcmBootResources {
     ULONG scanChannelCount;
     ULONG stationTxProducer;
     ULONG stationTxConsumer;
-    ULONG stationTxCookie;
+    ULONGLONG stationTxSequence;
     NcmMgmtTxState managementTx;
     NcmRxRecord rxRecords[NcmRxBufferCount];
     NcmRxRefill rxRefill;
@@ -5496,7 +5496,7 @@ typedef struct {
     BOOLEAN fatal;
 } NcmStationEapolTx;
 
-static NDIS_STATUS NcmSendHostStationEapol(PVOID context, const UCHAR *packet, ULONG bytes);
+static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, ULONG bytes);
 
 static NTSTATUS NcmReleaseReoEntries(NcmBootResources *resources, ULONG tailRegister,
                                      ULONG previous, ULONG cursor)
@@ -5659,13 +5659,14 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker)
 }
 
 // Only a matching WBM release returns this staging buffer to the worker.
-static NTSTATUS NcmSendStationEapol(NcmIpcrDiagnosticWorker *worker, ULONG peerId,
-                                    const UCHAR *packet, ULONG bytes, BOOLEAN *inFlight)
+static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerId,
+                                    const UCHAR *packet, ULONG bytes, BOOLEAN protectedFrame,
+                                    ULONG tid, BOOLEAN *inFlight)
 {
     enum { Entries = 16, RingWords = Entries * NcmDpTxWords, FrameOffset = 0x10e000,
            TclOffset = 0x58000, TclRemote = 0x59000, WbmOffset = 0, WbmRemote = 0x1000,
            BankRegister = 0x00a4408c, BankOpenCipher = 7 << 3,
-           BankConfig = BankOpenCipher | (1 << 1) | (1 << 11) | (1 << 14), MapBytes = 0x100000 };
+           BankCcmpCipher = 6 << 3, BankNative = (1 << 1) | (1 << 11) | (1 << 14), MapBytes = 0x100000 };
     NcmBootResources *resources = worker->resources;
     NcmMhiContexts *contexts = &resources->contexts;
     NcmDpRingLocation tcl, wbm;
@@ -5677,6 +5678,8 @@ static NTSTATUS NcmSendStationEapol(NcmIpcrDiagnosticWorker *worker, ULONG peerI
     uint32_t descriptor[NcmDpTxWords], result[NcmDpTxWords], kind, reason, completedPeer;
     ULONG oldWindow, window, bank, bankId = NcmDpStationTxBanks, value;
     ULONG cookie, txNext, rxNext, i;
+    ULONG bankConfig = BankNative | (protectedFrame ? BankCcmpCipher : BankOpenCipher);
+    ULONG frameBytes = packet && bytes >= 26 && packet[0] == 0x88 ? bytes - 2 : bytes;
     NTSTATUS status;
 
     C_ASSERT(FrameOffset + NcmDpStationTxMaxBytes <= 0x110000);
@@ -5692,10 +5695,10 @@ static NTSTATUS NcmSendStationEapol(NcmIpcrDiagnosticWorker *worker, ULONG peerI
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     sptOffset = worker->wire->cmemSptAddressLow - contexts->dpDevice;
     if (sptOffset > contexts->dpBytes || contexts->dpBytes - sptOffset < 4096 ||
-        resources->stationTxCookie >= 511)
+        resources->stationTxSequence >= UINT64_C(0xffffffffff))
         return STATUS_INSUFFICIENT_RESOURCES;
-    cookie = resources->stationTxCookie + 1;
-    token = UINT64_C(0x4e434d0000000000) | cookie;
+    cookie = (ULONG)(resources->stationTxSequence % 511) + 1;
+    token = UINT64_C(0x4e434d0000000000) | (resources->stationTxSequence + 1);
     spt = (uint64_t *)(contexts->dpArena + (SIZE_T)sptOffset);
     txNext = (resources->stationTxProducer + NcmDpTxWords) % RingWords;
     rxNext = (resources->stationTxConsumer + NcmDpTxWords) % RingWords;
@@ -5729,7 +5732,7 @@ static NTSTATUS NcmSendStationEapol(NcmIpcrDiagnosticWorker *worker, ULONG peerI
     for (i = 0; i < NcmDpStationTxBanks; ++i) {
         value = READ_REGISTER_ULONG((PULONG)(mmio + bank + 4 * i));
         NcmTraceWdi(NcmTraceStationTxBank, value, i);
-        if (value == BankConfig) {
+        if (value == bankConfig) {
             bankId = i;
             break;
         }
@@ -5741,14 +5744,14 @@ static NTSTATUS NcmSendStationEapol(NcmIpcrDiagnosticWorker *worker, ULONG peerI
         goto restore;
     }
     if (NcmDpBuildStationTx(descriptor, contexts->dpExtraDevice + FrameOffset,
-                            cookie, bytes, worker->wire->vdevPdevId, bankId)) {
+                            cookie, frameBytes, worker->wire->vdevPdevId, bankId, tid)) {
         status = STATUS_INVALID_PARAMETER;
         goto restore;
     }
-    WRITE_REGISTER_ULONG((PULONG)(mmio + bank + 4 * bankId), BankConfig);
+    WRITE_REGISTER_ULONG((PULONG)(mmio + bank + 4 * bankId), bankConfig);
     value = READ_REGISTER_ULONG((PULONG)(mmio + bank + 4 * bankId));
     NcmTraceWdi(NcmTraceStationTxBank, value, bankId);
-    if (value != BankConfig) {
+    if (value != bankConfig) {
         NcmTraceWdi(NcmTraceStationTxPrepare, (ULONG)status, 4);
         goto restore;
     }
@@ -5759,9 +5762,17 @@ static NTSTATUS NcmSendStationEapol(NcmIpcrDiagnosticWorker *worker, ULONG peerI
         status = STATUS_CANCELLED;
         goto restore;
     }
-    RtlCopyMemory(frame, packet, bytes);
+    if (frameBytes != bytes) {
+        RtlCopyMemory(frame, packet, 24);
+        RtlCopyMemory(frame + 24, packet + 26, bytes - 26);
+        frame[0] = 0x08;
+    } else {
+        RtlCopyMemory(frame, packet, bytes);
+    }
+    if (protectedFrame)
+        frame[1] |= 0x40;
     spt[cookie] = token;
-    resources->stationTxCookie = cookie;
+    ++resources->stationTxSequence;
     RtlCopyMemory(contexts->arena + TclOffset + resources->stationTxProducer * sizeof(ULONG),
                   descriptor, sizeof(descriptor));
     KeMemoryBarrier();
@@ -5794,7 +5805,7 @@ static NTSTATUS NcmSendStationEapol(NcmIpcrDiagnosticWorker *worker, ULONG peerI
             WRITE_REGISTER_ULONG((PULONG)(mmio + 0x80000 + (wbm.r2 & 0x7ffff) + 4), rxNext);
             resources->stationTxProducer = txNext;
             resources->stationTxConsumer = rxNext;
-            RtlSecureZeroMemory(frame, bytes);
+            RtlSecureZeroMemory(frame, frameBytes);
             spt[cookie] = 0;
             *inFlight = FALSE;
             // HTT firmware OK is also an acknowledged transmit. The peer
@@ -5817,20 +5828,27 @@ unmap:
     return status;
 }
 
-static NDIS_STATUS NcmSendHostStationEapol(PVOID context, const UCHAR *packet, ULONG bytes)
+static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, ULONG bytes)
 {
     NcmStationEapolTx *tx = context;
     NcmIpcrDiagnosticWorker *worker = tx->worker;
-    BOOLEAN final;
+    BOOLEAN final = FALSE, protectedFrame = worker->link.authorized;
+    int tid = 0;
     NTSTATUS sendStatus;
-    if (!NcmDot11IsStationEapol(packet, bytes, worker->link.bssid, worker->stationMac)) {
+    if (protectedFrame && (worker->link.installedKeys & 1))
+        tid = NcmDot11StationDataTid(packet, bytes, worker->link.bssid, worker->stationMac);
+    else if (!protectedFrame && NcmDot11IsStationEapol(packet, bytes, worker->link.bssid, worker->stationMac))
+        final = NcmDot11IsWpa2FinalEapol(packet, bytes) != 0;
+    else
+        tid = -1;
+    if (tid < 0) {
         NcmTraceWdi(NcmTraceTalSend, (ULONG)NDIS_STATUS_INVALID_DATA, bytes);
         return NDIS_STATUS_INVALID_DATA;
     }
-    final = NcmDot11IsWpa2FinalEapol(packet, bytes) != 0;
     if (final && !(worker->link.installedKeys & 1))
         return NDIS_STATUS_PENDING;
-    sendStatus = NcmSendStationEapol(worker, tx->peerId, packet, bytes, &tx->inFlight);
+    sendStatus = NcmSendStationFrame(worker, tx->peerId, packet, bytes, protectedFrame,
+                                      (ULONG)tid, &tx->inFlight);
     tx->status = sendStatus;
     NcmTraceWdi(NcmTraceTalSend, (ULONG)sendStatus, bytes);
     if (sendStatus == STATUS_SUCCESS && final && !worker->link.authorized) {
@@ -5844,6 +5862,8 @@ static NDIS_STATUS NcmSendHostStationEapol(PVOID context, const UCHAR *packet, U
         }
         worker->link.authorized = tx->status == STATUS_SUCCESS;
         tx->fatal = !worker->link.authorized;
+        if (worker->link.authorized)
+            worker->link.datapath->authorize(worker->link.context);
         NcmTraceWdi(NcmTraceStationAuthorize, (ULONG)tx->status, 0);
     }
     return (NDIS_STATUS)sendStatus;
@@ -5918,7 +5938,7 @@ static NTSTATUS NcmMaintainStationLink(NcmIpcrDiagnosticWorker *worker)
         return NcmCloseStationLink(worker, NcmStationDisassociatedUnableToMaintain, TRUE);
     tx.worker = worker;
     tx.peerId = link->peerId;
-    link->datapath->serviceTx(link->context, NcmSendHostStationEapol, &tx);
+    link->datapath->serviceTx(link->context, NcmSendHostStationFrame, &tx);
     if (tx.inFlight || tx.fatal) {
         (void)NcmCloseStationLink(worker, NcmStationDisassociatedUnableToMaintain, FALSE);
         return tx.status;
