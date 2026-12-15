@@ -1330,27 +1330,22 @@ static ULONG NcmProbePassiveScan(NcmMhiContexts *contexts, NcmQmiWireEvidence *w
                     RtlCopyMemory(wire->targetBeacon, frame, bytes);
                 }
             }
-            if (sent == 2 && bytes >= 40 &&
-                (NcmReadLe32(frame) & 0xffu) == endpoint &&
-                (NcmReadLe32(frame + 8) & 0xffffffu) == 0x3001 &&
-                (NcmReadLe32(frame + 12) >> 16) == 0x24 &&
-                (NcmReadLe32(frame + 12) & 0xffffu) >= 24 &&
-                NcmReadLe32(frame + 28) == 1 &&
-                NcmReadLe32(frame + 32) == 0xa000 &&
-                NcmReadLe32(frame + 36) == 0) {
-                ULONG event = NcmReadLe32(frame + 16);
-                NcmTraceWdi(NcmTraceScanFirmware, NcmReadLe32(frame + 20), event);
-                wire->scanEvents++;
-                wire->scanReason = NcmReadLe32(frame + 20);
-                wire->scanLastFrequency = NcmReadLe32(frame + 24);
-                if (event & 1) wire->scanStarted = 1;
-                if (event & 2) {
-                    wire->scanCompleted = 1;
-                    wire->scanProbeStatus = wire->scanStarted && !wire->scanReason
-                                            ? STATUS_SUCCESS : (ULONG)STATUS_DEVICE_DATA_ERROR;
+            if (sent == 2) {
+                NcmWmiScanEvent event;
+                if (NcmWmiParseScanEvent(frame, bytes, (UCHAR)endpoint,
+                                         scan[2], scan[1], scan[3], &event) == 0) {
+                    wire->scanEvents++;
+                    wire->scanReason = event.reason;
+                    wire->scanLastFrequency = event.frequency;
+                    if (event.type & NcmScanStarted) wire->scanStarted = 1;
+                    if (event.type & NcmScanCompleted) {
+                        wire->scanCompleted = 1;
+                        wire->scanProbeStatus = wire->scanStarted && !event.reason
+                                                ? STATUS_SUCCESS : (ULONG)STATUS_DEVICE_DATA_ERROR;
+                    }
+                    if (event.type & NcmScanStartFailed)
+                        wire->scanProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
                 }
-                if (event & 0x40)
-                    wire->scanProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
             }
             if (NcmCe2Recycle(contexts, map, statusWords, rxState, bufferIndex)) {
                 wire->scanProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
@@ -4882,20 +4877,20 @@ static NTSTATUS NcmBootResourcesServiceCe2(NcmBootResources *resources,
                 if (NcmReadLe32(frame + 12) == reply->tag &&
                     NcmReadLe32(frame + 16) == reply->value)
                     reply->received = TRUE;
-            } else if (eventId == reply->event && bytes >= 40 &&
-                       (NcmReadLe32(frame) >> 16) >= 32 &&
-                       (NcmReadLe32(frame + 12) >> 16) == 0x24 &&
-                       (NcmReadLe32(frame + 12) & 0xffffu) >= 24 &&
-                       NcmReadLe32(frame + 28) == 1 &&
-                       NcmReadLe32(frame + 32) == reply->value &&
-                       NcmReadLe32(frame + 36) == 0) {
-                ULONG event = NcmReadLe32(frame + 16);
-                if (event & 1)
-                    reply->scanStarted = TRUE;
-                if (event & (2 | 0x40)) {
-                    reply->received = TRUE;
-                    reply->scanFailed = !reply->scanStarted || (event & 0x40) ||
-                                        NcmReadLe32(frame + 20) != 0;
+            } else if (eventId == 0x3001 && reply->event == eventId &&
+                       !reply->received) {
+                NcmWmiScanEvent event;
+                if (NcmWmiParseScanEvent(frame, bytes, frame[0], 1,
+                                         reply->value, 0, &event) == 0) {
+                    NcmTraceWdi(NcmTraceScanFirmware, event.reason, event.type);
+                    if (event.type & NcmScanStarted)
+                        reply->scanStarted = TRUE;
+                    if (event.type & (NcmScanCompleted | NcmScanStartFailed)) {
+                        reply->received = TRUE;
+                        reply->scanFailed = !reply->scanStarted ||
+                                            (event.type & NcmScanStartFailed) ||
+                                            event.reason != 0;
+                    }
                 }
             }
         }

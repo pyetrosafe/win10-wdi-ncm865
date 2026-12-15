@@ -1,6 +1,33 @@
 #include "wmiscan.h"
 #include <assert.h>
 #include <stdio.h>
+
+static void TestScanEvent(void)
+{
+    uint32_t frame[] = {0x00200002, 0, 0x3001, 0x00240018,
+                        NcmScanStarted, 0, 2447, 1, 0xa001, 0, 0};
+    const uint8_t *bytes = (const uint8_t *)frame;
+    NcmWmiScanEvent event;
+    assert(NcmWmiParseScanEvent(bytes, 40, 2, 1, 0xa001, 0, &event) == 0);
+    assert(event.type == NcmScanStarted && !event.reason && event.frequency == 2447);
+    assert(NcmWmiParseScanEvent(bytes, 39, 2, 1, 0xa001, 0, &event) != 0);
+    assert(NcmWmiParseScanEvent(bytes, 40, 1, 1, 0xa001, 0, &event) != 0);
+    assert(NcmWmiParseScanEvent(bytes, 40, 2, 2, 0xa001, 0, &event) != 0);
+    assert(NcmWmiParseScanEvent(bytes, 40, 2, 1, 0xa000, 0, &event) != 0);
+    assert(NcmWmiParseScanEvent(bytes, 40, 2, 1, 0xa001, 1, &event) != 0);
+    frame[3] = 0x0024001c;
+    assert(NcmWmiParseScanEvent(bytes, 40, 2, 1, 0xa001, 0, &event) != 0);
+    frame[3] = 0x00240018;
+    frame[0] = 0x00240202;
+    frame[1] = 4;
+    frame[4] = NcmScanCompleted;
+    frame[5] = 1;
+    assert(NcmWmiParseScanEvent(bytes, sizeof(frame), 2, 1, 0xa001, 0, &event) == 0);
+    assert(event.type == NcmScanCompleted && event.reason == 1);
+    frame[1] = 8;
+    assert(NcmWmiParseScanEvent(bytes, sizeof(frame), 2, 1, 0xa001, 0, &event) != 0);
+}
+
 int main(void)
 {
     uint32_t list[NcmScanListWords], scan[NcmScanStartWords], power;
@@ -32,6 +59,7 @@ int main(void)
     assert(scan[0] == 0x004d009c && scan[1] == 0xa000 &&
            scan[15] == 1 && scan[17] == NcmScanChannels);
     assert(scan[40] == 0x0010002c && scan[51] == 2462 && scan[56] == 0x00110000);
+    TestScanEvent();
     puts("WMI passive scan planning tests passed");
     return 0;
 }

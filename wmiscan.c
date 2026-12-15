@@ -6,6 +6,30 @@ static uint32_t NcmScanLe32(const uint8_t *p)
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+int NcmWmiParseScanEvent(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
+                         uint32_t requester, uint32_t scanId, uint32_t vdev,
+                         NcmWmiScanEvent *event)
+{
+    uint32_t payload, trailer, tlv, length;
+    if (!frame || !event || bytes < 40 || frame[0] != endpoint)
+        return -1;
+    payload = NcmScanLe32(frame) >> 16;
+    trailer = (frame[1] & 2) ? frame[4] : 0;
+    if (payload > bytes - 8 || trailer > payload || payload - trailer < 32)
+        return -1;
+    tlv = NcmScanLe32(frame + 12);
+    length = tlv & 0xffff;
+    if ((NcmScanLe32(frame + 8) & 0xffffff) != 0x3001 ||
+        (tlv >> 16) != 0x24 || length < 24 || length > payload - trailer - 8 ||
+        NcmScanLe32(frame + 28) != requester ||
+        NcmScanLe32(frame + 32) != scanId || NcmScanLe32(frame + 36) != vdev)
+        return -1;
+    event->type = NcmScanLe32(frame + 16);
+    event->reason = NcmScanLe32(frame + 20);
+    event->frequency = NcmScanLe32(frame + 24);
+    return 0;
+}
+
 static int NcmWmiFindRegRule(const uint8_t *frame, uint32_t bytes, uint32_t freq,
                              uint32_t rejectedFlags, uint32_t *power)
 {

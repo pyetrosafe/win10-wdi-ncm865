@@ -72,7 +72,7 @@
   - `build.cmd` compila e liga os dois módulos; todos os 16 testes offline passam.
 - **Novo em `v0.100.1` (offline):** serialização WMI de associação de peer legada e de TX de gerenciamento, validação de conclusão, estado de posse DMA por descritor e parser limitado de candidato WDI. A resposta de associação verifica limites HTC/TLV. As capturas são apagadas antes da persistência; o coletor rejeita formato antigo. Os testes passaram; nenhum comando novo foi enviado ao hardware.
 - **Próximo Passo Imediato:**
-  - Validar a v0.100.63 selecionada após o boot, sem novo ciclo PnP. Correlacionar retorno OID, publicação WMI e conclusão no ETW.
+  - Após a reenumeração PCIe, validar a varredura da v0.100.64 e correlacionar OID, publicação CE3, eventos WMI e conclusão no ETW.
   - Em rede própria de 2,4 GHz, validar o TX de gerenciamento, autenticação e associação WPA2-PSK/CCMP pela porta WDI.
   - Negociar capacidades para `WMI_PEER_ASSOC_COMPLETE` e `VDEV_UP`; implementar EAPOL e quadros TAL TX/RX, chaves PTK/GTK e autorização do peer.
   - Verificar DHCP e tráfego pela NCM865, além de falhas de boot WLFW, reset, remoção concorrente e wrap.
@@ -1897,3 +1897,7 @@ nem testado em hardware.
 **v0.100.63 — rastreio da varredura:** provedor ETW registra retorno do OID, rejeições, publicação CE3, eventos de firmware, conclusão WDI e cancelamento. Os eventos carregam só dois escalares de status/detalhe, sem conteúdo dos quadros. Build, assinatura, Inf2Cat e 28 testes passaram. O leitor `tools/read-scan-trace.c` compilou com `cl /W4 /WX tools\read-scan-trace.c advapi32.lib` e decodificou um evento ETW de referência. Atualização física iniciada; a varredura continua aberta no plano.
 
 **v0.100.63 — seleção e comparação com o host:** a atualização a quente expirou em 243 s. A seleção para o próximo boot reportou 0.100.63.0 e o SHA-256 da imagem do serviço igualou o pacote. O leitor, compilado também com `ole32.lib wlanapi.lib`, passou na amostra ETW de referência e no teste em tempo real com a v0.100.62 carregada: o host iniciou a varredura e concluiu com `0xC001000C`, sem redes. O leitor descarta eventos de outros adaptadores e não grava o rastreio do Windows em disco. O primeiro teste após o boot evita reinício do adaptador e coleta o resultado antes de outra troca de driver.
+
+**v0.100.63 — reinício e enumeração:** a coleta automática confirmou ausência de interface WLAN e de instância PCIe presente. A instância histórica reportou `CM_PROB_PHANTOM`. A porta downstream dedicada, sem outros dispositivos cadastrados, aceitou desativação, reativação e nova detecção PnP e voltou ao estado OK. A NCM865 continuou ausente. A leitura WMI da MSI devolveu o mesmo sucesso genérico para nomes diferentes, sem confirmar o valor de Wi-Fi/BT. A configuração de firmware foi preservada.
+
+**v0.100.64 — eventos WMI da varredura:** a v0.100.63 emitia o evento ETW de firmware durante a sonda de abertura. A v0.100.64 emite na tarefa WDI ativa, identifica endpoint, solicitante, scan e vdev e preserva o primeiro resultado terminal do firmware. A sonda e a tarefa usam o mesmo parser, que verifica os limites HTC, do trailer e do TLV. Build, assinatura, Inf2Cat, validade do catálogo e 28 testes passaram. O pacote foi adicionado ao repositório de drivers e o teste físico depende da reenumeração da NCM865.
