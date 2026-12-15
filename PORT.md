@@ -22,7 +22,8 @@
 - **v0.100.97 em hardware:** Código 0, varredura, `CONNECT_COMPLETE=0`, evento WLAN 11001 de associação e 11010 de início de segurança WPA2. O Windows encerrou a tentativa por solicitação do host antes de gerar TX EAPOL. O peer e o vdev foram liberados.
 - **v0.100.98 em hardware:** associação e recepção TAL confirmadas. O rastreio identificou `SET_PRIVACY_EXEMPTION_LIST` e `SET_RECEIVE_PACKET_FILTER` rejeitados pelo miniport durante o fluxo, além de `GET_STATISTICS`. O host encerrou a estação antes de fornecer TX EAPOL.
 - **v0.100.99 em hardware:** reinício recuperou Código 0 e varredura. O WDI aceitou a exceção EAPOL. A máscara mais ampla de recepção durante a autenticação foi rejeitada. O filtro posterior somente dirigido foi aceito. O Windows encerrou a estação antes de produzir TX EAPOL.
-- **v0.100.100:** reconhece `WDI_PACKET_FILTER_802_11_RAW_DATA` para o caminho Native Wi-Fi do peer e registra a máscara de solicitações bem formadas que ainda sejam rejeitadas. Build WDK, assinatura, catálogo e 29 testes passaram.
+- **v0.100.100 em hardware:** Código 0, varredura e associação confirmadas. A máscara rejeitada foi `0x0004000B`, que inclui gerenciamento em broadcast, dados dirigidos, multicast e broadcast. Sem TX EAPOL do Windows.
+- **v0.100.101:** aceita a máscara observada e entrega beacons recebidos durante a associação ao caminho de atualizações BSS. A coleta registra quantidade de descritores e chamadas de TX, sem conteúdo dos quadros. Build WDK, leitor ETW, assinatura, catálogo e 29 testes passaram.
 - **Plano:** detecção, ativação e varredura verificadas. Associação e tráfego pela NCM865 seguem pendentes.
 - **Próxima validação:** confirmar a aplicação das duas propriedades de recepção e observar se o Windows gera a primeira resposta EAPOL. A sessão ainda requer instalação de chaves e abertura da porta controlada.
 
@@ -2028,3 +2029,5 @@ nem testado em hardware.
 **v0.100.99 — instalação:** o PnPUtil selecionou o pacote e retornou 3010. O dispositivo informou código 14. A coleta foi agendada para verificar enumeração e varredura após a próxima inicialização, sem registrar nomes de rede.
 
 **v0.100.100 — filtro Native Wi-Fi:** a v0.100.99 carregou com Código 0 após o reinício e aceitou a exceção EAPOL. Durante a autenticação, uma máscara de oito bytes foi rejeitada antes da aceitação posterior do filtro somente dirigido. Foi adicionado o bit WDI de dados 802.11 ao caminho que já indica EAPOL em formato Native Wi-Fi da estação. Máscaras bem formadas e recusadas passam a ser registradas como escalares. Build, pacote assinado e 29 testes passaram.
+
+**v0.100.101 — gerenciamento em broadcast:** a captura da v0.100.100 observou a máscara `0x0004000B`. O bit `WDI_PACKET_FILTER_802_11_BROADCAST_MGMT` agora ativa atualizações BSS a partir de beacons durante a associação. Os contadores da preparação e do agendamento de TX mostram se o sistema chegou ao TAL. Build, leitor, pacote assinado e 29 testes passaram.

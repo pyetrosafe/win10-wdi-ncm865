@@ -40,7 +40,9 @@ typedef enum {
     NcmTraceTalPeerStop,
     NcmTraceStationLinkClosed,
     NcmTraceStationOid,
-    NcmTraceStationRxPolicy
+    NcmTraceStationRxPolicy,
+    NcmTraceTalTxDescriptors,
+    NcmTraceTalTxCallbacks
 } NcmWdiTraceEvent;
 
 // Scalar diagnostics only. Never pass an SSID, MAC, or packet buffer.
@@ -666,6 +668,7 @@ typedef NDIS_STATUS (*NcmWmiStationSend)(PVOID context, const UCHAR *frame, ULON
 typedef struct {
     NDIS_STATUS (*start)(PVOID context, const UCHAR bssid[6], const NcmWdiAssocFrames *frames);
     NDIS_STATUS (*receive)(PVOID context, const UCHAR *frame, ULONG bytes);
+    BOOLEAN (*receiveBeacons)(PVOID context);
     VOID (*serviceTx)(PVOID context, NcmWmiStationSend send, PVOID sendContext);
     NDIS_STATUS (*stop)(PVOID context);
     VOID (*disconnected)(PVOID context, const UCHAR bssid[6], ULONG reason);

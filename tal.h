@@ -32,6 +32,9 @@ typedef struct NcmTal {
     /* Scalar counters only; safe to log without redaction. */
     volatile LONG txDataSendCalls;
     volatile LONG txTalSendCalls;
+    volatile LONG stationTxDescRequests;
+    volatile LONG stationTxDescAccepted;
+    volatile LONG stationTxLastEtherType;
     volatile LONG txAbortCalls;
     volatile LONG rxStopCalls;
     volatile LONG rxFlushCalls;

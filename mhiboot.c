@@ -6133,8 +6133,9 @@ static VOID NcmIpcrDiagnosticThread(PVOID context)
             break;
         status = NcmBootResourcesServiceCe2(worker->resources, worker->stopFlag,
                                              worker->wire, &worker->stats,
-                                             worker->resources->quickWmiStartup
-                                                ? NULL : worker->beaconSink,
+                                             !worker->resources->quickWmiStartup ||
+                                             (worker->link.datapath && worker->link.datapath->receiveBeacons(worker->link.context))
+                                                ? worker->beaconSink : NULL,
                                              worker->sinkContext,
                                              NULL);
         if (status != STATUS_SUCCESS)

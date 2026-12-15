@@ -1265,6 +1265,12 @@ static VOID NcmWdiStationDatapathServiceTx(PVOID context, NcmWmiStationSend send
     }
 }
 
+static BOOLEAN NcmWdiStationDatapathReceiveBeacons(PVOID context)
+{
+    NcmAdapter *adapter = context;
+    return (InterlockedCompareExchange(&adapter->stationRxFilter, 0, 0) & NcmWdiRxBroadcastManagement) != 0;
+}
+
 static NDIS_STATUS NcmWdiStationDatapathStop(PVOID context)
 {
     NcmTal *tal = NcmReferenceStationTal(context, TRUE);
@@ -1272,6 +1278,11 @@ static NDIS_STATUS NcmWdiStationDatapathStop(PVOID context)
     if (!tal)
         return NDIS_STATUS_ADAPTER_NOT_READY;
     status = NcmTalStopStation(tal);
+    NcmTraceWdi(NcmTraceTalTxDescriptors, (ULONG)InterlockedCompareExchange(&tal->stationTxDescRequests, 0, 0),
+                 (ULONG)InterlockedCompareExchange(&tal->stationTxDescAccepted, 0, 0));
+    NcmTraceWdi(NcmTraceTalTxCallbacks, (ULONG)InterlockedCompareExchange(&tal->txDataSendCalls, 0, 0) +
+                (ULONG)InterlockedCompareExchange(&tal->txTalSendCalls, 0, 0),
+                 (ULONG)InterlockedCompareExchange(&tal->stationTxLastEtherType, 0, 0));
     ExReleaseRundownProtection(&tal->receiveAccess);
     return status;
 }
@@ -1306,6 +1317,7 @@ static VOID NcmWdiStationDisassociated(PVOID context, const UCHAR bssid[6], ULON
 
 static const NcmWmiStationDatapath NcmWdiStationDatapath = {
     NcmWdiStationDatapathStart, NcmWdiStationDatapathReceive,
+    NcmWdiStationDatapathReceiveBeacons,
     NcmWdiStationDatapathServiceTx, NcmWdiStationDatapathStop, NcmWdiStationDisassociated
 };
 

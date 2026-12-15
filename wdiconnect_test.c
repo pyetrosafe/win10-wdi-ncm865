@@ -158,6 +158,8 @@ int main(void)
         assert(!NcmWdiParseStationFilter(filter, sizeof(filter), &value) && (value & NcmWdiRxDirected));
         Put32(filter + 4, NcmWdiRxNativeData);
         assert(!NcmWdiParseStationFilter(filter, sizeof(filter), &value) && value == NcmWdiRxNativeData);
+        Put32(filter + 4, NcmWdiRxBroadcastManagement | 0x0b);
+        assert(!NcmWdiParseStationFilter(filter, sizeof(filter), &value) && value == 0x0004000b);
         Put32(filter + 4, 0x20);
         assert(NcmWdiParseStationFilter(filter, sizeof(filter), &value) == 1 && value == 0x20);
         assert(NcmWdiParseStationFilter(filter, sizeof(filter) - 1, &value));

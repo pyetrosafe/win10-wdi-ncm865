@@ -143,6 +143,11 @@ NDIS_STATUS NcmTalStartStation(NcmTal *tal, const UCHAR bssid[6])
               tal->api->TxSendCompleteIndication && tal->api->TxAbortConfirm &&
               !tal->stationTxDequeuing && !tal->stationTxAbortPending;
     KeReleaseSpinLock(&tal->receiveLock, irql);
+    InterlockedExchange(&tal->stationTxDescRequests, 0);
+    InterlockedExchange(&tal->stationTxDescAccepted, 0);
+    InterlockedExchange(&tal->stationTxLastEtherType, 0);
+    InterlockedExchange(&tal->txDataSendCalls, 0);
+    InterlockedExchange(&tal->txTalSendCalls, 0);
     tal->api->PeerCreateIndication(tal->dataPathHandle, NcmTalStationPort, NcmTalStationPeer, peer);
     return NDIS_STATUS_SUCCESS;
 }
@@ -229,6 +234,11 @@ static VOID NcmTxTargetDescInit(TAL_TXRX_HANDLE ctx, PNET_BUFFER_LIST nbl,
     PWDI_FRAME_METADATA metadata = nbl ? nbl->MiniportReserved[0] : NULL;
     KIRQL irql;
     *status = NDIS_STATUS_NOT_SUPPORTED;
+    if (tal) {
+        InterlockedIncrement(&tal->stationTxDescRequests);
+        if (metadata)
+            InterlockedExchange(&tal->stationTxLastEtherType, metadata->u.txMetaData.Ethertype);
+    }
     if (!tal || !metadata || metadata->u.txMetaData.PortID != NcmTalStationPort ||
         (metadata->u.txMetaData.Ethertype != 0x888e && metadata->u.txMetaData.Ethertype != 0x8e88))
         return;
@@ -236,6 +246,7 @@ static VOID NcmTxTargetDescInit(TAL_TXRX_HANDLE ctx, PNET_BUFFER_LIST nbl,
     if (tal->stationTxWindow) {
         metadata->u.txMetaData.TxCost = 1;
         *status = NDIS_STATUS_SUCCESS;
+        InterlockedIncrement(&tal->stationTxDescAccepted);
     }
     KeReleaseSpinLock(&tal->receiveLock, irql);
 }

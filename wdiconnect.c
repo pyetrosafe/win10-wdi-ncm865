@@ -413,5 +413,5 @@ int NcmWdiParseStationFilter(const uint8_t *tlv, uint32_t bytes, uint32_t *mask)
         return -1;
     requested = Le32(tlv + 4);
     *mask = requested;
-    return (requested & ~(0x0fu | NcmWdiRxNativeData)) != 0;
+    return (requested & ~(0x0fu | NcmWdiRxNativeData | NcmWdiRxBroadcastManagement)) != 0;
 }
