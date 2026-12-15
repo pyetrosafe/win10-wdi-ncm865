@@ -4845,6 +4845,7 @@ typedef struct {
     BOOLEAN scanFailed;
     BOOLEAN (*match)(PVOID context, const UCHAR *frame, ULONG bytes, UCHAR endpoint);
     PVOID context;
+    BOOLEAN transferComplete;
 } NcmWmiRuntimeReply;
 
 static NTSTATUS NcmBootResourcesServiceCe2(NcmBootResources *resources,
@@ -5035,6 +5036,8 @@ static NTSTATUS NcmWmiRuntimeCommand(NcmBootResources *resources,
                 bufferInFlight = FALSE;
             }
             resources->wmiRuntimeTail = next;
+            if (reply)
+                reply->transferComplete = TRUE;
             if (!reply || reply->received)
                 return cancel ? STATUS_CANCELLED :
                     (scan && reply->scanFailed ? STATUS_UNSUCCESSFUL : STATUS_SUCCESS);
@@ -5141,6 +5144,11 @@ static NTSTATUS NcmExchangeManagement(NcmIpcrDiagnosticWorker *worker, BOOLEAN a
     reply.context = &exchange;
     status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker, worker->dump,
                                    worker->wire, 0x7008, command, words, &reply);
+    NcmTraceWdi(association ? NcmTraceAssocExchange : NcmTraceAuthExchange,
+                 (ULONG)status, (reply.transferComplete ? 1u : 0u) |
+                 (exchange.txDone ? 2u : 0u) | (exchange.responseReceived ? 4u : 0u));
+    if (exchange.txDone)
+        NcmTraceWdi(NcmTraceMgmtCompletion, exchange.firmwareStatus, association);
     if (exchange.txDone) {
         if (NcmMgmtTxComplete(&resources->managementTx, exchange.descriptor,
                               &completedSlot) || completedSlot != slot)
@@ -5155,6 +5163,9 @@ static NTSTATUS NcmExchangeManagement(NcmIpcrDiagnosticWorker *worker, BOOLEAN a
     }
     if (status == STATUS_SUCCESS && (exchange.dot11Status || exchange.firmwareStatus))
         return STATUS_CONNECTION_REFUSED;
+    if (status == STATUS_IO_TIMEOUT && reply.transferComplete && exchange.txDone &&
+        !exchange.responseReceived)
+        return STATUS_NETWORK_UNREACHABLE;
     return status;
 }
 
@@ -5422,7 +5433,7 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
             }
         }
         if (status != STATUS_SUCCESS && status != STATUS_CONNECTION_REFUSED &&
-            status != STATUS_NOT_SUPPORTED)
+            status != STATUS_NOT_SUPPORTED && status != STATUS_NETWORK_UNREACHABLE)
             goto failedTransport;
         attempt->exchangeStatus = status;
         if (attempt->stage == 8) {

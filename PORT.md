@@ -1,11 +1,12 @@
 ## Estado Executivo Atual (Handoff)
 
-- **Hardware:** a v0.100.77 está carregada com código PnP 0 após atualização a quente. A varredura completou em 38 frequências e listou quatro redes com nome. A rede autorizada WPA2-Personal foi encontrada por comparação sem distinção de maiúsculas e minúsculas.
+- **Varredura:** a v0.100.77 completou em 38 frequências e listou quatro redes com nome. A rede autorizada WPA2-Personal foi encontrada por comparação sem distinção de maiúsculas e minúsculas.
 - **Conexão:** o serviço WLAN aceitou a solicitação com a v0.100.77. A tentativa terminou com evento 8002, razão 163851, interface desconectada, sem gateway e sem métrica do worker de associação. O perfil manual foi criado no armazenamento WLAN do Windows.
 - **v0.100.80 em hardware:** código PnP 0, varredura preservada e OID de conexão aceito em 2447 MHz. A sonda expirou na etapa 3 (`WMI_VDEV_START`) com `0xC00000B5`.
-- **v0.100.81 em hardware:** o pacote foi selecionado. A abertura WLFW voltou a falhar com código PnP 10, QMI 4/3, ausência de `MEM_READY` e assert 2137. Uma reinicialização PnP e um ciclo de desativação/ativação reproduziram a falha. O build assinado, o leitor ETW e 29 testes passaram.
+- **v0.100.81 em hardware:** o reinício normal recuperou o PnP código 0 e a varredura após a falha WLFW. A métrica persistida avançou para a etapa 5, confirmando que a autenticação retornou sucesso e o pedido de associação expirou. O perfil manual estava ausente na consulta e a nova chamada WLAN retornou 87.
+- **v0.100.82:** identifica separadamente consumo CE3, conclusão do envio e resposta 802.11. Aceita retransmissões de respostas válidas. A ausência da resposta permite limpar a tentativa apenas se as duas confirmações de transporte existirem. Build, leitor ETW, assinatura, catálogo e 29 testes passaram.
 - **Plano:** detecção, ativação e varredura verificadas. Associação e tráfego pela NCM865 seguem pendentes.
-- **Próxima validação:** recuperar a abertura WLFW antes de testar a confirmação de início do vdev. O caminho de sonda ainda encerra o vdev. Manter a associação exige entrega TAL, instalação de chaves e autorização do peer.
+- **Próxima validação:** testar as confirmações de associação e a limpeza da v0.100.82. Manter a associação exige entrega TAL, instalação de chaves e autorização do peer.
 
 ---
 
@@ -1961,3 +1962,7 @@ nem testado em hardware.
 **v0.100.81 — início do vdev:** a v0.100.80 selecionou o candidato de 2447 MHz e avançou até `WMI_VDEV_START`, que expirou antes da autenticação. O worker deixou a sessão operacional indisponível após a falha. A versão nova usa requestor zero, espera até três segundos, valida os limites HTC/TLV da resposta e informa se o comando expirou antes ou depois do consumo CE3. Build, leitor ETW, assinatura, catálogo e 29 scripts passaram.
 
 **v0.100.81 — abertura no primeiro teste físico:** o pacote foi selecionado, mas o firmware repetiu o assert 2137 na negociação WLFW, QMI 4 enviados/3 recebidos antes de `MEM_READY`. Reinicializar o adaptador e desativá-lo e reativá-lo mantiveram o código PnP 10. A tentativa de associação ainda não chegou ao novo tratamento de `WMI_VDEV_START`.
+
+**v0.100.81 após reinício:** a coleta de inicialização confirmou PnP 0, interface WLAN e conclusão WMI/WLAN da varredura. A métrica persistida passou da etapa 3 para a etapa 5 com status `0xC00000B5`, indicando sucesso no início do vdev e na autenticação antes do timeout na associação. Uma chamada posterior retornou 87 e não criou uma tentativa nova, pois o perfil manual estava ausente no escopo consultado.
+
+**v0.100.82 — confirmações dos quadros de associação:** o ETW registra consumo CE3, conclusão de TX e resposta 802.11, com códigos escalares. Aceita o bit Retry na resposta de autenticação e associação sem afrouxar a validação dos endereços. Quando apenas a resposta pelo ar falta, o worker encerra o vdev e preserva a sessão se o transporte e a limpeza estiverem confirmados. Build, leitor ETW, assinatura, catálogo e 29 scripts passaram.

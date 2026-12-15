@@ -72,6 +72,11 @@ int main(void)
     Put16(resp + 26, 2);
     Put16(resp + 28, 0);
     assert(NcmDot11MatchAuthResponse(resp, 30, ap, sta, &status) == 0 && status == 0);
+    resp[1] = 0x08;
+    assert(NcmDot11MatchAuthResponse(resp, 30, ap, sta, &status) == 0 && status == 0);
+    resp[1] = 0x0c;
+    assert(NcmDot11MatchAuthResponse(resp, 30, ap, sta, &status) != 0);
+    resp[1] = 0;
     Put16(resp + 26, 1);
     assert(NcmDot11MatchAuthResponse(resp, 30, ap, sta, &status) != 0);
     Put16(resp + 26, 2);
@@ -90,6 +95,11 @@ int main(void)
     Put16(resp + 28, 0xc001);
     assert(NcmDot11MatchAssocResponse(resp, 30, ap, sta, &status, &aid) == 0);
     assert(status == 0 && aid == 1);
+    resp[1] = 0x08;
+    assert(NcmDot11MatchAssocResponse(resp, 30, ap, sta, &status, &aid) == 0);
+    resp[1] = 0x0c;
+    assert(NcmDot11MatchAssocResponse(resp, 30, ap, sta, &status, &aid) != 0);
+    resp[1] = 0;
     Put16(resp + 28, 0xc000);
     assert(NcmDot11MatchAssocResponse(resp, 30, ap, sta, &status, &aid) != 0);
     Put16(resp + 28, 0xc7d8);

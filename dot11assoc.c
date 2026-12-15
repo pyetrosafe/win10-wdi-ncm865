@@ -4,6 +4,8 @@ static const uint8_t LegacyRates[NcmLegacyRates] = {
     0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24, 0x30, 0x48, 0x60, 0x6c
 };
 
+enum { Dot11RetryFlag = 0x08 };
+
 static void Put16(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)v;
@@ -126,7 +128,7 @@ int NcmDot11MatchAuthResponse(const uint8_t *frame, uint32_t bytes,
                               uint32_t *status)
 {
     if (!frame || !status || !ValidUnicast(bssid) || !ValidUnicast(sa) ||
-        bytes < NcmAuthOpenBytes || frame[0] != 0xb0 || frame[1] != 0 ||
+        bytes < NcmAuthOpenBytes || frame[0] != 0xb0 || (frame[1] & ~Dot11RetryFlag) ||
         !SameMac(frame + 4, sa) || !SameMac(frame + 10, bssid) ||
         !SameMac(frame + 16, bssid) || Get16(frame + 24) != 0 ||
         Get16(frame + 26) != 2)
@@ -141,7 +143,7 @@ int NcmDot11MatchAssocResponse(const uint8_t *frame, uint32_t bytes,
 {
     uint32_t responseStatus, responseAid;
     if (!frame || !status || !aid || !ValidUnicast(bssid) || !ValidUnicast(sa) ||
-        bytes < NcmAssocRespBytes || frame[0] != 0x10 || frame[1] != 0 ||
+        bytes < NcmAssocRespBytes || frame[0] != 0x10 || (frame[1] & ~Dot11RetryFlag) ||
         !SameMac(frame + 4, sa) || !SameMac(frame + 10, bssid) ||
         !SameMac(frame + 16, bssid))
         return -1;

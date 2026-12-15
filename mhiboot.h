@@ -19,7 +19,10 @@ typedef enum {
     NcmTraceConnectOid,
     NcmTraceConnectComplete,
     NcmTraceVdevStartResponse,
-    NcmTraceVdevStartTimeout
+    NcmTraceVdevStartTimeout,
+    NcmTraceAuthExchange,
+    NcmTraceAssocExchange,
+    NcmTraceMgmtCompletion
 } NcmWdiTraceEvent;
 
 // Scalar diagnostics only. Never pass an SSID, MAC, or packet buffer.
