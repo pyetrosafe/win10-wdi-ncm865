@@ -246,6 +246,43 @@ static int RunWithHostTrace(GUID *target, BOOL wpp, const WCHAR *profile)
     return result;
 }
 
+static int QueryWpa2Connection(const GUID *interfaceId, const wchar_t *ssid)
+{
+    HANDLE wlan = NULL;
+    DWORD version, bytes = 0, status;
+    WLAN_CONNECTION_ATTRIBUTES *connection = NULL;
+    const DOT11_SSID *network;
+    wchar_t name[DOT11_SSID_MAX_LENGTH];
+    int length;
+    BOOL connected = FALSE;
+    BOOL matches = FALSE;
+    BOOL wpa2 = FALSE;
+    status = WlanOpenHandle(2, NULL, &version, &wlan);
+    if (status == ERROR_SUCCESS) {
+        status = WlanQueryInterface(wlan, interfaceId, wlan_intf_opcode_current_connection,
+                                    NULL, &bytes, (PVOID *)&connection, NULL);
+    }
+    if (status == ERROR_SUCCESS && bytes >= sizeof(*connection)) {
+        connected = connection->isState == wlan_interface_state_connected;
+        network = &connection->wlanAssociationAttributes.dot11Ssid;
+        if (network->uSSIDLength && network->uSSIDLength <= DOT11_SSID_MAX_LENGTH) {
+            length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                (const char *)network->ucSSID, (int)network->uSSIDLength, name, ARRAYSIZE(name));
+            matches = length && CompareStringOrdinal(name, length, ssid, lstrlenW(ssid), TRUE) == CSTR_EQUAL;
+        }
+        wpa2 = connection->wlanSecurityAttributes.bSecurityEnabled &&
+               connection->wlanSecurityAttributes.dot11AuthAlgorithm == DOT11_AUTH_ALGO_RSNA_PSK &&
+               connection->wlanSecurityAttributes.dot11CipherAlgorithm == DOT11_CIPHER_ALGO_CCMP;
+    }
+    if (connection)
+        WlanFreeMemory(connection);
+    if (wlan)
+        WlanCloseHandle(wlan, NULL);
+    printf("wlan-connected=%d ssid-match=%d wpa2-ccmp=%d query-status=%lu\n",
+           connected, matches, wpa2, status);
+    return connected && matches && wpa2 ? 0 : 1;
+}
+
 int wmain(int argc, wchar_t **argv)
 {
     EVENT_TRACE_LOGFILEW log = {0};
@@ -259,6 +296,9 @@ int wmain(int argc, wchar_t **argv)
     if (argc == 4 && wcscmp(argv[1], L"--connect-wpp") == 0 &&
         SUCCEEDED(CLSIDFromString(argv[2], &target.interfaceId)))
         return RunWithHostTrace(&target.interfaceId, TRUE, argv[3]);
+    if (argc == 4 && wcscmp(argv[1], L"--connected") == 0 &&
+        SUCCEEDED(CLSIDFromString(argv[2], &target.interfaceId)))
+        return QueryWpa2Connection(&target.interfaceId, argv[3]);
     if (argc == 4 && wcscmp(argv[1], L"--live") == 0 &&
         SUCCEEDED(CLSIDFromString(argv[3], &target.interfaceId))) {
         log.LoggerName = argv[2];
@@ -269,7 +309,7 @@ int wmain(int argc, wchar_t **argv)
     } else {
         fputs("usage: read-scan-trace trace.etl | --host {interface-guid} | "
               "--host-wpp {interface-guid} | --live logger {interface-guid} | "
-              "--connect-wpp {interface-guid} profile\n", stderr);
+              "--connect-wpp {interface-guid} profile | --connected {interface-guid} ssid\n", stderr);
         return 2;
     }
     log.ProcessTraceMode |= PROCESS_TRACE_MODE_EVENT_RECORD;
