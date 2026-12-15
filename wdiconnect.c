@@ -284,23 +284,24 @@ int NcmWdiSelectPskCcmp(const uint8_t *tlvs, uint32_t bytes,
     return policyError ? policyError : parseError;
 }
 
-int NcmWdiBuildAssocRejection(uint8_t *out, uint32_t bytes, const uint8_t bssid[6],
-                              uint32_t dot11Status, int duringAuthentication)
+int NcmWdiBuildAssocResult(uint8_t *out, uint32_t bytes, const uint8_t bssid[6],
+                            uint32_t dot11Status, int duringAuthentication)
 {
     enum { Parameters = 18, ParameterBytes = 44, PhyList = Parameters + ParameterBytes };
     uint32_t i;
-    if (!out || bytes < NcmWdiAssocRejectionBytes || !bssid ||
-        !dot11Status || dot11Status > 0xffff)
+    if (!out || bytes < NcmWdiAssocResultBytes || !bssid || (bssid[0] & 1) ||
+        (!dot11Status && duringAuthentication) || dot11Status > 0xffff)
         return -1;
-    for (i = 0; i < NcmWdiAssocRejectionBytes; ++i) out[i] = 0;
+    for (i = 0; i < NcmWdiAssocResultBytes; ++i) out[i] = 0;
     out[0] = 0x35; /* association result container */
-    out[2] = NcmWdiAssocRejectionBytes - 4;
+    out[2] = NcmWdiAssocResultBytes - 4;
     out[4] = 2;
     out[6] = 6;
     for (i = 0; i < 6; ++i) out[8 + i] = bssid[i];
     out[14] = 0x2d;
     out[16] = ParameterBytes;
-    out[Parameters] = duringAuthentication ? 44 : 54;
+    if (dot11Status)
+        out[Parameters] = duringAuthentication ? 44 : 54;
     out[Parameters + 4] = (uint8_t)dot11Status;
     out[Parameters + 5] = (uint8_t)(dot11Status >> 8);
     out[Parameters + 9] = 7; /* RSNA PSK */

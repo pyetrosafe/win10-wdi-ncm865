@@ -42,9 +42,10 @@ int NcmWdiCheckPskCcmpCore(const uint8_t *parameters, uint32_t bytes,
 int NcmWdiSelectPskCcmp(const uint8_t *tlvs, uint32_t bytes,
                          NcmWdiStationTarget *out);
 
-enum { NcmWdiAssocRejectionBytes = 70 };
+enum { NcmWdiAssocResultBytes = 70 };
 
-/* Build the WDI 1.x result TLVs for an explicit peer rejection. */
-int NcmWdiBuildAssocRejection(uint8_t *out, uint32_t bytes, const uint8_t bssid[6],
-                              uint32_t dot11Status, int duringAuthentication);
+/* Report an established 802.11 association with the controlled port closed,
+ * or a peer rejection carrying the received 802.11 status. */
+int NcmWdiBuildAssocResult(uint8_t *out, uint32_t bytes, const uint8_t bssid[6],
+                            uint32_t dot11Status, int duringAuthentication);
 #endif

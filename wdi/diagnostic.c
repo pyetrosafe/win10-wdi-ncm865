@@ -111,6 +111,7 @@ typedef struct {
     WDI_MESSAGE_HEADER portTaskHeader;
     UCHAR portTaskMac[6];
     NcmStationAttempt stationAttempt;
+    BOOLEAN stationAssocReported;
     TAL_TXRX_HANDLE tal;
     UCHAR mac[6]; /* per-boot locally administered; never persisted */
 } NcmAdapter;
@@ -1067,6 +1068,30 @@ static VOID NcmWriteStationAttempt(HANDLE key, const NcmStationAttempt *attempt)
         ZwSetValueKey(key, &name, 0, REG_BINARY, (PVOID)metrics, sizeof(metrics));
 }
 
+static VOID NcmWdiIndicateAssocResult(NcmAdapter *adapter, WDI_PORT_ID port, const UCHAR bssid[6],
+                                      ULONG dot11Status, BOOLEAN duringAuthentication)
+{
+    NDIS_STATUS_INDICATION indication = {0};
+    WDI_MESSAGE_HEADER header = {0};
+    UCHAR bytes[sizeof(header) + NcmWdiAssocResultBytes];
+
+    if (NcmWdiBuildAssocResult(bytes + sizeof(header), NcmWdiAssocResultBytes, bssid,
+                               dot11Status, duringAuthentication))
+        return;
+    header.PortId = port;
+    RtlCopyMemory(bytes, &header, sizeof(header));
+    indication.Header.Type = NDIS_OBJECT_TYPE_STATUS_INDICATION;
+    indication.Header.Revision = NDIS_STATUS_INDICATION_REVISION_1;
+    indication.Header.Size = NDIS_SIZEOF_STATUS_INDICATION_REVISION_1;
+    indication.SourceHandle = adapter->handle;
+    indication.PortNumber = NDIS_DEFAULT_PORT_NUMBER;
+    indication.StatusCode = NDIS_STATUS_WDI_INDICATION_ASSOCIATION_RESULT;
+    indication.StatusBuffer = bytes;
+    indication.StatusBufferSize = sizeof(bytes);
+    NdisMIndicateStatusEx(adapter->handle, &indication);
+    RtlSecureZeroMemory(bytes, sizeof(bytes));
+}
+
 static VOID NcmWdiStationComplete(PVOID context, NTSTATUS status)
 {
     NcmAdapter *adapter = context;
@@ -1124,19 +1149,10 @@ static VOID NcmWdiStationComplete(PVOID context, NTSTATUS status)
         indication.StatusCode = NDIS_STATUS_WDI_INDICATION_DOT11_RESET_COMPLETE;
     }
     else if (task == NcmStationConnect) {
-        UCHAR rejection[sizeof(header) + NcmWdiAssocRejectionBytes];
         if (status != STATUS_CANCELLED && (attempt.stage == 4 || attempt.stage == 5) &&
-            NcmWdiBuildAssocRejection(rejection + sizeof(header), NcmWdiAssocRejectionBytes,
-                                      bssid, attempt.dot11Status, attempt.stage == 4) == 0) {
-            WDI_MESSAGE_HEADER notice = {0};
-            notice.PortId = header.PortId;
-            RtlCopyMemory(rejection, &notice, sizeof(notice));
-            indication.StatusCode = NDIS_STATUS_WDI_INDICATION_ASSOCIATION_RESULT;
-            indication.StatusBuffer = rejection;
-            indication.StatusBufferSize = sizeof(rejection);
-            NdisMIndicateStatusEx(adapter->handle, &indication);
-            RtlSecureZeroMemory(rejection, sizeof(rejection));
-        }
+            attempt.dot11Status && attempt.dot11Status <= 0xffff)
+            NcmWdiIndicateAssocResult(adapter, header.PortId, bssid, attempt.dot11Status,
+                                      attempt.stage == 4);
         RtlSecureZeroMemory(bssid, sizeof(bssid));
         indication.StatusCode = NDIS_STATUS_WDI_INDICATION_CONNECT_COMPLETE;
         NcmTraceWdi(NcmTraceConnectComplete, header.Status, attempt.stage);
@@ -1149,6 +1165,24 @@ static VOID NcmWdiStationComplete(PVOID context, NTSTATUS status)
     indication.StatusBuffer = bytes;
     indication.StatusBufferSize = size;
     NdisMIndicateStatusEx(adapter->handle, &indication);
+}
+
+static VOID NcmWdiStationPeerReady(PVOID context, const UCHAR bssid[6])
+{
+    NcmAdapter *adapter = context;
+    KIRQL irql;
+    WDI_PORT_ID port;
+
+    KeAcquireSpinLock(&adapter->portLock, &irql);
+    if (adapter->portClosing || !adapter->portTaskPending || adapter->portTask != NcmStationConnect ||
+        adapter->stationAssocReported) {
+        KeReleaseSpinLock(&adapter->portLock, irql);
+        return;
+    }
+    adapter->stationAssocReported = TRUE;
+    port = adapter->portTaskHeader.PortId;
+    KeReleaseSpinLock(&adapter->portLock, irql);
+    NcmWdiIndicateAssocResult(adapter, port, bssid, 0, FALSE);
 }
 
 static NDIS_STATUS NcmWdiIndicateStationReceive(PVOID context, const UCHAR bssid[6],
@@ -1166,7 +1200,7 @@ static NDIS_STATUS NcmWdiIndicateStationReceive(PVOID context, const UCHAR bssid
         return NDIS_STATUS_ADAPTER_NOT_READY;
     }
     KeReleaseSpinLock(&adapter->portLock, irql);
-    status = NcmTalIndicateReceive(tal, bssid, frame, bytes);
+    status = NcmTalIndicateReceive(tal, bssid, frame, bytes, NcmWdiStationPeerReady, adapter);
     ExReleaseRundownProtection(&tal->receiveAccess);
     return status;
 }
@@ -1191,6 +1225,7 @@ static NDIS_STATUS NcmWdiQueueStation(NcmAdapter *adapter, NcmStationTask task,
     if (mac)
         RtlCopyMemory(adapter->portTaskMac, mac, sizeof(adapter->portTaskMac));
     if (task == NcmStationConnect) {
+        adapter->stationAssocReported = FALSE;
         RtlCopyMemory(adapter->portTaskMac, target->bssid, sizeof(adapter->portTaskMac));
         RtlZeroMemory(&adapter->stationAttempt, sizeof(adapter->stationAttempt));
         adapter->stationAttempt.dot11Status = MAXULONG;

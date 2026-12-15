@@ -101,7 +101,8 @@ releaseAccess:
     return status;
 }
 
-NDIS_STATUS NcmTalIndicateReceive(NcmTal *tal, const UCHAR bssid[6], const UCHAR *frame, ULONG bytes)
+NDIS_STATUS NcmTalIndicateReceive(NcmTal *tal, const UCHAR bssid[6], const UCHAR *frame, ULONG bytes,
+                                  NcmTalPeerReady ready, PVOID context)
 {
     WDI_MAC_ADDRESS peer;
     NDIS_STATUS status, deleted = NDIS_STATUS_FAILURE;
@@ -121,6 +122,8 @@ NDIS_STATUS NcmTalIndicateReceive(NcmTal *tal, const UCHAR bssid[6], const UCHAR
         return NDIS_STATUS_ADAPTER_NOT_READY;
     RtlCopyMemory(&peer, bssid, sizeof(peer));
     tal->api->PeerCreateIndication(tal->dataPathHandle, NcmTalStationPort, NcmTalStationPeer, peer);
+    if (ready)
+        ready(context, bssid);
     status = NcmIndicateReceiveNbl(tal, frame, bytes);
 
     KeClearEvent(&tal->receivePeerDeleted);
