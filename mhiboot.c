@@ -1209,30 +1209,42 @@ static int NcmSendWmiProbe(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
     return 0;
 }
 
+typedef struct {
+    ULONG descriptors;
+    ULONG statuses;
+    ULONG remote;
+    ULONG buffers;
+    ULONG producerRegister;
+    ULONG consumerRegister;
+} NcmCeRxLayout;
+
+static const NcmCeRxLayout NcmCe1Layout = {0xf0000, 0xf1000, 0xf3000, 0xf4000, 0x90c, 0x910};
+static const NcmCeRxLayout NcmCe2Layout = {0x42000, 0x43000, 0x44000, 0x45000, 0x900, 0x904};
+
 // Inspect one completion without returning the buffer to the device. The
 // caller must serialize the ring and finish using the view before recycling.
-static int NcmCe2Next(NcmMhiContexts *contexts, volatile ULONG *statusWords,
-                      NcmCeRxState *rx, ULONG head, uint32_t *bufferIndex,
-                      PUCHAR *frame, ULONG *bytes)
+static int NcmCeRxNext(PUCHAR arena, const NcmCeRxLayout *layout, NcmCeRxState *rx,
+                        ULONG head, uint32_t *bufferIndex, PUCHAR *frame, ULONG *bytes)
 {
     int available = NcmCeRxPeek(rx, head, bufferIndex);
+    const volatile ULONG *statusWords = (const volatile ULONG *)(arena + layout->statuses);
     uint32_t length;
     if (available != 1)
         return available;
     if (NcmCeRxCompletionLength(statusWords[rx->consumer * 4], &length))
         return -1;
     *bytes = length;
-    *frame = contexts->arena + 0x45000 + *bufferIndex * 2048;
+    *frame = arena + layout->buffers + *bufferIndex * 2048;
     return 1;
 }
 
-// Repost one completed CE2 buffer. The caller must serialize service and must
+// Repost one completed CE buffer. The caller must serialize service and must
 // have finished reading the frame. Failure does not revoke device DMA access.
-static int NcmCe2Recycle(NcmMhiContexts *contexts, PUCHAR map,
-                         volatile ULONG *statusWords, NcmCeRxState *rx,
-                         ULONG bufferIndex)
+static int NcmCeRxRecycle(PUCHAR arena, ULONGLONG device, PUCHAR map,
+                           const NcmCeRxLayout *layout, NcmCeRxState *rx, ULONG bufferIndex)
 {
-    ULONG *descs = (ULONG *)(contexts->arena + 0x42000);
+    ULONG *descs = (ULONG *)(arena + layout->descriptors);
+    volatile ULONG *statusWords = (volatile ULONG *)(arena + layout->statuses);
     ULONG oldConsumer = rx->consumer;
     uint32_t slot;
     ULONGLONG addr;
@@ -1240,12 +1252,12 @@ static int NcmCe2Recycle(NcmMhiContexts *contexts, PUCHAR map,
         return -1;
     statusWords[oldConsumer * 4] &= 0xffffu;
     KeMemoryBarrier();
-    WRITE_REGISTER_ULONG((PULONG)(map + 0x904), rx->consumer * 4);
-    addr = contexts->device + 0x45000 + bufferIndex * 2048;
+    WRITE_REGISTER_ULONG((PULONG)(map + layout->consumerRegister), rx->consumer * 4);
+    addr = device + layout->buffers + bufferIndex * 2048;
     descs[slot * 2] = (ULONG)addr;
     descs[slot * 2 + 1] = (ULONG)(addr >> 32);
     KeMemoryBarrier();
-    WRITE_REGISTER_ULONG((PULONG)(map + 0x900), rx->producer * 2);
+    WRITE_REGISTER_ULONG((PULONG)(map + layout->producerRegister), rx->producer * 2);
     return 0;
 }
 
@@ -1274,7 +1286,7 @@ static ULONG NcmProbePassiveScan(NcmMhiContexts *contexts, NcmQmiWireEvidence *w
     if (NcmWmiBuildScanList(list, NcmScanListWords, pdev, power) ||
         NcmWmiBuildPassiveScan(scan, NcmScanStartWords))
         return 0;
-    if (NcmCeRxAdopt(rxState, next))
+    if (NcmCeRxAdopt(rxState, 32, next))
         return 0;
     // Every status already returned before this point corresponded to
     // the identically indexed initial CE2 buffer. Repost those buffers in
@@ -1314,7 +1326,7 @@ static ULONG NcmProbePassiveScan(NcmMhiContexts *contexts, NcmQmiWireEvidence *w
         while (next != head / 4) {
             uint32_t bufferIndex;
             PUCHAR frame;
-            if (NcmCe2Next(contexts, statusWords, rxState, head,
+            if (NcmCeRxNext(contexts->arena, &NcmCe2Layout, rxState, head,
                            &bufferIndex, &frame, &bytes) != 1) {
                 wire->scanProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
                 break;
@@ -1361,7 +1373,8 @@ static ULONG NcmProbePassiveScan(NcmMhiContexts *contexts, NcmQmiWireEvidence *w
                         wire->scanProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
                 }
             }
-            if (NcmCe2Recycle(contexts, map, statusWords, rxState, bufferIndex)) {
+            if (NcmCeRxRecycle(contexts->arena, contexts->device, map, &NcmCe2Layout,
+                                rxState, bufferIndex)) {
                 wire->scanProbeStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
                 break;
             }
@@ -1396,8 +1409,7 @@ static ULONG NcmCe2HoldMs(const NcmBootResources *resources);
 
 static VOID NcmProbeCe2Hold(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
                             PUCHAR map, volatile ULONG *remoteWords,
-                            volatile ULONG *statusWords, NcmCeRxState *rx,
-                            volatile LONG *stopFlag,
+                            NcmCeRxState *rx, volatile LONG *stopFlag,
                             NcmBootResources *resources, NcmProbeDump *dump)
 {
     ULONG endpoint = (NcmReadLe32(wire->wmiConnectResponse + 12) >> 8) & 0xffu;
@@ -1509,7 +1521,7 @@ static VOID NcmProbeCe2Hold(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
         if (deleteSent)
             wire->vdevDeleteTxTail = *(volatile ULONG *)(contexts->arena + 0x57000);
         head = remoteWords[1];
-        available = NcmCe2Next(contexts, statusWords, rx, head,
+        available = NcmCeRxNext(contexts->arena, &NcmCe2Layout, rx, head,
                                &bufferIndex, &frame, &bytes);
         if (available < 0) {
             wire->ce2HoldStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
@@ -1558,7 +1570,8 @@ static VOID NcmProbeCe2Hold(NcmMhiContexts *contexts, NcmQmiWireEvidence *wire,
             NcmReadLe32(frame + 12) == 0x01c20004 &&
             NcmReadLe32(frame + 16) == 0)
             wire->vdevDeleteReceived = 1;
-        if (NcmCe2Recycle(contexts, map, statusWords, rx, bufferIndex)) {
+        if (NcmCeRxRecycle(contexts->arena, contexts->device, map, &NcmCe2Layout,
+                            rx, bufferIndex)) {
             wire->ce2HoldStatus = (ULONG)STATUS_DEVICE_DATA_ERROR;
             break;
         }
@@ -1663,7 +1676,7 @@ static VOID NcmProbeStationVdev(NcmMhiContexts *contexts, NcmQmiWireEvidence *wi
                 // Scan recycled CE2 buffers; this diagnostic resets the SoC
                 // rather than using the earlier linear receive cursor.
                 if (scanSent == 2 && wire->scanProbeStatus == STATUS_SUCCESS)
-                    NcmProbeCe2Hold(contexts, wire, map, remoteWords, statusWords,
+                    NcmProbeCe2Hold(contexts, wire, map, remoteWords,
                                     rxState, stopFlag, resources, dump);
                 wire->vdevProbeStatus = STATUS_PENDING;
                 break;
@@ -4497,6 +4510,7 @@ struct NcmBootResources {
     BOOLEAN bhiDeviceOpen;
     NcmMhiContexts contexts;
     NcmWlfwMemory wlfwMemory;
+    NcmCeRxState ce1;
     NcmCeRxState ce2;
     NcmIpcrRuntime ipcr;
     NcmBootDma *bootDma;
@@ -4506,6 +4520,7 @@ struct NcmBootResources {
     NcmServiceGate serviceGate;
     volatile LONG ipcrWorkerActive;
     BOOLEAN wmiProbeAttempted;
+    BOOLEAN ce1ServiceReady;
     BOOLEAN ce2ServiceReady;
     BOOLEAN quickWmiStartup;
     BOOLEAN httMacFilterTransferred;
@@ -4849,6 +4864,90 @@ typedef struct {
     BOOLEAN transferComplete;
 } NcmWmiRuntimeReply;
 
+static NTSTATUS NcmBootResourcesAdoptCe1(NcmBootResources *resources,
+                                         volatile LONG *stopFlag, const NcmQmiWireEvidence *wire)
+{
+    const NcmCeRxLayout *layout = &NcmCe1Layout;
+    const NcmMhiContexts *contexts = &resources->contexts;
+    ULONG *descriptors;
+    volatile ULONG *statuses;
+    ULONG consumed, i;
+
+    if (wire->httProbeStatus != STATUS_SUCCESS)
+        return STATUS_SUCCESS;
+    if ((stopFlag && InterlockedCompareExchange(stopFlag, 0, 0)) ||
+        InterlockedCompareExchange(resources->removed, 0, 0))
+        return STATUS_CANCELLED;
+    if (!contexts->dpExtraArena || !resources->window.map ||
+        resources->window.mapped < layout->consumerRegister + sizeof(ULONG) ||
+        wire->httCapturedCount > RTL_NUMBER_OF(wire->httCapturedLengths))
+        return STATUS_DEVICE_DATA_ERROR;
+    // The version probe and snapshot advanced the consumer without reposting.
+    consumed = 1 + wire->httCapturedCount;
+    if (NcmCeRxAdopt(&resources->ce1, 512, consumed))
+        return STATUS_DEVICE_DATA_ERROR;
+    descriptors = (ULONG *)(contexts->dpExtraArena + layout->descriptors);
+    statuses = (volatile ULONG *)(contexts->dpExtraArena + layout->statuses);
+    for (i = 0; i < consumed; ++i) {
+        ULONGLONG address = contexts->dpExtraDevice + layout->buffers + i * 2048;
+        ULONG slot = (NcmCeRxPosted + i) * 2;
+        statuses[i * 4] &= 0xffffu;
+        descriptors[slot] = (ULONG)address;
+        descriptors[slot + 1] = (ULONG)(address >> 32);
+    }
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)(resources->window.map + layout->producerRegister),
+                         resources->ce1.producer * 2);
+    resources->ce1ServiceReady = TRUE;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS NcmBootResourcesServiceCe1(NcmBootResources *resources,
+                                           volatile LONG *stopFlag, const NcmQmiWireEvidence *wire)
+{
+    const NcmCeRxLayout *layout = &NcmCe1Layout;
+    const NcmMhiContexts *contexts = &resources->contexts;
+    const ULONG endpoint = (NcmReadLe32(wire->htcConnectResponse + 12) >> 8) & 0xff;
+    const volatile ULONG *remote;
+    ULONG i;
+
+    if (!resources->ce1ServiceReady)
+        return STATUS_SUCCESS;
+    remote = (const volatile ULONG *)(contexts->dpExtraArena + layout->remote);
+    for (i = 0; i < NcmCeRxPosted; ++i) {
+        uint32_t slot;
+        PUCHAR frame;
+        ULONG head, bytes;
+        int available;
+        if (stopFlag && InterlockedCompareExchange(stopFlag, 0, 0))
+            return STATUS_CANCELLED;
+        if (InterlockedCompareExchange(resources->removed, 0, 0))
+            return STATUS_DEVICE_REMOVED;
+        head = remote[1];
+        KeMemoryBarrier();
+        available = NcmCeRxNext(contexts->dpExtraArena, layout, &resources->ce1,
+                                 head, &slot, &frame, &bytes);
+        if (available < 0)
+            return STATUS_DEVICE_DATA_ERROR;
+        if (!available)
+            break;
+        if (bytes >= 12 && frame[0] == endpoint) {
+            ULONG payload = NcmReadLe32(frame) >> 16;
+            ULONG trailer = (frame[1] & 2) ? frame[4] : 0;
+            if (payload >= 4 && payload <= bytes - 8 && trailer <= payload - 4) {
+                ULONG type = frame[8];
+                if (type == 3 || type == 4 || type == 0x1e || type == 0x1f || type == 0x2b)
+                    NcmTraceWdi(NcmTraceHttPeerEvent, 0, type);
+            }
+        }
+        RtlSecureZeroMemory(frame, bytes);
+        if (NcmCeRxRecycle(contexts->dpExtraArena, contexts->dpExtraDevice,
+                            resources->window.map, layout, &resources->ce1, slot))
+            return STATUS_DEVICE_DATA_ERROR;
+    }
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS NcmBootResourcesServiceCe2(NcmBootResources *resources,
                                            volatile LONG *stopFlag,
                                            NcmQmiWireEvidence *wire,
@@ -4856,7 +4955,7 @@ static NTSTATUS NcmBootResourcesServiceCe2(NcmBootResources *resources,
                                            NcmWmiBeaconSink beaconSink,
                                            PVOID sinkContext, NcmWmiRuntimeReply *reply)
 {
-    volatile ULONG *remoteWords, *statusWords;
+    volatile ULONG *remoteWords;
     ULONG i;
     if (!resources->ce2ServiceReady)
         return STATUS_SUCCESS;
@@ -4865,7 +4964,6 @@ static NTSTATUS NcmBootResourcesServiceCe2(NcmBootResources *resources,
         return STATUS_DEVICE_NOT_READY;
     ++stats->ce2Passes;
     remoteWords = (volatile ULONG *)(resources->contexts.arena + 0x44000);
-    statusWords = (volatile ULONG *)(resources->contexts.arena + 0x43000);
     for (i = 0; i < 32; ++i) {
         uint32_t bufferIndex;
         PUCHAR frame;
@@ -4877,7 +4975,7 @@ static NTSTATUS NcmBootResourcesServiceCe2(NcmBootResources *resources,
             return STATUS_DEVICE_REMOVED;
         KeMemoryBarrier();
         head = remoteWords[1];
-        available = NcmCe2Next(&resources->contexts, statusWords,
+        available = NcmCeRxNext(resources->contexts.arena, &NcmCe2Layout,
                                &resources->ce2, head, &bufferIndex, &frame, &bytes);
         if (available < 0)
             return STATUS_DEVICE_DATA_ERROR;
@@ -4926,8 +5024,8 @@ static NTSTATUS NcmBootResourcesServiceCe2(NcmBootResources *resources,
             if (!NcmWmiParseBeacon(frame, bytes, &beacon))
                 beaconSink(sinkContext, frame, bytes);
         }
-        if (NcmCe2Recycle(&resources->contexts, resources->window.map,
-                          statusWords, &resources->ce2, bufferIndex))
+        if (NcmCeRxRecycle(resources->contexts.arena, resources->contexts.device,
+                            resources->window.map, &NcmCe2Layout, &resources->ce2, bufferIndex))
             return STATUS_DEVICE_DATA_ERROR;
         ++stats->ce2Reposted;
     }
@@ -4977,6 +5075,7 @@ static NTSTATUS NcmWmiRuntimeCommand(NcmBootResources *resources,
     const ULONG endpoint = (NcmReadLe32(wire->wmiConnectResponse + 12) >> 8) & 0xff;
     const BOOLEAN scan = command == 0x3001;
     const BOOLEAN vdevStart = command == 0x5003;
+    const BOOLEAN peerDelete = command == 0x6002;
     ULONG timeoutMs = scan ? 6000 : 1000;
     ULONGLONG deadline;
     volatile ULONG *consumer = (volatile ULONG *)(resources->contexts.arena + 0x57000);
@@ -4986,7 +5085,7 @@ static NTSTATUS NcmWmiRuntimeCommand(NcmBootResources *resources,
     BOOLEAN cancelSent = FALSE;
     BOOLEAN bufferInFlight = FALSE;
 
-    if (vdevStart)
+    if (vdevStart || peerDelete)
         timeoutMs = 3000;
     deadline = KeQueryInterruptTime() + (ULONGLONG)timeoutMs * 10000;
     if (!endpoint || !resources->contexts.arena ||
@@ -5011,6 +5110,9 @@ static NTSTATUS NcmWmiRuntimeCommand(NcmBootResources *resources,
                                             scan && submitted && !cancel ? worker->beaconSink : NULL,
                                             scan && submitted && !cancel ? worker->sinkContext : NULL,
                                             submitted ? reply : NULL);
+        if (status != STATUS_SUCCESS)
+            return status;
+        status = NcmBootResourcesServiceCe1(resources, stopFlag, wire);
         if (status != STATUS_SUCCESS)
             return status;
         KeMemoryBarrier();
@@ -5058,6 +5160,9 @@ static NTSTATUS NcmWmiRuntimeCommand(NcmBootResources *resources,
     } while (KeQueryInterruptTime() < deadline);
     if (vdevStart)
         NcmTraceWdi(NcmTraceVdevStartTimeout, (ULONG)STATUS_IO_TIMEOUT,
+                     !submitted ? 0 : (bufferInFlight ? 1 : 2));
+    if (peerDelete)
+        NcmTraceWdi(NcmTracePeerDeleteTimeout, (ULONG)STATUS_IO_TIMEOUT,
                      !submitted ? 0 : (bufferInFlight ? 1 : 2));
     return STATUS_IO_TIMEOUT;
 }
@@ -5689,6 +5794,9 @@ static VOID NcmIpcrDiagnosticThread(PVOID context)
                                              NULL);
         if (status != STATUS_SUCCESS)
             break;
+        status = NcmBootResourcesServiceCe1(worker->resources, worker->stopFlag, worker->wire);
+        if (status != STATUS_SUCCESS)
+            break;
         status = KeWaitForSingleObject(&worker->stopEvent, Executive, KernelMode,
                                        FALSE, &interval);
         if (status == STATUS_SUCCESS)
@@ -6062,9 +6170,15 @@ NTSTATUS NcmBootResourcesProbeWmi(NcmBootResources *resources,
         NcmWmiRuntimeReply reply = {0x1d001, 0x00360004, payload[1], FALSE, FALSE, FALSE};
         resources->wmiRuntimeTail = wire->vdevDeleteTxTail;
         NcmMgmtTxInitialize(&resources->managementTx);
+        status = NcmBootResourcesAdoptCe1(resources, stopFlag, wire);
+        if (status != STATUS_SUCCESS) {
+            resources->ce2ServiceReady = FALSE;
+            return status;
+        }
         status = NcmWmiRuntimeCommand(resources, stopFlag, NULL, dump, wire,
                                       0x1d001, payload, RTL_NUMBER_OF(payload), &reply);
         if (status != STATUS_SUCCESS) {
+            resources->ce1ServiceReady = FALSE;
             resources->ce2ServiceReady = FALSE;
             return status;
         }

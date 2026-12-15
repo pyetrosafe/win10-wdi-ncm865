@@ -12,8 +12,7 @@ static int ValidMac(const uint8_t *mac)
     for (i = 0; i < 6; ++i) any |= mac[i];
     return any != 0;
 }
-static int FramePayload(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
-                        uint32_t need)
+static uint32_t FramePayload(const uint8_t *frame, uint32_t bytes, uint8_t endpoint)
 {
     uint32_t payload, trailer;
     if (!frame || !endpoint || bytes < 8 || frame[0] != endpoint)
@@ -21,7 +20,7 @@ static int FramePayload(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
     payload = Le32(frame) >> 16;
     if (payload > bytes - 8) return 0;
     trailer = (frame[1] & 2) ? frame[4] : 0;
-    return trailer <= payload && payload - trailer >= need;
+    return trailer <= payload ? payload - trailer : 0;
 }
 static uint32_t MacLow(const uint8_t *m)
 {
@@ -49,7 +48,7 @@ int NcmHttMatchPeerMap(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
                        const uint8_t mac[6], uint32_t *peerId)
 {
     uint32_t info, type;
-    if (!peerId || !ValidMac(mac) || !FramePayload(frame, bytes, endpoint, 12))
+    if (!peerId || !ValidMac(mac) || FramePayload(frame, bytes, endpoint) < 12)
         return -1;
     info = Le32(frame + 8); type = info & 0xff;
     if ((type != 3 && type != 0x1e && type != 0x2b) ||
@@ -62,11 +61,16 @@ int NcmHttMatchPeerMap(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
 int NcmWmiMatchPeerDelete(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
                           const uint8_t mac[6])
 {
-    if (!ValidMac(mac) || !FramePayload(frame, bytes, endpoint, 20) ||
+    uint32_t payload = FramePayload(frame, bytes, endpoint), tlv, length;
+    if (!ValidMac(mac) || payload < 20 ||
         (Le32(frame + 8) & 0xffffff) != 0x6007 ||
-        Le32(frame + 12) != 0x01c3000c || Le32(frame + 16) != 0 ||
+        Le32(frame + 16) != 0 ||
         Le32(frame + 20) != MacLow(mac) ||
         (Le32(frame + 24) & 0xffff) != MacHigh(mac))
+        return -1;
+    tlv = Le32(frame + 12);
+    length = tlv & 0xffff;
+    if ((tlv >> 16) != 0x1c3 || length < 12 || length > payload - 8)
         return -1;
     return 0;
 }

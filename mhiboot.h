@@ -24,7 +24,9 @@ typedef enum {
     NcmTraceAssocExchange,
     NcmTraceMgmtCompletion,
     NcmTraceWdiEapol,
-    NcmTraceStationCleanup
+    NcmTraceStationCleanup,
+    NcmTraceHttPeerEvent,
+    NcmTracePeerDeleteTimeout
 } NcmWdiTraceEvent;
 
 // Scalar diagnostics only. Never pass an SSID, MAC, or packet buffer.

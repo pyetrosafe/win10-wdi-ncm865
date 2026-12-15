@@ -2,20 +2,23 @@
 #define NCM_CE_RX_STATE_H
 #include <stdint.h>
 
-/* Host bookkeeping for the 32-slot CE2 source/status rings with 30 buffers.
+enum { NcmCeRxPosted = 30, NcmCeRxMaxEntries = 512 };
+
+/* Host bookkeeping for CE source/status rings with 30 buffers.
  * Keep this state alive for the entire lifetime of the programmed rings.
  * The caller serializes access and owns all descriptor writes and barriers.
  */
 typedef struct {
     uint32_t consumer;
     uint32_t producer;
-    uint8_t bufferMap[32];
+    uint32_t entries;
+    uint8_t bufferMap[NcmCeRxMaxEntries];
 } NcmCeRxState;
 
 /* Adopt the initial linear ring after 'consumed' status entries. The caller
- * must repost buffers [0, consumed) at slots 30, 31, 0, ... before publishing
+ * must repost buffers [0, consumed) at slots 30, 31, ... before publishing
  * the producer returned in state. */
-int NcmCeRxAdopt(NcmCeRxState *state, uint32_t consumed);
+int NcmCeRxAdopt(NcmCeRxState *state, uint32_t entries, uint32_t consumed);
 
 /* Read the next completed buffer without modifying the state. head is the
  * hardware status head in dwords. Returns 1 for available, 0 for empty,
