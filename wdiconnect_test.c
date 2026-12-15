@@ -186,6 +186,18 @@ int main(void)
         assert(!NcmWdiFindMulticast(&list, tlv + 4));
     }
     {
+        NcmWdiMacStatistics statistics = {UINT64_C(0x0102030405060708), 9, 2, 6};
+        const uint8_t bssid[6] = {2, 0, 0, 0, 0, 7};
+        uint8_t tlv[NcmWdiMacStatisticsBytes + 1] = {0};
+        tlv[NcmWdiMacStatisticsBytes] = 0xfe;
+        assert(NcmWdiBuildMacStatistics(tlv, NcmWdiMacStatisticsBytes - 1, bssid, &statistics) < 0);
+        assert(NcmWdiBuildMacStatistics(tlv, sizeof(tlv), bssid, &statistics) == NcmWdiMacStatisticsBytes);
+        assert(tlv[0] == 0xa6 && !tlv[1] && tlv[2] == 110 && !tlv[3]);
+        assert(!memcmp(tlv + 4, bssid, 6) && tlv[10] == 8 && tlv[17] == 1);
+        assert(tlv[18] == 9 && tlv[66] == 2 && tlv[98] == 6);
+        assert(!tlv[74] && !tlv[106] && tlv[NcmWdiMacStatisticsBytes] == 0xfe);
+    }
+    {
         uint8_t keyTlv[] = {0x52,0,57,0, 0x4c,0,6,0, 2,0,0,0,0,1,
             0x4e,0,13,0, 4,0,0,0, 3,0,0,0, 0, 1,0,0,0,
             0x4f,0,6,0, 6,5,4,3,2,1,

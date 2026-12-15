@@ -115,6 +115,9 @@ typedef struct {
     volatile LONG stationRxFilter;
     volatile LONG stationEapolExempt;
     NcmWdiMulticastList stationMulticast;
+    BOOLEAN stationStatisticsActive;
+    UCHAR stationStatisticsPeer[6];
+    NcmWdiMacStatistics stationStatistics;
     PNDIS_OID_REQUEST stationKeyRequest;
     TAL_TXRX_HANDLE tal;
     UCHAR mac[6]; /* per-boot locally administered; never persisted */
@@ -1229,14 +1232,23 @@ static NcmTal *NcmReferenceStationTal(NcmAdapter *adapter, BOOLEAN stopping)
 
 static NDIS_STATUS NcmWdiStationDatapathStart(PVOID context, const UCHAR bssid[6], const NcmWdiAssocFrames *frames)
 {
-    NcmTal *tal = NcmReferenceStationTal(context, FALSE);
+    NcmAdapter *adapter = context;
+    NcmTal *tal = NcmReferenceStationTal(adapter, FALSE);
     NDIS_STATUS status;
+    KIRQL irql;
     if (!tal)
         return NDIS_STATUS_ADAPTER_NOT_READY;
     status = NcmTalStartStation(tal, bssid);
     if (status == NDIS_STATUS_SUCCESS && !NcmWdiStationPeerReady(context, bssid, frames)) {
         (void)NcmTalStopStation(tal);
         status = NDIS_STATUS_FAILURE;
+    }
+    if (status == NDIS_STATUS_SUCCESS) {
+        KeAcquireSpinLock(&adapter->portLock, &irql);
+        RtlCopyMemory(adapter->stationStatisticsPeer, bssid, sizeof(adapter->stationStatisticsPeer));
+        RtlZeroMemory(&adapter->stationStatistics, sizeof(adapter->stationStatistics));
+        adapter->stationStatisticsActive = TRUE;
+        KeReleaseSpinLock(&adapter->portLock, irql);
     }
     ExReleaseRundownProtection(&tal->receiveAccess);
     return status;
@@ -1276,6 +1288,16 @@ static NDIS_STATUS NcmWdiStationDatapathReceive(PVOID context, const UCHAR *fram
     if (!tal)
         return NDIS_STATUS_ADAPTER_NOT_READY;
     status = NcmTalStationReceive(tal, frame, bytes);
+    if (status == NDIS_STATUS_SUCCESS) {
+        KIRQL irql;
+        KeAcquireSpinLock(&adapter->portLock, &irql);
+        if (adapter->stationStatisticsActive) {
+            ++adapter->stationStatistics.received;
+            if (frame[1] & 0x40)
+                ++adapter->stationStatistics.decrypted;
+        }
+        KeReleaseSpinLock(&adapter->portLock, irql);
+    }
     ExReleaseRundownProtection(&tal->receiveAccess);
     return status;
 }
@@ -1320,6 +1342,20 @@ static NDIS_STATUS NcmWdiStationDatapathStop(PVOID context)
     return status;
 }
 
+static VOID NcmWdiStationDatapathRecord(PVOID context, NcmStationStatistic statistic)
+{
+    NcmAdapter *adapter = context;
+    KIRQL irql;
+    KeAcquireSpinLock(&adapter->portLock, &irql);
+    if (adapter->stationStatisticsActive) {
+        if (statistic == NcmStationTxCompleted)
+            ++adapter->stationStatistics.transmitted;
+        else if (statistic == NcmStationRxReplay)
+            ++adapter->stationStatistics.ccmpReplays;
+    }
+    KeReleaseSpinLock(&adapter->portLock, irql);
+}
+
 static VOID NcmWdiStationDisassociated(PVOID context, const UCHAR bssid[6], ULONG reason)
 {
     NcmAdapter *adapter = context;
@@ -1331,6 +1367,8 @@ static VOID NcmWdiStationDisassociated(PVOID context, const UCHAR bssid[6], ULON
 
     KeAcquireSpinLock(&adapter->portLock, &irql);
     portActive = adapter->portActive && !adapter->portClosing;
+    adapter->stationStatisticsActive = FALSE;
+    RtlZeroMemory(adapter->stationStatisticsPeer, sizeof(adapter->stationStatisticsPeer));
     KeReleaseSpinLock(&adapter->portLock, irql);
     if (!portActive || NcmWdiBuildDisassociation(bytes + sizeof(header), NcmWdiDisassociationBytes,
                                                   bssid, reason))
@@ -1351,7 +1389,7 @@ static VOID NcmWdiStationDisassociated(PVOID context, const UCHAR bssid[6], ULON
 static const NcmWmiStationDatapath NcmWdiStationDatapath = {
     NcmWdiStationDatapathStart, NcmWdiStationDatapathReceive,
     NcmWdiStationDatapathReceiveBeacons,
-    NcmWdiStationDatapathServiceTx, NcmWdiStationDatapathAuthorize,
+    NcmWdiStationDatapathServiceTx, NcmWdiStationDatapathAuthorize, NcmWdiStationDatapathRecord,
     NcmWdiStationDatapathStop, NcmWdiStationDisassociated
 };
 
@@ -1939,6 +1977,46 @@ static NDIS_STATUS NcmWdiSetMulticastList(NcmAdapter *adapter, PNDIS_OID_REQUEST
     return NDIS_STATUS_SUCCESS;
 }
 
+static NDIS_STATUS NcmWdiGetStatistics(NcmAdapter *adapter, PNDIS_OID_REQUEST request)
+{
+    WDI_MESSAGE_HEADER header;
+    NcmWdiMacStatistics statistics;
+    UCHAR peer[6];
+    KIRQL irql;
+    BOOLEAN active;
+    PUCHAR buffer = request->DATA.METHOD_INFORMATION.InformationBuffer;
+    ULONG required, output = request->DATA.METHOD_INFORMATION.OutputBufferLength;
+
+    request->DATA.METHOD_INFORMATION.BytesRead = 0;
+    request->DATA.METHOD_INFORMATION.BytesWritten = 0;
+    request->DATA.METHOD_INFORMATION.BytesNeeded = 0;
+    if (!buffer || request->DATA.METHOD_INFORMATION.InputBufferLength != sizeof(header))
+        return NDIS_STATUS_INVALID_LENGTH;
+    RtlCopyMemory(&header, buffer, sizeof(header));
+    if (header.PortId != 0)
+        return NDIS_STATUS_INVALID_PARAMETER;
+    KeAcquireSpinLock(&adapter->portLock, &irql);
+    active = adapter->stationStatisticsActive && adapter->portActive && !adapter->portClosing;
+    if (active) {
+        statistics = adapter->stationStatistics;
+        RtlCopyMemory(peer, adapter->stationStatisticsPeer, sizeof(peer));
+    }
+    KeReleaseSpinLock(&adapter->portLock, irql);
+    required = sizeof(header) + (active ? NcmWdiMacStatisticsBytes : 0);
+    if (output < required) {
+        request->DATA.METHOD_INFORMATION.BytesNeeded = required;
+        return NDIS_STATUS_BUFFER_TOO_SHORT;
+    }
+    if (active && NcmWdiBuildMacStatistics(buffer + sizeof(header), output - sizeof(header),
+                                             peer, &statistics) < 0)
+        return NDIS_STATUS_FAILURE;
+    header.Status = NDIS_STATUS_SUCCESS;
+    RtlCopyMemory(buffer, &header, sizeof(header));
+    request->DATA.METHOD_INFORMATION.BytesRead = sizeof(header);
+    request->DATA.METHOD_INFORMATION.BytesWritten = required;
+    return NDIS_STATUS_SUCCESS;
+}
+
 static VOID NcmWdiCompleteCipherKeys(PVOID context, NTSTATUS status)
 {
     NcmAdapter *adapter = context;
@@ -2056,6 +2134,9 @@ static NDIS_STATUS NcmHandleOid(NcmAdapter *adapter, PNDIS_OID_REQUEST request)
     if (request->RequestType == NdisRequestMethod &&
         request->DATA.METHOD_INFORMATION.Oid == OID_WDI_SET_MULTICAST_LIST)
         return NcmWdiSetMulticastList(adapter, request);
+    if (request->RequestType == NdisRequestMethod &&
+        request->DATA.METHOD_INFORMATION.Oid == OID_WDI_GET_STATISTICS)
+        return NcmWdiGetStatistics(adapter, request);
     if (request->RequestType == NdisRequestMethod &&
         request->DATA.METHOD_INFORMATION.Oid == OID_WDI_ABORT_TASK)
         return NcmWdiAbortTask(adapter, request);

@@ -447,6 +447,28 @@ int NcmWdiFindMulticast(const NcmWdiMulticastList *list, const uint8_t address[6
     return 0;
 }
 
+int NcmWdiBuildMacStatistics(uint8_t *out, uint32_t bytes, const uint8_t peer[6],
+                             const NcmWdiMacStatistics *statistics)
+{
+    uint32_t i;
+    if (!out || bytes < NcmWdiMacStatisticsBytes || !peer || !statistics)
+        return -1;
+    for (i = 0; i < NcmWdiMacStatisticsBytes; ++i)
+        out[i] = 0;
+    out[0] = 0xa6; /* WDI_TLV_MAC_STATISTICS */
+    out[2] = NcmWdiMacStatisticsBytes - 4;
+    for (i = 0; i < 6; ++i)
+        out[4 + i] = peer[i];
+    for (i = 0; i < 8; ++i) {
+        uint32_t shift = i * 8;
+        out[10 + i] = (uint8_t)(statistics->transmitted >> shift);
+        out[18 + i] = (uint8_t)(statistics->received >> shift);
+        out[66 + i] = (uint8_t)(statistics->ccmpReplays >> shift);
+        out[98 + i] = (uint8_t)(statistics->decrypted >> shift);
+    }
+    return NcmWdiMacStatisticsBytes;
+}
+
 static int NcmWdiParseCcmpKey(const uint8_t *tlvs, uint32_t bytes, NcmWdiCcmpKey *key)
 {
     enum { Peer = 1, Index = 2, Type = 4, Sequence = 8, Material = 16 };

@@ -5550,8 +5550,12 @@ static ULONG NcmCopyAuthorizedStationFrame(NcmIpcrDiagnosticWorker *worker,
         return 0;
     slot = packet.group ? packet.keyIndex + 1 : 0;
     last = &link->rxPacketNumber[slot][packet.trafficClass];
-    if (!(link->installedKeys & (1u << slot)) || link->keys[slot].index != packet.keyIndex ||
-        packet.packetNumber <= *last || packet.packetNumber <= link->keys[slot].receiveSequence) {
+    if (!(link->installedKeys & (1u << slot)) || link->keys[slot].index != packet.keyIndex) {
+        RtlSecureZeroMemory(resources->stationRxFrame, bytes);
+        return 0;
+    }
+    if (packet.packetNumber <= *last || packet.packetNumber <= link->keys[slot].receiveSequence) {
+        link->datapath->record(link->context, NcmStationRxReplay);
         RtlSecureZeroMemory(resources->stationRxFrame, bytes);
         return 0;
     }
@@ -5851,6 +5855,8 @@ static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, U
                                       (ULONG)tid, &tx->inFlight);
     tx->status = sendStatus;
     NcmTraceWdi(NcmTraceTalSend, (ULONG)sendStatus, bytes);
+    if (sendStatus == STATUS_SUCCESS)
+        worker->link.datapath->record(worker->link.context, NcmStationTxCompleted);
     if (sendStatus == STATUS_SUCCESS && final && !worker->link.authorized) {
         uint32_t command[NcmPeerAuthorizeWords];
         if (NcmWmiBuildPeerAuthorize(command, RTL_NUMBER_OF(command), 0, worker->link.bssid)) {

@@ -83,6 +83,17 @@ typedef struct {
 int NcmWdiParseMulticastList(const uint8_t *tlv, uint32_t bytes, NcmWdiMulticastList *list);
 int NcmWdiFindMulticast(const NcmWdiMulticastList *list, const uint8_t address[6]);
 
+enum { NcmWdiMacStatisticsBytes = 4 + 6 + 13 * 8 };
+typedef struct {
+    uint64_t transmitted;
+    uint64_t received;
+    uint64_t ccmpReplays;
+    uint64_t decrypted;
+} NcmWdiMacStatistics;
+
+int NcmWdiBuildMacStatistics(uint8_t *out, uint32_t bytes, const uint8_t peer[6],
+                             const NcmWdiMacStatistics *statistics);
+
 enum { NcmCcmpKeyBytes = 16, NcmWdiMaxCcmpKeys = 2 };
 typedef struct {
     uint8_t peer[6];
