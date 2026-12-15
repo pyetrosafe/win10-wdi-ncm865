@@ -12,6 +12,8 @@ typedef struct {
     uint32_t linkQuality;
     const uint8_t *beacon;
     uint32_t beaconBytes;
+    const uint8_t *probeResponse;
+    uint32_t probeResponseBytes;
     uint32_t unsupported;
 } NcmWdiConnectBss;
 

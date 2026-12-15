@@ -14,6 +14,7 @@ int main(void)
     Put32(f + 22, 80);
     Put16(f + 26, 0x3a); Put16(f + 28, 8); Put32(f + 30, 8); Put32(f + 34, 1);
     Put16(f + 38, 0x0a); Put16(f + 40, 36); f[42] = 0x80;
+    memcpy(f + 52, f + 8, 6);
     memcpy(f + 58, f + 8, 6);
     /* Add an unknown, empty TLV to exercise forward compatibility. */
     Put16(f + 78, 0xff);
@@ -33,6 +34,7 @@ int main(void)
         const uint8_t rsn[] = {1,0,0,0x0f,0xac,4,1,0,0,0x0f,0xac,4,
                                1,0,0,0x0f,0xac,2,0,0};
         beacon[0] = 0x80;
+        memcpy(beacon + 10, out.bssid, 6);
         memcpy(beacon + 16, out.bssid, 6);
         beacon[36] = 0; beacon[37] = 3;
         beacon[38] = 'a'; beacon[39] = 'b'; beacon[40] = 'c';
@@ -48,6 +50,25 @@ int main(void)
         Put16(params + 37, 0x3d); Put16(params + 39, 4); Put32(params + 41, 4);
         Put16(params + 45, 0x3e); Put16(params + 47, 4); Put32(params + 49, 4);
         assert(!NcmWdiCheckPskCcmpCore(params, sizeof(params), &out));
+        {
+            uint8_t policy[sizeof(params) + 28] = {0};
+            uint8_t *rules = policy + sizeof(params);
+            memcpy(policy, params, sizeof(params));
+            Put16(policy + 2, sizeof(policy) - 4);
+            Put16(rules, 0xc2); Put16(rules + 2, 6);
+            memset(rules + 4, 255, 6);
+            Put16(rules + 10, 0xc3); Put16(rules + 12, 6); rules[14] = 2;
+            Put16(rules + 20, 0x19); Put16(rules + 22, 4); Put32(rules + 24, 6);
+            assert(!NcmWdiCheckPskCcmpCore(policy, sizeof(policy), &out));
+            Put32(rules + 24, 7);
+            assert(NcmWdiCheckPskCcmpCore(policy, sizeof(policy), &out) != 0);
+            Put32(rules + 24, 6);
+            memcpy(rules + 14, out.bssid, 6);
+            assert(NcmWdiCheckPskCcmpCore(policy, sizeof(policy), &out) != 0);
+            rules[19] ^= 4;
+            memcpy(rules + 4, rules + 14, 6);
+            assert(NcmWdiCheckPskCcmpCore(policy, sizeof(policy), &out) != 0);
+        }
         params[26] = 'A';
         assert(NcmWdiCheckPskCcmpCore(params, sizeof(params), &out) != 0);
         {
@@ -66,6 +87,12 @@ int main(void)
             assert(target.frequency == 2447 && target.beaconInterval == 100);
             assert(target.ssidBytes == 3 && !memcmp(target.ssid, "abc", 3));
             assert(!memcmp(target.bssid, out.bssid, sizeof(target.bssid)));
+            Put16(candidate + 38, 9);
+            candidate[42] = 0x50;
+            assert(!NcmWdiSelectPskCcmp(task, sizeof(task), &target));
+            candidate[52] ^= 4;
+            assert(NcmWdiSelectPskCcmp(task, sizeof(task), &target) != 0);
+            candidate[52] ^= 4;
             assert(NcmWdiSelectPskCcmp(task, sizeof(task) - 1, &target) != 0);
             task[26] = 'A';
             assert(NcmWdiSelectPskCcmp(task, sizeof(task), &target) != 0);

@@ -8,6 +8,20 @@ static uint32_t Le32(const uint8_t *p)
 {
     return Le16(p) | (Le16(p + 2) << 16);
 }
+
+static int SameBssid(const uint8_t *first, const uint8_t *second)
+{
+    uint32_t i;
+    for (i = 0; i < 6 && first[i] == second[i]; ++i) {}
+    return i == 6;
+}
+
+static int MatchBssFrame(const uint8_t *frame, const uint8_t *bssid, uint32_t subtype)
+{
+    return (Le16(frame) & 0xff) == subtype &&
+           SameBssid(frame + 10, bssid) && SameBssid(frame + 16, bssid);
+}
+
 int NcmWdiParseConnectBss(const uint8_t *tlv, uint32_t bytes,
                           NcmWdiConnectBss *out)
 {
@@ -50,6 +64,11 @@ int NcmWdiParseConnectBss(const uint8_t *tlv, uint32_t bytes,
             if (length < 36) return -1;
             result.beacon = value;
             result.beaconBytes = length;
+        } else if (type == 0x09) {
+            bit = 16;
+            if (length < 36) return -1;
+            result.probeResponse = value;
+            result.probeResponseBytes = length;
         } else {
             /* Parsing may preserve unknown TLVs, but the limited connection
              * check must not ignore possible per-BSS restrictions. */
@@ -62,12 +81,9 @@ int NcmWdiParseConnectBss(const uint8_t *tlv, uint32_t bytes,
     if ((seen & 7) != 7 || result.band != 1 ||
         result.channel < 1 || result.channel > 11)
         return -1;
-    if (result.beacon) {
-        uint32_t fc = Le16(result.beacon);
-        if ((fc & 0xfc) != 0x80) return -1;
-        for (i = 0; i < 6; ++i)
-            if (result.beacon[16 + i] != result.bssid[i]) return -1;
-    }
+    if ((result.beacon && !MatchBssFrame(result.beacon, result.bssid, 0x80)) ||
+        (result.probeResponse && !MatchBssFrame(result.probeResponse, result.bssid, 0x50)))
+        return -1;
     *out = result;
     return 0;
 }
@@ -81,36 +97,55 @@ static int Contains32(const uint8_t *p, uint32_t bytes, uint32_t value)
     return 0;
 }
 
+static int BssidListMatches(const uint8_t *list, uint32_t bytes,
+                            const uint8_t *bssid, int allowedList)
+{
+    static const uint8_t any[6] = {255, 255, 255, 255, 255, 255};
+    uint32_t i;
+    int match = 0;
+    if (!bytes || bytes % 6) return -1;
+    for (i = 0; i < bytes; i += 6) {
+        if (allowedList && SameBssid(list + i, any))
+            match = 1;
+        else if (list[i] & 1)
+            return -1;
+        else if (SameBssid(list + i, bssid))
+            match = 1;
+    }
+    return match;
+}
+
 static int CheckPskCcmp(const uint8_t *parameters, uint32_t bytes,
                         const NcmWdiConnectBss *candidate,
                         NcmWdiStationTarget *target)
 {
-    const uint8_t *ssid = 0;
-    uint32_t ssidBytes = 0, pos, end, seen = 0, matchingSsid = 0, i;
+    const uint8_t *ssid = 0, *frame;
+    uint32_t ssidBytes = 0, frameBytes, pos, end, seen = 0, matchingSsid = 0, i;
     NcmRsnInfo rsn = {0};
     int haveRsn = 0;
-    if (!parameters || !candidate || !candidate->beacon ||
-        candidate->beaconBytes < 36 || candidate->unsupported ||
+    if (!parameters || !candidate || candidate->unsupported ||
         candidate->band != 1 || candidate->channel < 1 || candidate->channel > 11 ||
-        (Le16(candidate->beacon) & 0xfc) != 0x80 ||
         bytes < 4 || Le16(parameters) != 0x33)
         return -1;
-    for (i = 0; i < 6; ++i)
-        if (candidate->beacon[16 + i] != candidate->bssid[i]) return -1;
-    /* Extract only the SSID and RSN IE from the caller-owned beacon view. */
+    frame = candidate->beacon ? candidate->beacon : candidate->probeResponse;
+    frameBytes = candidate->beacon ? candidate->beaconBytes : candidate->probeResponseBytes;
+    if (!frame || frameBytes < 36 ||
+        !MatchBssFrame(frame, candidate->bssid, candidate->beacon ? 0x80 : 0x50))
+        return -1;
+    /* Extract only the SSID and RSN IE from the caller-owned frame. */
     pos = 36;
-    while (pos < candidate->beaconBytes) {
+    while (pos < frameBytes) {
         uint32_t id, length;
-        if (candidate->beaconBytes - pos < 2) return -1;
-        id = candidate->beacon[pos++];
-        length = candidate->beacon[pos++];
-        if (length > candidate->beaconBytes - pos) return -1;
+        if (frameBytes - pos < 2) return -1;
+        id = frame[pos++];
+        length = frame[pos++];
+        if (length > frameBytes - pos) return -1;
         if (id == 0) {
             if (ssid || !length || length > 32) return -1;
-            ssid = candidate->beacon + pos;
+            ssid = frame + pos;
             ssidBytes = length;
         } else if (id == 48) {
-            if (haveRsn || NcmParseRsn(candidate->beacon + pos, length, &rsn))
+            if (haveRsn || NcmParseRsn(frame + pos, length, &rsn))
                 return -1;
             haveRsn = 1;
         }
@@ -148,20 +183,27 @@ static int CheckPskCcmp(const uint8_t *parameters, uint32_t bytes,
                 value[3] || value[4] || Le32(value + 5) || Le32(value + 9) ||
                 value[13])
                 return -1;
+        } else if (type == 0x19) {
+            bit = 16;
+            if (Contains32(value, length, 6) != 1) return -1; /* ERP */
+        } else if (type == 0xc2 || type == 0xc3) {
+            int allowedList = type == 0xc2;
+            bit = allowedList ? 32 : 64;
+            if (BssidListMatches(value, length, candidate->bssid, allowedList) != allowedList)
+                return -1;
         } else {
-            /* Includes allowed/disallowed lists, extra IEs and PMKID-related
-             * configuration until explicit handling is implemented. */
+            /* Extra IEs and other policies require their own handling. */
             return -1;
         }
         if (bit && (seen & bit)) return -1;
         seen |= bit;
         pos += length;
     }
-    if (seen != 15 || !matchingSsid)
+    if ((seen & 15) != 15 || !matchingSsid)
         return -1;
     if (target) {
         NcmWdiStationTarget selected = {0};
-        selected.beaconInterval = (uint16_t)Le16(candidate->beacon + 32);
+        selected.beaconInterval = (uint16_t)Le16(frame + 32);
         if (!selected.beaconInterval)
             return -1;
         selected.ssidBytes = ssidBytes;
