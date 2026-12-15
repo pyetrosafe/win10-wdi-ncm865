@@ -5503,6 +5503,7 @@ typedef struct {
     NTSTATUS status;
     BOOLEAN inFlight;
     BOOLEAN fatal;
+    BOOLEAN firmwareDiscard;
 } NcmStationEapolTx;
 
 static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, ULONG bytes);
@@ -5674,12 +5675,13 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker)
 // Only a matching WBM release returns this staging buffer to the worker.
 static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerId,
                                     const UCHAR *packet, ULONG bytes, BOOLEAN protectedFrame,
-                                    ULONG tid, BOOLEAN *inFlight)
+                                    BOOLEAN raw, ULONG tid, NcmStationEapolTx *tx)
 {
     enum { Entries = 16, RingWords = Entries * NcmDpTxWords, FrameOffset = 0x10e000,
            TclOffset = 0x58000, TclRemote = 0x59000, WbmOffset = 0, WbmRemote = 0x1000,
            BankRegister = 0x00a4408c, BankOpenCipher = 7 << 3,
-           BankCcmpCipher = 6 << 3, BankNative = (1 << 1) | (1 << 11) | (1 << 14), MapBytes = 0x100000 };
+           BankCcmpCipher = 6 << 3, BankNative = 1 << 1,
+           BankStation = (1 << 11) | (1 << 14), MapBytes = 0x100000 };
     NcmBootResources *resources = worker->resources;
     NcmMhiContexts *contexts = &resources->contexts;
     NcmDpRingLocation tcl, wbm;
@@ -5691,13 +5693,16 @@ static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerI
     uint32_t descriptor[NcmDpTxWords], result[NcmDpTxWords], kind, reason, completedPeer;
     ULONG oldWindow, window, bank, bankId = NcmDpStationTxBanks, value;
     ULONG cookie, txNext, rxNext, i;
-    ULONG bankConfig = BankNative | (protectedFrame ? BankCcmpCipher : BankOpenCipher);
+    ULONG bankConfig = BankStation | (raw ? 0 : BankNative) |
+                       (protectedFrame ? BankCcmpCipher : BankOpenCipher);
     ULONG frameBytes = packet && bytes >= 26 && packet[0] == 0x88 ? bytes - 2 : bytes;
     NTSTATUS status;
 
     C_ASSERT(FrameOffset + NcmDpStationTxMaxBytes <= 0x110000);
-    *inFlight = FALSE;
-    if (!packet || bytes < 24 || bytes > NcmDpStationTxMaxBytes)
+    tx->inFlight = FALSE;
+    tx->firmwareDiscard = FALSE;
+    if (!packet || bytes < 24 || bytes > NcmDpStationTxMaxBytes ||
+        (raw && (protectedFrame || !NcmDot11IsWpa2FinalEapol(packet, bytes))))
         return STATUS_INVALID_PARAMETER;
     if (InterlockedCompareExchange(resources->removed, 0, 0) || KeReadStateEvent(&worker->stopEvent))
         return STATUS_CANCELLED;
@@ -5789,7 +5794,7 @@ static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerI
     RtlCopyMemory(contexts->arena + TclOffset + resources->stationTxProducer * sizeof(ULONG),
                   descriptor, sizeof(descriptor));
     KeMemoryBarrier();
-    *inFlight = TRUE;
+    tx->inFlight = TRUE;
     WRITE_REGISTER_ULONG((PULONG)(mmio + 0x80000 + (tcl.r2 & 0x7ffff)), txNext);
     started = KeQueryInterruptTime();
     status = STATUS_IO_TIMEOUT;
@@ -5820,7 +5825,8 @@ static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerI
             resources->stationTxConsumer = rxNext;
             RtlSecureZeroMemory(frame, frameBytes);
             spt[cookie] = 0;
-            *inFlight = FALSE;
+            tx->inFlight = FALSE;
+            tx->firmwareDiscard = kind == 3 && reason == 1;
             // HTT firmware OK is also an acknowledged transmit. The peer
             // field is meaningful under the TQM layout, not HTT firmware.
             status = (reason == 0 && (kind == 3 || (kind == 0 && completedPeer == peerId)))
@@ -5889,7 +5895,13 @@ static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, U
     if (final && !(worker->link.installedKeys & 1))
         return NDIS_STATUS_PENDING;
     sendStatus = NcmSendStationFrame(worker, tx->peerId, packet, bytes, protectedFrame,
-                                      (ULONG)tid, &tx->inFlight);
+                                      FALSE, (ULONG)tid, tx);
+    if (final && sendStatus == STATUS_NETWORK_UNREACHABLE && tx->firmwareDiscard) {
+        // Try the host's final handshake frame as-is after firmware rejected
+        // the Native Wi-Fi copy. Ordinary data never takes this path.
+        NcmTraceWdi(NcmTraceStationTxPrepare, (ULONG)sendStatus, 5);
+        sendStatus = NcmSendStationFrame(worker, tx->peerId, packet, bytes, FALSE, TRUE, 0, tx);
+    }
     tx->status = sendStatus;
     NcmTraceWdi(NcmTraceTalSend, (ULONG)sendStatus, bytes);
     if (sendStatus == STATUS_SUCCESS)
