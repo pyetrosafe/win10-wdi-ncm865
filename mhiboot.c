@@ -5071,6 +5071,7 @@ typedef struct {
     UCHAR bssid[6];
     ULONG installedKeys;
     NcmWdiCcmpKey keys[5]; /* PTK and the four GTK indices */
+    ULONGLONG rxPacketNumber[5][NcmRxCcmpTrafficClasses];
     BOOLEAN authorized;
 } NcmStationLink;
 
@@ -5533,6 +5534,31 @@ static NTSTATUS NcmReleaseReoEntries(NcmBootResources *resources, ULONG tailRegi
     return status;
 }
 
+static ULONG NcmCopyAuthorizedStationFrame(NcmIpcrDiagnosticWorker *worker,
+                                           const UCHAR *buffer, ULONG capacity, ULONG reoBytes)
+{
+    NcmStationLink *link = &worker->link;
+    NcmBootResources *resources = worker->resources;
+    NcmRxCcmpPacket packet;
+    ULONG bytes, slot;
+    ULONGLONG *last;
+    if (!link->authorized)
+        return 0;
+    bytes = NcmRxCopyStationCcmp(resources->stationRxFrame, sizeof(resources->stationRxFrame),
+                                  buffer, capacity, reoBytes, worker->stationMac, link->bssid, &packet);
+    if (!bytes)
+        return 0;
+    slot = packet.group ? packet.keyIndex + 1 : 0;
+    last = &link->rxPacketNumber[slot][packet.trafficClass];
+    if (!(link->installedKeys & (1u << slot)) || link->keys[slot].index != packet.keyIndex ||
+        packet.packetNumber <= *last || packet.packetNumber <= link->keys[slot].receiveSequence) {
+        RtlSecureZeroMemory(resources->stationRxFrame, bytes);
+        return 0;
+    }
+    *last = packet.packetNumber;
+    return bytes;
+}
+
 static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker)
 {
     enum { SampleLimit = 16 };
@@ -5580,17 +5606,23 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker)
                 buffer = contexts->dpExtraArena + (SIZE_T)offset;
                 ++valid;
                 if (deliver && NcmRxDescribeReo(descriptor, resources->rxRecords,
-                    NcmRxBufferCount, &bytes) == slot &&
-                    NcmRxReadMsdu(buffer, record->bytes, bytes, &msdu) == 0 && NcmRxIsEapol(&msdu)) {
-                    ULONG frameBytes = NcmRxCopyStationEapol(resources->stationRxFrame,
-                        sizeof(resources->stationRxFrame), &msdu, worker->stationMac,
-                        link->bssid);
-                    ++eapol;
+                    NcmRxBufferCount, &bytes) == slot) {
+                    ULONG frameBytes;
+                    BOOLEAN handshake = !link->authorized &&
+                                        NcmRxReadMsdu(buffer, record->bytes, bytes, &msdu) == 0 &&
+                                        NcmRxIsEapol(&msdu);
+                    if (handshake) {
+                        ++eapol;
+                        frameBytes = NcmRxCopyStationEapol(resources->stationRxFrame,
+                            sizeof(resources->stationRxFrame), &msdu, worker->stationMac, link->bssid);
+                    } else {
+                        frameBytes = NcmCopyAuthorizedStationFrame(worker, buffer, record->bytes, bytes);
+                    }
                     if (frameBytes) {
-                        ++copied;
-                        {
-                            NDIS_STATUS status = link->datapath->receive(link->context,
-                                resources->stationRxFrame, frameBytes);
+                        NDIS_STATUS status = link->datapath->receive(link->context,
+                            resources->stationRxFrame, frameBytes);
+                        if (handshake) {
+                            ++copied;
                             NcmTraceWdi(NcmTraceTalReceiveIndicate, (ULONG)status, frameBytes);
                         }
                         RtlSecureZeroMemory(resources->stationRxFrame, frameBytes);
@@ -5985,6 +6017,7 @@ static NTSTATUS NcmIpcrWorkerServiceKeys(NcmIpcrDiagnosticWorker *worker)
             break;
         }
         link->keys[slot] = *key;
+        RtlZeroMemory(link->rxPacketNumber[slot], sizeof(link->rxPacketNumber[slot]));
         link->installedKeys |= 1u << slot;
     }
     if (InterlockedCompareExchange(&worker->stationKeysCancelled, 0, 0))

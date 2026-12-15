@@ -29,12 +29,60 @@ static void TestRefill(void)
     assert(refill.tail == 0 && refill.head == NcmRxBufferCount);
 }
 
+static void TestCcmpReceive(void)
+{
+    static const uint8_t sta[6] = {2, 0, 0, 0, 0, 1};
+    static const uint8_t ap[6] = {2, 0, 0, 0, 0, 2};
+    static const uint8_t source[6] = {2, 0, 0, 0, 0, 3};
+    static const uint8_t snap[8] = {0xaa, 0xaa, 3, 0, 0, 0, 8, 0};
+    uint8_t buffer[NcmHttRxPayloadOffset + 20] = {0}, frame[40];
+    uint8_t *mpdu = buffer + NcmHttRxMpduStartOffset + 8;
+    uint8_t *payload = buffer + NcmHttRxPayloadOffset;
+    NcmRxCcmpPacket packet;
+
+    buffer[80] = 20;
+    buffer[85] = 2;
+    buffer[135] = 0x80;
+    buffer[144] = 0x84;
+    buffer[145] = 0xe1; /* MPDU_START tag 194, payload length 120. */
+    buffer[146] = 1;
+    mpdu[12] = 2;
+    mpdu[16] = 1;
+    mpdu[28] = 6 << 2;
+    mpdu[44] = 0xdd; /* Frame control, three addresses, sequence and QoS. */
+    mpdu[45] = 2;
+    mpdu[46] = 5; /* From DS and protected. */
+    mpdu[56] = 0x88;
+    mpdu[57] = 0x42;
+    mpdu[86] = 7;
+    memcpy(mpdu + 60, sta, sizeof(sta));
+    memcpy(mpdu + 66, ap, sizeof(ap));
+    memcpy(mpdu + 72, source, sizeof(source));
+    memcpy(payload, sta, sizeof(sta));
+    memcpy(payload + 6, source, sizeof(source));
+    payload[12] = 8;
+    assert(NcmRxCopyStationCcmp(frame, sizeof(frame), buffer, sizeof(buffer), 20, sta, ap, &packet) == 40);
+    assert(packet.trafficClass == 7 && !packet.group && !packet.keyIndex);
+    assert(packet.packetNumber == UINT64_C(0x100000002) && frame[1] == 0x42 && frame[24] == 7);
+    assert(!memcmp(frame + 26, snap, sizeof(snap)));
+    assert(!NcmRxCopyStationCcmp(frame, sizeof(frame) - 1, buffer, sizeof(buffer), 20, sta, ap, &packet));
+    buffer[133] = 4; /* Unprotected frame from RX decrypt status. */
+    assert(!NcmRxCopyStationCcmp(frame, sizeof(frame), buffer, sizeof(buffer), 20, sta, ap, &packet));
+    buffer[133] = 0;
+    mpdu[66] ^= 4;
+    assert(!NcmRxCopyStationCcmp(frame, sizeof(frame), buffer, sizeof(buffer), 20, sta, ap, &packet));
+    mpdu[66] ^= 4;
+    mpdu[86] |= 0x80;
+    assert(!NcmRxCopyStationCcmp(frame, sizeof(frame), buffer, sizeof(buffer), 20, sta, ap, &packet));
+}
+
 int main(void)
 {
     NcmDpLinkAddress ring[8];
     NcmRxRecord records[4];
     uint64_t spt[512] = {0};
     TestRefill();
+    TestCcmpReceive();
     assert(NcmRxPrepare(ring, 8, records, spt, 4, 0x400000, 2048, 256, 6) == 0);
     assert(ring[0].addressLow == 0x400000 && ring[0].addressInfo == 0x20000600);
     assert(ring[3].addressLow == 0x401800 && records[3].cookie == 0x20003);

@@ -56,4 +56,17 @@ uint32_t NcmRxCopyStationEapol(uint8_t *out, uint32_t capacity,
                                const NcmRxMsdu *msdu, const uint8_t station[6],
                                const uint8_t bssid[6]);
 
+enum { NcmRxCcmpTrafficClasses = 17 };
+typedef struct {
+    uint64_t packetNumber;
+    uint32_t keyIndex;
+    uint32_t trafficClass;
+    uint32_t group;
+} NcmRxCcmpPacket;
+
+/* Parse a successfully decrypted single MSDU and restore its native header. */
+uint32_t NcmRxCopyStationCcmp(uint8_t *out, uint32_t capacity, const uint8_t *buffer,
+                              uint32_t bufferBytes, uint32_t reoBytes, const uint8_t station[6],
+                              const uint8_t bssid[6], NcmRxCcmpPacket *packet);
+
 #endif

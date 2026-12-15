@@ -204,6 +204,83 @@ static int NcmRxMatchesMac(const uint8_t *first, const uint8_t *second)
     return i == 6;
 }
 
+uint32_t NcmRxCopyStationCcmp(uint8_t *out, uint32_t capacity, const uint8_t *buffer,
+                              uint32_t bufferBytes, uint32_t reoBytes, const uint8_t station[6],
+                              const uint8_t bssid[6], NcmRxCcmpPacket *packet)
+{
+    enum { MpduTag = NcmHttRxMpduStartOffset, Mpdu = MpduTag + 8, Pn = 12,
+           Cipher = 28, Valid = 44, Key = 48, FrameControl = 56,
+           Receiver = 60, Transmitter = 66, Source = 72, Sequence = 78, Qos = 86 };
+    enum { Required = 0x5025d, Unexpected = 0x27c20, Status = 132,
+           DecryptBypass = 1u << 23, DecryptResult = 7u << 10, Ccmp128 = 6 };
+    const uint8_t *mpdu, *frame;
+    uint32_t tag, flags, header, payload, prefix, i;
+    NcmRxMsdu msdu;
+    if (!out || !station || !bssid || !packet ||
+        NcmRxReadMsdu(buffer, bufferBytes, reoBytes, &msdu) ||
+        (NcmRxReadLe32(buffer + Status) & DecryptResult) ||
+        (NcmRxReadLe32(buffer + Status - 4) & DecryptBypass))
+        return 0;
+    tag = NcmRxReadLe32(buffer + MpduTag);
+    if (((tag >> 1) & 0x1ff) != 194 || ((tag >> 10) & 0xfff) < Qos + 2)
+        return 0;
+    mpdu = buffer + Mpdu;
+    flags = NcmRxReadLe32(mpdu + Valid);
+    if ((flags & Required) != Required || (flags & Unexpected) ||
+        ((mpdu[Cipher] >> 2) & 0xf) != Ccmp128 || mpdu[Key] > 3 ||
+        (mpdu[FrameControl] != 0x08 && mpdu[FrameControl] != 0x88) ||
+        (mpdu[FrameControl + 1] & 0xc7) != 0x42 || (mpdu[Sequence] & 0xf) ||
+        !NcmRxMatchesMac(mpdu + Transmitter, bssid) ||
+        (!(mpdu[Receiver] & 1) && !NcmRxMatchesMac(mpdu + Receiver, station)))
+        return 0;
+    header = mpdu[FrameControl] == 0x88 ? 26 : 24;
+    if (header == 26 && (!(flags & 0x80) || (mpdu[Qos] & 0x80)))
+        return 0;
+    frame = msdu.payload;
+    if (msdu.format == 2) {
+        payload = 14;
+        prefix = 8;
+        if (msdu.bytes < payload || !NcmRxMatchesMac(frame, mpdu + Receiver) ||
+            !NcmRxMatchesMac(frame + 6, mpdu + Source) ||
+            (((uint32_t)frame[12] << 8) | frame[13]) < 1536)
+            return 0;
+    } else if (msdu.format == 1) {
+        payload = header;
+        prefix = 0;
+        if (msdu.bytes < header + 8 || frame[0] != mpdu[FrameControl] ||
+            !NcmRxMatchesMac(frame + 4, mpdu + Receiver) ||
+            !NcmRxMatchesMac(frame + 10, mpdu + Transmitter) ||
+            !NcmRxMatchesMac(frame + 16, mpdu + Source))
+            return 0;
+    } else {
+        return 0;
+    }
+    if (capacity < header + prefix || msdu.bytes - payload > capacity - header - prefix)
+        return 0;
+    packet->packetNumber = NcmRxReadLe32(mpdu + Pn) |
+                           ((uint64_t)(NcmRxReadLe32(mpdu + Pn + 4) & 0xffff) << 32);
+    if (!packet->packetNumber)
+        return 0;
+    packet->group = mpdu[Receiver] & 1;
+    packet->keyIndex = mpdu[Key];
+    packet->trafficClass = header == 26 ? mpdu[Qos] & 0x0f : 16;
+    for (i = 0; i < 24; ++i)
+        out[i] = mpdu[FrameControl + i];
+    if (header == 26) {
+        out[24] = mpdu[Qos];
+        out[25] = mpdu[Qos + 1];
+    }
+    if (prefix) {
+        for (i = 0; i < 6; ++i)
+            out[header + i] = NcmEapolSnap[i]; /* LLC/SNAP prefix for Ethernet II */
+        out[header + 6] = frame[12];
+        out[header + 7] = frame[13];
+    }
+    for (i = payload; i < msdu.bytes; ++i)
+        out[header + prefix + i - payload] = frame[i];
+    return header + prefix + msdu.bytes - payload;
+}
+
 uint32_t NcmRxCopyStationEapol(uint8_t *out, uint32_t capacity,
                                const NcmRxMsdu *msdu, const uint8_t station[6],
                                const uint8_t bssid[6])

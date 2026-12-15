@@ -1244,10 +1244,22 @@ static NDIS_STATUS NcmWdiStationDatapathReceive(PVOID context, const UCHAR *fram
     NcmAdapter *adapter = context;
     NcmTal *tal;
     NDIS_STATUS status;
+    ULONG accepted, filter;
 
-    if (!(InterlockedCompareExchange(&adapter->stationRxFilter, 0, 0) &
-          (NcmWdiRxDirected | NcmWdiRxNativeData)) ||
-        !InterlockedCompareExchange(&adapter->stationEapolExempt, 0, 0))
+    if (!frame || bytes < 24)
+        return NDIS_STATUS_INVALID_PARAMETER;
+    accepted = NcmWdiRxDirected | NcmWdiRxNativeData;
+    if (frame[1] & 0x40) {
+        static const UCHAR broadcast[6] = {255, 255, 255, 255, 255, 255};
+        if (RtlCompareMemory(frame + 4, broadcast, sizeof(broadcast)) == sizeof(broadcast))
+            accepted = NcmWdiRxBroadcast;
+        else if (frame[4] & 1)
+            accepted = NcmWdiRxAllMulticast; /* Selective multicast requires an address list. */
+    } else if (!InterlockedCompareExchange(&adapter->stationEapolExempt, 0, 0)) {
+        return NDIS_STATUS_NOT_ACCEPTED;
+    }
+    filter = (ULONG)InterlockedCompareExchange(&adapter->stationRxFilter, 0, 0);
+    if (!(filter & accepted))
         return NDIS_STATUS_NOT_ACCEPTED;
     tal = NcmReferenceStationTal(adapter, FALSE);
     if (!tal)
