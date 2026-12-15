@@ -21,7 +21,7 @@
 - **v0.100.96 em hardware:** código PnP 0, uma associação de sonda, duas indicações EAPOL no mesmo peer com status zero e encerramento confirmado. O WDI não forneceu um EAPOL de saída nesse teste.
 - **v0.100.97 em hardware:** Código 0, varredura, `CONNECT_COMPLETE=0`, evento WLAN 11001 de associação e 11010 de início de segurança WPA2. O Windows encerrou a tentativa por solicitação do host antes de gerar TX EAPOL. O peer e o vdev foram liberados.
 - **v0.100.98 em hardware:** associação e recepção TAL confirmadas. O rastreio identificou `SET_PRIVACY_EXEMPTION_LIST` e `SET_RECEIVE_PACKET_FILTER` rejeitados pelo miniport durante o fluxo, além de `GET_STATISTICS`. O host encerrou a estação antes de fornecer TX EAPOL.
-- **v0.100.99:** interpreta a exceção EAPOL e o filtro de recepção da porta STA. O recebimento de EAPOL observa o filtro dirigido e a exceção configurada. Build WDK, leitor ETW, assinatura, catálogo e 29 testes passaram.
+- **v0.100.99:** interpreta a exceção EAPOL e o filtro de recepção da porta STA. Build WDK, leitor ETW, assinatura, catálogo e 29 testes passaram. A instalação selecionou o pacote com retorno 3010 e código PnP 14. A validação física aguarda o carregamento após reinício.
 - **Plano:** detecção, ativação e varredura verificadas. Associação e tráfego pela NCM865 seguem pendentes.
 - **Próxima validação:** confirmar a aplicação das duas propriedades de recepção e observar se o Windows gera a primeira resposta EAPOL. A sessão ainda requer instalação de chaves e abertura da porta controlada.
 
@@ -2023,3 +2023,5 @@ nem testado em hardware.
 **v0.100.98 — quadros na indicação de associação:** a v0.100.97 obteve `CONNECT_COMPLETE=0` e os eventos WLAN de associação e início de segurança. O host solicitou desconexão antes do TX EAPOL. A nova indicação carrega os corpos dos quadros validados, sem cabeçalhos MAC, e a instrumentação registra somente números de OID e status. As cópias são apagadas após uso. Build, leitor, pacote assinado e 29 testes passaram. [Indicação de resultado WDI](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/wdi-tlv-association-result)
 
 **v0.100.99 — políticas de recepção WDI:** a v0.100.98 registrou `0xE440001C` e `0xE4400024` com `NDIS_STATUS_NOT_SUPPORTED` durante o estabelecimento, mesmo com resultado de associação e EAPOL RX válidos. O driver agora valida as propriedades de privacidade e filtro dirigido e aplica a exceção apenas ao EAPOL unicast da estação associada. Os testes cobrem configuração vazia, tipos não suportados e limites dos TLVs. Build, leitor, assinatura, catálogo e 29 testes passaram. [Exceções de privacidade WDI](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/oid-wdi-set-privacy-exemption-list)
+
+**v0.100.99 — instalação:** o PnPUtil selecionou o pacote e retornou 3010. O dispositivo informou código 14. A coleta foi agendada para verificar enumeração e varredura após a próxima inicialização, sem registrar nomes de rede.
