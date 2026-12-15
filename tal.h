@@ -21,7 +21,6 @@ typedef struct NcmTal {
     ULONG receiveResumes;
     volatile LONG receivePeerState;
     KEVENT receivePeerDeleted;
-    KEVENT stationTxReady;
     BOOLEAN stationTxWindow;
     BOOLEAN stationTxDequeuing;
     BOOLEAN stationTxAbortPending;
@@ -50,12 +49,12 @@ NcmTalInitialize(NDIS_HANDLE adapterHandle, NDIS_HANDLE path, PNDIS_WDI_DATA_API
 VOID
 NcmTalDeinitialize(TAL_TXRX_HANDLE tal);
 
-/* Indicate one received MSDU while the worker holds receiveAccess. */
-typedef VOID (*NcmTalPeerReady)(PVOID context, const UCHAR bssid[6]);
 typedef NDIS_STATUS (*NcmTalStationSend)(PVOID context, const UCHAR *frame, ULONG bytes);
-NDIS_STATUS NcmTalIndicateReceive(NcmTal *tal, const UCHAR bssid[6], const UCHAR *frame, ULONG bytes,
-                                  NcmTalPeerReady ready, PVOID context,
-                                  NcmTalStationSend send, PVOID sendContext);
+/* The station worker owns the peer lifetime and holds receiveAccess during callbacks. */
+NDIS_STATUS NcmTalStartStation(NcmTal *tal, const UCHAR bssid[6]);
+NDIS_STATUS NcmTalStationReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes);
+VOID NcmTalServiceStationTx(NcmTal *tal, NcmTalStationSend send, PVOID sendContext);
+NDIS_STATUS NcmTalStopStation(NcmTal *tal);
 
 /* Surprise-removal signal from the adapter: fail every handler promptly. */
 VOID NcmTalMarkRemoved(TAL_TXRX_HANDLE tal);

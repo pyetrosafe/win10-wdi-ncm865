@@ -45,7 +45,7 @@ static VOID NcmConfirmStationTxAbort(NcmTal *tal)
         tal->api->TxAbortConfirm(tal->dataPathHandle);
 }
 
-static NDIS_STATUS NcmIndicateReceiveNbl(NcmTal *tal, const UCHAR *frame, ULONG bytes)
+NDIS_STATUS NcmTalStationReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes)
 {
     PNET_BUFFER_LIST nbl;
     PMDL mdl;
@@ -54,6 +54,12 @@ static NDIS_STATUS NcmIndicateReceiveNbl(NcmTal *tal, const UCHAR *frame, ULONG 
     NDIS_STATUS status = NDIS_STATUS_RESOURCES;
     KIRQL irql;
     ULONG resumes;
+
+    if (!frame || bytes < 24 || bytes > NcmTalReceiveBytes)
+        return NDIS_STATUS_INVALID_PARAMETER;
+    if (InterlockedCompareExchange(&tal->receivePeerState, NcmTalPeerActive,
+                                    NcmTalPeerActive) != NcmTalPeerActive)
+        return NDIS_STATUS_ADAPTER_NOT_READY;
     if (!ExAcquireRundownProtection(&tal->receiveAccess))
         return NDIS_STATUS_ADAPTER_NOT_READY;
     data = NdisAllocateMemoryWithTagPriority(tal->adapter, bytes, 'RmcN', NormalPoolPriority);
@@ -114,19 +120,13 @@ releaseAccess:
     return status;
 }
 
-NDIS_STATUS NcmTalIndicateReceive(NcmTal *tal, const UCHAR bssid[6], const UCHAR *frame, ULONG bytes,
-                                  NcmTalPeerReady ready, PVOID context,
-                                  NcmTalStationSend send, PVOID sendContext)
+NDIS_STATUS NcmTalStartStation(NcmTal *tal, const UCHAR bssid[6])
 {
     WDI_MAC_ADDRESS peer;
-    NDIS_STATUS status, deleted = NDIS_STATUS_FAILURE;
-    LARGE_INTEGER timeout;
     KIRQL irql;
-    ULONG txBytes;
-    BOOLEAN canWait, canSend;
 
     C_ASSERT(sizeof(peer) == 6);
-    if (!tal || !bssid || (bssid[0] & 1) || !frame || bytes < 24 || bytes > NcmTalReceiveBytes)
+    if (!tal || !bssid || (bssid[0] & 1))
         return NDIS_STATUS_INVALID_PARAMETER;
     if (InterlockedCompareExchange(&tal->removed, 0, 0))
         return NDIS_STATUS_ADAPTER_REMOVED;
@@ -139,24 +139,23 @@ NDIS_STATUS NcmTalIndicateReceive(NcmTal *tal, const UCHAR bssid[6], const UCHAR
         return NDIS_STATUS_ADAPTER_NOT_READY;
     RtlCopyMemory(&peer, bssid, sizeof(peer));
     KeAcquireSpinLock(&tal->receiveLock, &irql);
-    canWait = send && tal->api->TxDequeueIndication && tal->api->TxTransferCompleteIndication &&
+    tal->stationTxWindow = tal->api->TxDequeueIndication && tal->api->TxTransferCompleteIndication &&
               tal->api->TxSendCompleteIndication && tal->api->TxAbortConfirm &&
               !tal->stationTxDequeuing && !tal->stationTxAbortPending;
-    tal->stationTxWindow = canWait;
-    KeClearEvent(&tal->stationTxReady);
     KeReleaseSpinLock(&tal->receiveLock, irql);
     tal->api->PeerCreateIndication(tal->dataPathHandle, NcmTalStationPort, NcmTalStationPeer, peer);
-    if (ready)
-        ready(context, bssid);
-    status = NcmIndicateReceiveNbl(tal, frame, bytes);
+    return NDIS_STATUS_SUCCESS;
+}
 
-    if (canWait && status == NDIS_STATUS_SUCCESS) {
-        timeout.QuadPart = -250LL * 10000;
-        (void)KeWaitForSingleObject(&tal->stationTxReady, Executive, KernelMode, FALSE, &timeout);
-    }
+VOID NcmTalServiceStationTx(NcmTal *tal, NcmTalStationSend send, PVOID sendContext)
+{
+    KIRQL irql;
+    ULONG txBytes;
+    BOOLEAN canSend;
     KeAcquireSpinLock(&tal->receiveLock, &irql);
-    canSend = tal->stationTxWindow && !InterlockedCompareExchange(&tal->removed, 0, 0);
-    tal->stationTxWindow = FALSE;
+    canSend = send && tal->stationTxWindow && !InterlockedCompareExchange(&tal->removed, 0, 0);
+    if (!send)
+        tal->stationTxWindow = FALSE;
     txBytes = tal->stationTxBytes;
     KeReleaseSpinLock(&tal->receiveLock, irql);
     if (txBytes) {
@@ -174,6 +173,17 @@ NDIS_STATUS NcmTalIndicateReceive(NcmTal *tal, const UCHAR bssid[6], const UCHAR
         KeReleaseSpinLock(&tal->receiveLock, irql);
         NcmConfirmStationTxAbort(tal);
     }
+}
+
+NDIS_STATUS NcmTalStopStation(NcmTal *tal)
+{
+    NDIS_STATUS deleted = NDIS_STATUS_FAILURE;
+    LARGE_INTEGER timeout;
+
+    if (InterlockedCompareExchange(&tal->receivePeerState, NcmTalPeerActive,
+                                    NcmTalPeerActive) != NcmTalPeerActive)
+        return NDIS_STATUS_ADAPTER_NOT_READY;
+    NcmTalServiceStationTx(tal, NULL, NULL);
 
     KeClearEvent(&tal->receivePeerDeleted);
     InterlockedExchange(&tal->receivePeerState, NcmTalPeerDeleting);
@@ -186,7 +196,7 @@ NDIS_STATUS NcmTalIndicateReceive(NcmTal *tal, const UCHAR bssid[6], const UCHAR
         InterlockedExchange(&tal->receivePeerState,
                             deleted == NDIS_STATUS_SUCCESS ? NcmTalPeerIdle : NcmTalPeerUnavailable);
     }
-    return deleted == NDIS_STATUS_SUCCESS || deleted == NDIS_STATUS_PENDING ? status : deleted;
+    return deleted == NDIS_STATUS_PENDING ? NDIS_STATUS_SUCCESS : deleted;
 }
 
 /* TX handlers remain fail-closed until the worker carries host traffic. */
@@ -207,7 +217,6 @@ static VOID NcmTxAbort(TAL_TXRX_HANDLE ctx, WDI_PORT_ID port, WDI_PEER_ID peer,
                 tal->stationTxAbortPending = TRUE;
                 *status = NDIS_STATUS_PENDING;
             }
-            KeSetEvent(&tal->stationTxReady, IO_NO_INCREMENT, FALSE);
             KeReleaseSpinLock(&tal->receiveLock, irql);
         }
     }
@@ -285,7 +294,6 @@ static VOID NcmTakeStationTx(NcmTal *tal, WDI_PORT_ID port, WDI_PEER_ID peer, UI
     if (copied) {
         if (tal->stationTxWindow) {
             tal->stationTxBytes = bytes;
-            KeSetEvent(&tal->stationTxReady, IO_NO_INCREMENT, FALSE);
         } else {
             cancelNotify = tal->stationTxNotify;
             cancelledId = tal->stationTxId;
@@ -537,7 +545,6 @@ NcmTalInitialize(NDIS_HANDLE adapterHandle, NDIS_HANDLE path, PNDIS_WDI_DATA_API
     ExInitializeRundownProtection(&data->receiveAccess);
     KeInitializeSpinLock(&data->receiveLock);
     KeInitializeEvent(&data->receivePeerDeleted, NotificationEvent, FALSE);
-    KeInitializeEvent(&data->stationTxReady, NotificationEvent, FALSE);
     pool.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
     pool.Header.Revision = NET_BUFFER_LIST_POOL_PARAMETERS_REVISION_1;
     pool.Header.Size = NDIS_SIZEOF_NET_BUFFER_LIST_POOL_PARAMETERS_REVISION_1;

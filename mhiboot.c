@@ -5081,7 +5081,7 @@ struct NcmIpcrDiagnosticWorker {
     BOOLEAN stationExists;
     UCHAR stationMac[6];
     NcmWmiStationComplete stationComplete;
-    NcmWmiStationReceive stationReceive;
+    const NcmWmiStationDatapath *stationDatapath;
     PVOID stationContext;
     ULONG scanSequence;
     ULONG scanTimeMs;
@@ -5459,17 +5459,17 @@ static NDIS_STATUS NcmSendHostStationEapol(PVOID context, const UCHAR *packet, U
 // These buffers belong to the host after REO completion. Inspect the format
 // and protocol only; leave the consumers and refill producer unchanged.
 static ULONG NcmTraceStationReceive(NcmIpcrDiagnosticWorker *worker,
-                                   const ULONG previous[NcmReoDestinationRings], NcmStationEapolTx *tx)
+                                   ULONG previous[NcmReoDestinationRings], BOOLEAN indicate)
 {
     enum { SampleLimit = 16 };
     NcmBootResources *resources = worker->resources;
     ULONG ring, sampled = 0, valid = 0, eapol = 0, copied = 0;
-    for (ring = 0; ring < NcmReoDestinationRings && sampled < SampleLimit && !tx->inFlight; ++ring) {
+    for (ring = 0; ring < NcmReoDestinationRings && sampled < SampleLimit; ++ring) {
         NcmReoSnapshot snapshot;
         ULONG cursor = previous[ring];
         if (!NcmReadReoSnapshot(resources, ring, &snapshot) || cursor >= snapshot.words)
             continue;
-        while (cursor != snapshot.producer && sampled < SampleLimit && !tx->inFlight) {
+        while (cursor != snapshot.producer && sampled < SampleLimit) {
             uint32_t descriptor[NcmReoDestinationWords], bytes;
             ULONG i;
             int slot;
@@ -5492,10 +5492,9 @@ static ULONG NcmTraceStationReceive(NcmIpcrDiagnosticWorker *worker,
                     ++eapol;
                     if (frameBytes) {
                         ++copied;
-                        if (worker->stationReceive) {
-                            NDIS_STATUS status = worker->stationReceive(worker->stationContext,
-                                worker->stationTarget.bssid, resources->stationRxFrame, frameBytes,
-                                NcmSendHostStationEapol, tx);
+                        if (indicate) {
+                            NDIS_STATUS status = worker->stationDatapath->receive(worker->stationContext,
+                                resources->stationRxFrame, frameBytes);
                             NcmTraceWdi(NcmTraceTalReceiveIndicate, (ULONG)status, frameBytes);
                         }
                         RtlSecureZeroMemory(resources->stationRxFrame, frameBytes);
@@ -5505,10 +5504,13 @@ static ULONG NcmTraceStationReceive(NcmIpcrDiagnosticWorker *worker,
             ++sampled;
             cursor = (cursor + NcmReoDestinationWords) % snapshot.words;
         }
+        previous[ring] = cursor;
     }
-    NcmTraceWdi(NcmTraceReoReceive, valid, sampled);
-    NcmTraceWdi(NcmTraceReoEapol, eapol, valid);
-    NcmTraceWdi(NcmTraceWdiEapol, copied, eapol);
+    if (sampled) {
+        NcmTraceWdi(NcmTraceReoReceive, valid, sampled);
+        NcmTraceWdi(NcmTraceReoEapol, eapol, valid);
+        NcmTraceWdi(NcmTraceWdiEapol, copied, eapol);
+    }
     return copied;
 }
 
@@ -5680,9 +5682,66 @@ static NDIS_STATUS NcmSendHostStationEapol(PVOID context, const UCHAR *packet, U
         return NDIS_STATUS_INVALID_DATA;
     }
     tx->status = NcmSendStationEapol(worker, tx->peerId, packet, bytes, &tx->inFlight);
-    tx->sent = tx->status == STATUS_SUCCESS;
+    if (tx->status == STATUS_SUCCESS)
+        tx->sent = TRUE;
     NcmTraceWdi(NcmTraceTalSend, (ULONG)tx->status, bytes);
     return (NDIS_STATUS)tx->status;
+}
+
+static NTSTATUS NcmProbeStationEapol(NcmIpcrDiagnosticWorker *worker, ULONG peerId,
+                                     ULONG initialRx[NcmReoDestinationRings])
+{
+    const NcmWmiStationDatapath *data = worker->stationDatapath;
+    const UCHAR *bssid = worker->stationTarget.bssid;
+    ULONG received = 0;
+    ULONGLONG deadline = KeQueryInterruptTime() + 1250ULL * 10000;
+    NcmStationEapolTx tx = {0};
+    NDIS_STATUS peerStatus = data ? data->start(worker->stationContext, bssid) : NDIS_STATUS_NOT_SUPPORTED;
+    BOOLEAN peerActive = peerStatus == NDIS_STATUS_SUCCESS;
+    BOOLEAN probeSent = FALSE;
+    NTSTATUS status = STATUS_SUCCESS;
+
+    tx.worker = worker;
+    tx.peerId = peerId;
+    NcmTraceWdi(NcmTraceTalPeerStart, (ULONG)peerStatus, 0);
+    do {
+        if (KeReadStateEvent(&worker->stopEvent) ||
+            (worker->stopFlag && InterlockedCompareExchange(worker->stopFlag, 0, 0)) ||
+            InterlockedCompareExchange(worker->resources->removed, 0, 0)) {
+            status = STATUS_CANCELLED;
+            break;
+        }
+        status = NcmBootResourcesServiceIpcr(worker->resources, worker->stopFlag,
+                                             worker->dump, worker->wire);
+        if (status == STATUS_SUCCESS)
+            status = NcmBootResourcesServiceCe2(worker->resources, worker->stopFlag, worker->wire,
+                                                &worker->stats, NULL, NULL, NULL);
+        if (status != STATUS_SUCCESS)
+            break;
+        received += NcmTraceStationReceive(worker, initialRx, peerActive);
+        if (peerActive)
+            data->serviceTx(worker->stationContext, NcmSendHostStationEapol, &tx);
+        if (tx.inFlight)
+            break;
+        if (received && !tx.sent && !probeSent && KeQueryInterruptTime() + 400ULL * 10000 >= deadline) {
+            UCHAR probe[NcmEapolStartBytes];
+            int bytes = NcmDot11BuildEapolStart(probe, sizeof(probe), bssid, worker->stationMac,
+                                               (USHORT)(worker->connectionSequence * 2 + 2));
+            tx.status = bytes > 0 ? NcmSendStationEapol(worker, peerId, probe, (ULONG)bytes, &tx.inFlight)
+                                  : STATUS_INVALID_PARAMETER;
+            RtlSecureZeroMemory(probe, sizeof(probe));
+            NcmTraceWdi(NcmTraceStationTxResult, (ULONG)tx.status, tx.inFlight);
+            probeSent = TRUE;
+        }
+        if (tx.inFlight)
+            break;
+        NcmDelayMs(10);
+    } while (KeQueryInterruptTime() < deadline);
+    if (peerActive) {
+        peerStatus = data->stop(worker->stationContext);
+        NcmTraceWdi(NcmTraceTalPeerStop, (ULONG)peerStatus, 0);
+    }
+    return tx.inFlight ? tx.status : status;
 }
 
 static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
@@ -5780,27 +5839,9 @@ static NTSTATUS NcmProbeStationAssociation(NcmIpcrDiagnosticWorker *worker)
             goto failedTransport;
         attempt->exchangeStatus = status;
         if (attempt->stage == 8) {
-            NcmStationEapolTx tx = {0};
-            ULONG received;
-            tx.worker = worker;
-            tx.peerId = map.id;
-            received = NcmTraceStationReceive(worker, initialRx, &tx);
-            if (tx.inFlight) {
-                status = tx.status;
+            status = NcmProbeStationEapol(worker, map.id, initialRx);
+            if (status != STATUS_SUCCESS)
                 goto failedTransport;
-            }
-            if (received && !tx.sent) {
-                UCHAR probe[NcmEapolStartBytes];
-                BOOLEAN inFlight = FALSE;
-                int bytes = NcmDot11BuildEapolStart(probe, sizeof(probe), target->bssid,
-                    worker->stationMac, (USHORT)(worker->connectionSequence * 2 + 2));
-                status = bytes > 0 ? NcmSendStationEapol(worker, map.id, probe, (ULONG)bytes, &inFlight)
-                                   : STATUS_INVALID_PARAMETER;
-                RtlSecureZeroMemory(probe, sizeof(probe));
-                NcmTraceWdi(NcmTraceStationTxResult, (ULONG)status, inFlight);
-                if (inFlight)
-                    goto failedTransport;
-            }
             status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker,
                                            worker->dump, wire, 0x5007, down,
                                            RTL_NUMBER_OF(down), NULL);
@@ -5840,7 +5881,8 @@ NTSTATUS NcmIpcrWorkerQueueStation(NcmIpcrDiagnosticWorker *worker,
                                   NcmStationTask task, const UCHAR *mac,
                                   ULONG scanTimeMs, const NcmWdiStationTarget *target,
                                   NcmStationAttempt *attempt,
-                                  NcmWmiStationReceive receive, NcmWmiStationComplete complete, PVOID context)
+                                  const NcmWmiStationDatapath *datapath,
+                                  NcmWmiStationComplete complete, PVOID context)
 {
     KIRQL irql;
     NTSTATUS status = STATUS_DEVICE_BUSY;
@@ -5863,7 +5905,7 @@ NTSTATUS NcmIpcrWorkerQueueStation(NcmIpcrDiagnosticWorker *worker,
         worker->stationAttempt = attempt;
         worker->stationContext = context;
         worker->stationComplete = complete;
-        worker->stationReceive = receive;
+        worker->stationDatapath = datapath;
         status = STATUS_SUCCESS;
     }
     KeReleaseSpinLock(&worker->stationLock, irql);
@@ -5891,7 +5933,7 @@ static VOID NcmIpcrWorkerCompleteStation(NcmIpcrDiagnosticWorker *worker,
     complete = worker->stationComplete;
     context = worker->stationContext;
     worker->stationComplete = NULL;
-    worker->stationReceive = NULL;
+    worker->stationDatapath = NULL;
     worker->stationContext = NULL;
     worker->stationAttempt = NULL;
     RtlSecureZeroMemory(&worker->stationTarget, sizeof(worker->stationTarget));

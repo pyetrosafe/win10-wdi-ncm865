@@ -18,7 +18,7 @@ static LONG rundownReferences;
 static PNDIS_MINIPORT_WDI_DATA_HANDLERS currentHandlers;
 static BOOLEAN withholdReceive;
 static BOOLEAN peerActive, peerReady, pendingPeerDelete, peerDeleteSignaled;
-static BOOLEAN txReady, submitTx, abortWhileCopy;
+static BOOLEAN submitTx, abortWhileCopy;
 static NET_BUFFER_LIST txNbl;
 static NET_BUFFER txNb;
 static WDI_FRAME_METADATA txMetadata;
@@ -65,34 +65,28 @@ static VOID TestReleaseSpin(PKSPIN_LOCK lock, KIRQL oldIrql)
 static VOID TestInitializeEvent(PRKEVENT event, EVENT_TYPE type, BOOLEAN state)
 {
     assert(type == NotificationEvent && !state);
-    assert(event == &storage.receivePeerDeleted || event == &storage.stationTxReady);
+    assert(event == &storage.receivePeerDeleted);
 }
 
 static VOID TestClearEvent(PRKEVENT event)
 {
-    assert(event == &storage.receivePeerDeleted || event == &storage.stationTxReady);
-    if (event == &storage.stationTxReady)
-        txReady = FALSE;
-    else
-        peerDeleteSignaled = FALSE;
+    assert(event == &storage.receivePeerDeleted);
+    peerDeleteSignaled = FALSE;
 }
 
 static VOID TestSetEvent(PRKEVENT event, KPRIORITY priority, BOOLEAN wait)
 {
-    assert((event == &storage.receivePeerDeleted || event == &storage.stationTxReady) && !priority && !wait);
-    if (event == &storage.stationTxReady)
-        txReady = TRUE;
-    else
-        peerDeleteSignaled = TRUE;
+    assert(event == &storage.receivePeerDeleted && !priority && !wait);
+    peerDeleteSignaled = TRUE;
 }
 
 static NTSTATUS TestWait(PVOID event, KWAIT_REASON reason, KPROCESSOR_MODE mode,
                          BOOLEAN alertable, PLARGE_INTEGER timeout)
 {
-    assert(event == &storage.receivePeerDeleted || event == &storage.stationTxReady);
+    assert(event == &storage.receivePeerDeleted);
     assert(reason == Executive && mode == KernelMode);
     assert(!alertable && timeout && timeout->QuadPart < 0);
-    return (event == &storage.stationTxReady ? txReady : peerDeleteSignaled) ? STATUS_SUCCESS : STATUS_TIMEOUT;
+    return peerDeleteSignaled ? STATUS_SUCCESS : STATUS_TIMEOUT;
 }
 
 static NDIS_HANDLE TestAllocatePool(NDIS_HANDLE adapter, PNET_BUFFER_LIST_POOL_PARAMETERS pool)
@@ -301,6 +295,18 @@ static VOID TestConfirm(NDIS_HANDLE path)
 #define NdisGetDataBuffer TestGetTxData
 #include "tal.c"
 
+static NDIS_STATUS TestStationFrame(NcmTal *tal, const UCHAR *frame, ULONG bytes, NcmTalStationSend send)
+{
+    NDIS_STATUS status = NcmTalStartStation(tal, testPeer);
+    if (status != NDIS_STATUS_SUCCESS)
+        return status;
+    TestPeerReady(&storage, testPeer);
+    status = NcmTalStationReceive(tal, frame, bytes);
+    NcmTalServiceStationTx(tal, send, &storage);
+    assert(NcmTalStopStation(tal) == NDIS_STATUS_SUCCESS);
+    return status;
+}
+
 int main(void)
 {
     NDIS_WDI_DATA_API api = {0};
@@ -321,8 +327,7 @@ int main(void)
     api.RxFlushConfirm = TestConfirm;
     assert(NcmTalInitialize(adapter, expectedPath, &api, &tal, &handlers,
                             &extraSpace, &starts) == NDIS_STATUS_SUCCESS);
-    assert(NcmTalIndicateReceive(tal, testPeer, frame, sizeof(frame), TestPeerReady, &storage,
-                                  NULL, NULL) == NDIS_STATUS_NOT_SUPPORTED);
+    assert(TestStationFrame(tal, frame, sizeof(frame), NULL) == NDIS_STATUS_NOT_SUPPORTED);
     api.AllocateWiFiFrameMetaData = TestAllocateMetadata;
     api.FreeWiFiFrameMetaData = TestFreeMetadata;
     api.RxInorderDataIndication = TestIndicate;
@@ -339,31 +344,33 @@ int main(void)
     txMetadata.u.txMetaData.bTxCompleteRequired = TRUE;
     txMetadata.FrameID = 9;
     submitTx = TRUE;
-    assert(NcmTalIndicateReceive(tal, testPeer, frame, sizeof(frame), TestPeerReady, &storage,
-                                  TestSend, &storage) == NDIS_STATUS_SUCCESS);
+    assert(TestStationFrame(tal, frame, sizeof(frame), TestSend) == NDIS_STATUS_SUCCESS);
     assert(receiveFreed == 1 && !receiveAllocated);
     assert(txSent == 1 && !storage.stationTxBytes && !storage.stationTxFrame[0]);
     abortWhileCopy = TRUE;
-    assert(NcmTalIndicateReceive(tal, testPeer, frame, sizeof(frame), TestPeerReady, &storage,
-                                  TestSend, &storage) == NDIS_STATUS_SUCCESS);
+    assert(TestStationFrame(tal, frame, sizeof(frame), TestSend) == NDIS_STATUS_SUCCESS);
     assert(txTransferred == 2 && txSent == 2 && txAborted == 1 && txWorkerCalls == 1);
     submitTx = FALSE;
     withholdReceive = TRUE;
     pendingPeerDelete = TRUE;
-    assert(NcmTalIndicateReceive(tal, testPeer, frame, sizeof(frame), TestPeerReady, &storage,
-                                  NULL, NULL) == NDIS_STATUS_NOT_ACCEPTED);
+    assert(TestStationFrame(tal, frame, sizeof(frame), NULL) == NDIS_STATUS_NOT_ACCEPTED);
     assert(receiveFreed == 3 && rundownReferences == 0);
     failMdl = TRUE;
-    assert(NcmTalIndicateReceive(tal, testPeer, frame, sizeof(frame), TestPeerReady, &storage,
-                                  NULL, NULL) == NDIS_STATUS_RESOURCES);
+    assert(TestStationFrame(tal, frame, sizeof(frame), NULL) == NDIS_STATUS_RESOURCES);
     assert(receiveFreed == 3 && bufferFreed == 4 && !receiveAllocated);
+    failMdl = FALSE;
+    withholdReceive = FALSE;
+    assert(NcmTalStartStation(tal, testPeer) == NDIS_STATUS_SUCCESS);
+    TestPeerReady(&storage, testPeer);
+    assert(NcmTalStationReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_SUCCESS);
+    assert(NcmTalStationReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_SUCCESS);
+    assert(peerActive && receiveFreed == 5 && NcmTalStopStation(tal) == NDIS_STATUS_SUCCESS);
     handlers.RxStopHandler(tal, 0, &status);
     assert(status == NDIS_STATUS_SUCCESS && flushCalls == 0);
     handlers.RxFlushHandler(tal, 0);
     assert(flushCalls == 1);
     NcmTalMarkRemoved(tal);
-    assert(NcmTalIndicateReceive(tal, testPeer, frame, sizeof(frame), TestPeerReady, &storage,
-                                  NULL, NULL) == NDIS_STATUS_ADAPTER_REMOVED);
+    assert(TestStationFrame(tal, frame, sizeof(frame), NULL) == NDIS_STATUS_ADAPTER_REMOVED);
     handlers.RxFlushHandler(tal, WDI_PORT_ID_ADAPTER);
     assert(flushCalls == 2 && storage.rxFlushCalls == 2);
     NcmTalDeinitialize(tal);

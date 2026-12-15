@@ -17,7 +17,8 @@
 - **v0.100.92 em hardware:** Código 0, duas associações de sonda, duas indicações EAPOL recolhidas pelo WDI e dois envios de sonda confirmados pelo firmware. Ambas as limpezas passaram. A interface permaneceu desconectada.
 - **v0.100.93 em hardware:** Código 0, varredura e duas associações de sonda. WDI respondeu `NDIS_STATUS_PAUSED` à recepção quando o quadro foi classificado pelo peer, antes da notificação de associação.
 - **v0.100.94 em hardware:** Código 0, varredura, associação física e indicação RX do peer com status zero após o `ASSOCIATION_RESULT`. A porta de dados continuou sem autorização e a sonda encerrou a conexão.
-- **v0.100.95:** o TAL pode recolher um EAPOL de TX do host durante a sonda e repassá-lo ao worker. Valida o quadro e endereços da sessão, confirma o consumo ao WDI e testa cancelamento durante a transferência. Build WDK, leitor ETW, assinatura, catálogo e 29 testes passaram.
+- **v0.100.95 em hardware:** Código 0, varredura, associação física, RX via TAL e envio de sonda via TCL confirmados. O WDI não forneceu um EAPOL de TX durante a janela de teste de 250 ms. A interface permaneceu desconectada.
+- **v0.100.96:** mantém o mesmo peer WDI por toda a janela de observação, amostra novas conclusões RX e trata TX em passagens do worker. Build WDK, leitor ETW, assinatura, catálogo e 29 testes passaram.
 - **Plano:** detecção, ativação e varredura verificadas. Associação e tráfego pela NCM865 seguem pendentes.
 - **Próxima validação:** ligar os buffers do TAL ao fluxo EAPOL do Windows e interpretar as duas fontes de conclusão WBM. Manter a associação exige instalação de chaves e autorização do peer.
 
@@ -2011,3 +2012,5 @@ nem testado em hardware.
 **v0.100.94 — associação física no WDI:** a versão anterior recebeu `NDIS_STATUS_PAUSED` nas duas indicações para o peer. Após o registro do peer, a nova sonda indica `ASSOCIATION_RESULT` apenas para a associação 802.11 que chegou ao estágio operacional no firmware. O status de autorização continua zero e o resultado final da tarefa de sonda continua sendo falha porque o vdev é encerrado. Build, pacote assinado e 29 testes passaram. [Parâmetros do resultado de associação](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/wdi-tlv-association-result-parameters)
 
 **v0.100.95 — saída EAPOL do host:** a v0.100.94 confirmou em hardware a indicação RX do peer após o resultado de associação. A nova versão recolhe no máximo um EAPOL de TX na janela da sonda. O TAL retorna o NBL ao WDI, e o worker valida o quadro e usa o TCL/WBM para a saída. O mock confirma a ordem de transferência, conclusão e cancelamento. Build, leitor ETW, pacote assinado e 29 testes passaram. [Contrato de transmissão WDI](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/wdi-tx-path)
+
+**v0.100.96 — ciclo da estação no TAL:** a versão anterior aceitou RX em hardware, mas a janela de 250 ms não registrou TX de EAPOL do Windows. A nova sonda registra um único peer, atende CE2, IPCR, RX e TX em passagens durante 1250 ms e encerra o peer ao final. O mock cobre dois quadros RX no mesmo peer. Build, leitor, pacote assinado e 29 testes passaram.

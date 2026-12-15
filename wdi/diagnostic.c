@@ -1185,27 +1185,67 @@ static VOID NcmWdiStationPeerReady(PVOID context, const UCHAR bssid[6])
     NcmWdiIndicateAssocResult(adapter, port, bssid, 0, FALSE);
 }
 
-static NDIS_STATUS NcmWdiIndicateStationReceive(PVOID context, const UCHAR bssid[6],
-                                               const UCHAR *frame, ULONG bytes,
-                                               NcmWmiStationSend send, PVOID sendContext)
+static NcmTal *NcmReferenceStationTal(NcmAdapter *adapter, BOOLEAN stopping)
 {
-    NcmAdapter *adapter = context;
     NcmTal *tal;
     KIRQL irql;
-    NDIS_STATUS status;
 
     KeAcquireSpinLock(&adapter->portLock, &irql);
     tal = adapter->tal;
-    if (adapter->portClosing || !tal || !ExAcquireRundownProtection(&tal->receiveAccess)) {
-        KeReleaseSpinLock(&adapter->portLock, irql);
-        return NDIS_STATUS_ADAPTER_NOT_READY;
-    }
+    if ((!stopping && adapter->portClosing) || !tal || !ExAcquireRundownProtection(&tal->receiveAccess))
+        tal = NULL;
     KeReleaseSpinLock(&adapter->portLock, irql);
-    status = NcmTalIndicateReceive(tal, bssid, frame, bytes, NcmWdiStationPeerReady, adapter,
-                                   send, sendContext);
+    return tal;
+}
+
+static NDIS_STATUS NcmWdiStationDatapathStart(PVOID context, const UCHAR bssid[6])
+{
+    NcmTal *tal = NcmReferenceStationTal(context, FALSE);
+    NDIS_STATUS status;
+    if (!tal)
+        return NDIS_STATUS_ADAPTER_NOT_READY;
+    status = NcmTalStartStation(tal, bssid);
+    if (status == NDIS_STATUS_SUCCESS)
+        NcmWdiStationPeerReady(context, bssid);
     ExReleaseRundownProtection(&tal->receiveAccess);
     return status;
 }
+
+static NDIS_STATUS NcmWdiStationDatapathReceive(PVOID context, const UCHAR *frame, ULONG bytes)
+{
+    NcmTal *tal = NcmReferenceStationTal(context, FALSE);
+    NDIS_STATUS status;
+    if (!tal)
+        return NDIS_STATUS_ADAPTER_NOT_READY;
+    status = NcmTalStationReceive(tal, frame, bytes);
+    ExReleaseRundownProtection(&tal->receiveAccess);
+    return status;
+}
+
+static VOID NcmWdiStationDatapathServiceTx(PVOID context, NcmWmiStationSend send, PVOID sendContext)
+{
+    NcmTal *tal = NcmReferenceStationTal(context, FALSE);
+    if (tal) {
+        NcmTalServiceStationTx(tal, send, sendContext);
+        ExReleaseRundownProtection(&tal->receiveAccess);
+    }
+}
+
+static NDIS_STATUS NcmWdiStationDatapathStop(PVOID context)
+{
+    NcmTal *tal = NcmReferenceStationTal(context, TRUE);
+    NDIS_STATUS status;
+    if (!tal)
+        return NDIS_STATUS_ADAPTER_NOT_READY;
+    status = NcmTalStopStation(tal);
+    ExReleaseRundownProtection(&tal->receiveAccess);
+    return status;
+}
+
+static const NcmWmiStationDatapath NcmWdiStationDatapath = {
+    NcmWdiStationDatapathStart, NcmWdiStationDatapathReceive,
+    NcmWdiStationDatapathServiceTx, NcmWdiStationDatapathStop
+};
 
 static NDIS_STATUS NcmWdiQueueStation(NcmAdapter *adapter, NcmStationTask task,
                                       const WDI_MESSAGE_HEADER *header,
@@ -1236,7 +1276,7 @@ static NDIS_STATUS NcmWdiQueueStation(NcmAdapter *adapter, NcmStationTask task,
     }
     status = NcmIpcrWorkerQueueStation(adapter->session->worker, task, mac,
                                       scanTimeMs, target, &adapter->stationAttempt,
-                                      task == NcmStationConnect ? NcmWdiIndicateStationReceive : NULL,
+                                      task == NcmStationConnect ? &NcmWdiStationDatapath : NULL,
                                       NcmWdiStationComplete, adapter);
     if (status != STATUS_SUCCESS) {
         adapter->portTaskPending = FALSE;

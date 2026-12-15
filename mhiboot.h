@@ -35,7 +35,9 @@ typedef enum {
     NcmTraceStationTxPrepare,
     NcmTraceTalReceivePrepare,
     NcmTraceTalReceiveIndicate,
-    NcmTraceTalSend
+    NcmTraceTalSend,
+    NcmTraceTalPeerStart,
+    NcmTraceTalPeerStop
 } NcmWdiTraceEvent;
 
 // Scalar diagnostics only. Never pass an SSID, MAC, or packet buffer.
@@ -658,8 +660,12 @@ NTSTATUS NcmIpcrWorkerStart(NcmBootResources *resources, volatile LONG *stopFlag
                             NcmIpcrDiagnosticWorker **result);
 typedef VOID (*NcmWmiStationComplete)(PVOID context, NTSTATUS status);
 typedef NDIS_STATUS (*NcmWmiStationSend)(PVOID context, const UCHAR *frame, ULONG bytes);
-typedef NDIS_STATUS (*NcmWmiStationReceive)(PVOID context, const UCHAR bssid[6], const UCHAR *frame, ULONG bytes,
-                                           NcmWmiStationSend send, PVOID sendContext);
+typedef struct {
+    NDIS_STATUS (*start)(PVOID context, const UCHAR bssid[6]);
+    NDIS_STATUS (*receive)(PVOID context, const UCHAR *frame, ULONG bytes);
+    VOID (*serviceTx)(PVOID context, NcmWmiStationSend send, PVOID sendContext);
+    NDIS_STATUS (*stop)(PVOID context);
+} NcmWmiStationDatapath;
 typedef enum {
     NcmStationCreate,
     NcmStationDelete,
@@ -681,7 +687,8 @@ NTSTATUS NcmIpcrWorkerQueueStation(NcmIpcrDiagnosticWorker *worker,
                                   NcmStationTask task, const UCHAR *mac,
                                   ULONG scanTimeMs, const NcmWdiStationTarget *target,
                                   NcmStationAttempt *attempt,
-                                  NcmWmiStationReceive receive, NcmWmiStationComplete complete, PVOID context);
+                                  const NcmWmiStationDatapath *datapath,
+                                  NcmWmiStationComplete complete, PVOID context);
 _IRQL_requires_max_(DISPATCH_LEVEL)
 VOID NcmIpcrWorkerAbortScan(NcmIpcrDiagnosticWorker *worker);
 // Nonblocking: STATUS_PENDING means running; STATUS_SUCCESS means *workerStatus
