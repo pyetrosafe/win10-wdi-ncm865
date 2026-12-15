@@ -42,7 +42,9 @@ typedef enum {
     NcmTraceStationOid,
     NcmTraceStationRxPolicy,
     NcmTraceTalTxDescriptors,
-    NcmTraceTalTxCallbacks
+    NcmTraceTalTxCallbacks,
+    NcmTraceStationKey,
+    NcmTraceStationKeyRequest
 } NcmWdiTraceEvent;
 
 // Scalar diagnostics only. Never pass an SSID, MAC, or packet buffer.
@@ -702,6 +704,9 @@ NTSTATUS NcmIpcrWorkerQueueStation(NcmIpcrDiagnosticWorker *worker,
                                   NcmWmiStationComplete complete, PVOID context);
 _IRQL_requires_max_(DISPATCH_LEVEL)
 VOID NcmIpcrWorkerAbortScan(NcmIpcrDiagnosticWorker *worker);
+NTSTATUS NcmIpcrWorkerQueueKeys(NcmIpcrDiagnosticWorker *worker, const NcmWdiCcmpKeys *keys,
+                               NcmWmiStationComplete complete, PVOID context);
+VOID NcmIpcrWorkerCancelKeys(NcmIpcrDiagnosticWorker *worker);
 // Nonblocking: STATUS_PENDING means running; STATUS_SUCCESS means *workerStatus
 // is the completed thread's result. Caller serializes this with StopAndJoin.
 _IRQL_requires_(PASSIVE_LEVEL)

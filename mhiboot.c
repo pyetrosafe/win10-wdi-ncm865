@@ -5068,6 +5068,8 @@ typedef struct {
     ULONG peerId;
     ULONG rxCursor[NcmReoDestinationRings];
     UCHAR bssid[6];
+    ULONG installedKeys;
+    NcmWdiCcmpKey keys[5]; /* PTK and the four GTK indices */
 } NcmStationLink;
 
 struct NcmIpcrDiagnosticWorker {
@@ -5097,6 +5099,10 @@ struct NcmIpcrDiagnosticWorker {
     UCHAR stationAssocResponse[NcmWdiAssocBodyMax];
     ULONG stationAssocRequestBytes;
     ULONG stationAssocResponseBytes;
+    NcmWdiCcmpKeys stationKeys;
+    NcmWmiStationComplete stationKeysComplete;
+    PVOID stationKeysContext;
+    volatile LONG stationKeysCancelled;
     PVOID stationContext;
     ULONG scanSequence;
     ULONG scanTimeMs;
@@ -5793,6 +5799,134 @@ static NTSTATUS NcmMaintainStationLink(NcmIpcrDiagnosticWorker *worker)
     return STATUS_SUCCESS;
 }
 
+typedef struct {
+    const UCHAR *peer;
+    ULONG index;
+    ULONG flags;
+    uint32_t status;
+} NcmStationKeyReply;
+
+static BOOLEAN NcmMatchStationKey(PVOID context, const UCHAR *frame, ULONG bytes, UCHAR endpoint)
+{
+    NcmStationKeyReply *key = context;
+    return NcmWmiMatchCcmpKey(frame, bytes, endpoint, key->peer, key->index, key->flags, &key->status) == 0;
+}
+
+static VOID NcmIpcrWorkerCompleteKeys(NcmIpcrDiagnosticWorker *worker, NTSTATUS status)
+{
+    KIRQL irql;
+    NcmWmiStationComplete complete;
+    PVOID context;
+    KeAcquireSpinLock(&worker->stationLock, &irql);
+    complete = worker->stationKeysComplete;
+    context = worker->stationKeysContext;
+    worker->stationKeysComplete = NULL;
+    worker->stationKeysContext = NULL;
+    InterlockedExchange(&worker->stationKeysCancelled, 0);
+    RtlSecureZeroMemory(&worker->stationKeys, sizeof(worker->stationKeys));
+    KeReleaseSpinLock(&worker->stationLock, irql);
+    if (complete)
+        complete(context, status);
+}
+
+static NTSTATUS NcmIpcrWorkerServiceKeys(NcmIpcrDiagnosticWorker *worker)
+{
+    static const UCHAR broadcast[6] = {255, 255, 255, 255, 255, 255};
+    NcmStationLink *link = &worker->link;
+    KIRQL irql;
+    ULONG i;
+    BOOLEAN pending;
+    NTSTATUS status = STATUS_SUCCESS, transport = STATUS_SUCCESS;
+
+    KeAcquireSpinLock(&worker->stationLock, &irql);
+    pending = worker->stationKeysComplete != NULL;
+    KeReleaseSpinLock(&worker->stationLock, irql);
+    if (!pending)
+        return STATUS_SUCCESS;
+    if (!link->datapath) {
+        NcmIpcrWorkerCompleteKeys(worker, STATUS_INVALID_DEVICE_STATE);
+        return STATUS_SUCCESS;
+    }
+    for (i = 0; i < worker->stationKeys.count; ++i) {
+        const NcmWdiCcmpKey *key = &worker->stationKeys.keys[i];
+        if (key->hasPeer && RtlCompareMemory(key->peer, link->bssid, sizeof(link->bssid)) != sizeof(link->bssid) &&
+            !(key->group && RtlCompareMemory(key->peer, broadcast, sizeof(broadcast)) == sizeof(broadcast))) {
+            NcmIpcrWorkerCompleteKeys(worker, STATUS_INVALID_PARAMETER);
+            return STATUS_SUCCESS;
+        }
+    }
+    for (i = 0; i < worker->stationKeys.count; ++i) {
+        const NcmWdiCcmpKey *key = &worker->stationKeys.keys[i];
+        ULONG slot = key->group ? key->index + 1 : 0;
+        uint32_t command[NcmInstallCcmpWords];
+        NcmStationKeyReply keyReply = {link->bssid, key->index, key->group, MAXULONG};
+        NcmWmiRuntimeReply reply = {0};
+
+        if (InterlockedCompareExchange(&worker->stationKeysCancelled, 0, 0)) {
+            status = STATUS_CANCELLED;
+            break;
+        }
+        if ((link->installedKeys & (1u << slot)) &&
+            RtlCompareMemory(link->keys[slot].material, key->material, NcmCcmpKeyBytes) == NcmCcmpKeyBytes) {
+            if (link->keys[slot].receiveSequence == key->receiveSequence)
+                continue; /* Repeated delivery must not reset the replay counter. */
+            status = STATUS_INVALID_PARAMETER;
+            break;
+        }
+        if (NcmWmiBuildCcmpKey(command, RTL_NUMBER_OF(command), link->bssid, key->index,
+                                key->group, key->receiveSequence, key->material)) {
+            status = STATUS_INVALID_PARAMETER;
+            break;
+        }
+        reply.match = NcmMatchStationKey;
+        reply.context = &keyReply;
+        transport = NcmWmiRuntimeCommand(worker->resources, worker->stopFlag, worker,
+                                        worker->dump, worker->wire, 0x5009, command,
+                                        RTL_NUMBER_OF(command), &reply);
+        RtlSecureZeroMemory(command, sizeof(command));
+        NcmTraceWdi(NcmTraceStationKey, (ULONG)transport, keyReply.status);
+        if (transport != STATUS_SUCCESS || keyReply.status) {
+            status = transport == STATUS_SUCCESS ? STATUS_DEVICE_CONFIGURATION_ERROR : transport;
+            break;
+        }
+        link->keys[slot] = *key;
+        link->installedKeys |= 1u << slot;
+    }
+    if (InterlockedCompareExchange(&worker->stationKeysCancelled, 0, 0))
+        status = STATUS_CANCELLED;
+    NcmIpcrWorkerCompleteKeys(worker, status);
+    return transport;
+}
+
+NTSTATUS NcmIpcrWorkerQueueKeys(NcmIpcrDiagnosticWorker *worker, const NcmWdiCcmpKeys *keys,
+                               NcmWmiStationComplete complete, PVOID context)
+{
+    KIRQL irql;
+    NTSTATUS status = STATUS_DEVICE_BUSY;
+    if (!worker || !keys || !keys->count || keys->count > NcmWdiMaxCcmpKeys || !complete)
+        return STATUS_INVALID_PARAMETER;
+    KeAcquireSpinLock(&worker->stationLock, &irql);
+    if (worker->stationStopped || KeReadStateEvent(&worker->stopEvent)) {
+        status = STATUS_DEVICE_NOT_READY;
+    } else if (!worker->stationKeysComplete) {
+        worker->stationKeys = *keys;
+        worker->stationKeysContext = context;
+        worker->stationKeysComplete = complete;
+        status = STATUS_SUCCESS;
+    }
+    KeReleaseSpinLock(&worker->stationLock, irql);
+    return status;
+}
+
+VOID NcmIpcrWorkerCancelKeys(NcmIpcrDiagnosticWorker *worker)
+{
+    KIRQL irql;
+    KeAcquireSpinLock(&worker->stationLock, &irql);
+    if (worker->stationKeysComplete)
+        InterlockedExchange(&worker->stationKeysCancelled, 1);
+    KeReleaseSpinLock(&worker->stationLock, irql);
+}
+
 static NTSTATUS NcmAssociateStation(NcmIpcrDiagnosticWorker *worker)
 {
     NcmBootResources *resources = worker->resources;
@@ -6146,6 +6280,9 @@ static VOID NcmIpcrDiagnosticThread(PVOID context)
         status = NcmMaintainStationLink(worker);
         if (status != STATUS_SUCCESS)
             break;
+        status = NcmIpcrWorkerServiceKeys(worker);
+        if (status != STATUS_SUCCESS)
+            break;
         status = KeWaitForSingleObject(&worker->stopEvent, Executive, KernelMode,
                                        FALSE, &interval);
         if (status == STATUS_SUCCESS)
@@ -6156,6 +6293,7 @@ static VOID NcmIpcrDiagnosticThread(PVOID context)
     (void)NcmCloseStationLink(worker, NcmStationDisassociatedByReset, FALSE);
     NcmIpcrWorkerCompleteStation(worker, status == STATUS_SUCCESS
                                   ? STATUS_CANCELLED : status, TRUE);
+    NcmIpcrWorkerCompleteKeys(worker, status == STATUS_SUCCESS ? STATUS_CANCELLED : status);
     worker->status = status;
     // The completion callback is the final access to caller-owned objects
     // (for example rundown protection) and runs exactly once, before the

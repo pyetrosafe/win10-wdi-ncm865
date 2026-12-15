@@ -114,6 +114,7 @@ typedef struct {
     BOOLEAN stationAssocReported;
     volatile LONG stationRxFilter;
     volatile LONG stationEapolExempt;
+    PNDIS_OID_REQUEST stationKeyRequest;
     TAL_TXRX_HANDLE tal;
     UCHAR mac[6]; /* per-boot locally administered; never persisted */
 } NcmAdapter;
@@ -1869,6 +1870,85 @@ static NDIS_STATUS NcmWdiSetStationRxPolicy(NcmAdapter *adapter, PNDIS_OID_REQUE
     return NDIS_STATUS_SUCCESS;
 }
 
+static VOID NcmWdiCompleteCipherKeys(PVOID context, NTSTATUS status)
+{
+    NcmAdapter *adapter = context;
+    PNDIS_OID_REQUEST request;
+    KIRQL irql;
+    NDIS_STATUS result;
+    KeAcquireSpinLock(&adapter->portLock, &irql);
+    request = adapter->stationKeyRequest;
+    adapter->stationKeyRequest = NULL;
+    if (adapter->portClosing)
+        status = STATUS_CANCELLED;
+    KeReleaseSpinLock(&adapter->portLock, irql);
+    if (!request)
+        return;
+    result = status == STATUS_CANCELLED ? NDIS_STATUS_REQUEST_ABORTED : (NDIS_STATUS)status;
+    if (status == STATUS_SUCCESS) {
+        WDI_MESSAGE_HEADER header;
+        PUCHAR buffer = request->DATA.METHOD_INFORMATION.InformationBuffer;
+        RtlCopyMemory(&header, buffer, sizeof(header));
+        header.Status = NDIS_STATUS_SUCCESS;
+        RtlCopyMemory(buffer, &header, sizeof(header));
+        request->DATA.METHOD_INFORMATION.BytesRead = request->DATA.METHOD_INFORMATION.InputBufferLength;
+        request->DATA.METHOD_INFORMATION.BytesWritten = sizeof(header);
+    }
+    NdisMOidRequestComplete(adapter->handle, request, result);
+}
+
+static NDIS_STATUS NcmWdiSetCipherKeys(NcmAdapter *adapter, PNDIS_OID_REQUEST request)
+{
+    WDI_MESSAGE_HEADER header;
+    NcmWdiCcmpKeys keys;
+    const UCHAR *buffer = request->DATA.METHOD_INFORMATION.InformationBuffer;
+    ULONG input = request->DATA.METHOD_INFORMATION.InputBufferLength;
+    KIRQL irql;
+    NTSTATUS status = STATUS_INVALID_DEVICE_STATE;
+
+    request->DATA.METHOD_INFORMATION.BytesRead = 0;
+    request->DATA.METHOD_INFORMATION.BytesWritten = 0;
+    request->DATA.METHOD_INFORMATION.BytesNeeded = 0;
+    if (!buffer || input <= sizeof(header))
+        return NDIS_STATUS_INVALID_LENGTH;
+    if (request->DATA.METHOD_INFORMATION.OutputBufferLength < sizeof(header)) {
+        request->DATA.METHOD_INFORMATION.BytesNeeded = sizeof(header);
+        return NDIS_STATUS_BUFFER_TOO_SHORT;
+    }
+    RtlCopyMemory(&header, buffer, sizeof(header));
+    if (header.PortId != 0)
+        return NDIS_STATUS_INVALID_PARAMETER;
+    if (NcmWdiParseCcmpKeys(buffer + sizeof(header), input - sizeof(header), &keys)) {
+        RtlSecureZeroMemory(&keys, sizeof(keys));
+        NcmTraceWdi(NcmTraceStationKeyRequest, (ULONG)NDIS_STATUS_NOT_SUPPORTED, input - sizeof(header));
+        return NDIS_STATUS_NOT_SUPPORTED;
+    }
+    KeAcquireSpinLock(&adapter->portLock, &irql);
+    if (adapter->session && adapter->session->worker && adapter->portActive &&
+        !adapter->portClosing && !adapter->stationKeyRequest) {
+        adapter->stationKeyRequest = request;
+        status = NcmIpcrWorkerQueueKeys(adapter->session->worker, &keys, NcmWdiCompleteCipherKeys, adapter);
+        if (status != STATUS_SUCCESS)
+            adapter->stationKeyRequest = NULL;
+    }
+    KeReleaseSpinLock(&adapter->portLock, irql);
+    NcmTraceWdi(NcmTraceStationKeyRequest, (ULONG)status, keys.count);
+    RtlSecureZeroMemory(&keys, sizeof(keys));
+    return status == STATUS_SUCCESS ? NDIS_STATUS_PENDING : (NDIS_STATUS)status;
+}
+
+static MINIPORT_CANCEL_OID_REQUEST NcmCancelOidRequest;
+static VOID NcmCancelOidRequest(NDIS_HANDLE context, PVOID requestId)
+{
+    NcmAdapter *adapter = context;
+    KIRQL irql;
+    KeAcquireSpinLock(&adapter->portLock, &irql);
+    if (adapter->stationKeyRequest && adapter->stationKeyRequest->RequestId == requestId &&
+        adapter->session && adapter->session->worker)
+        NcmIpcrWorkerCancelKeys(adapter->session->worker);
+    KeReleaseSpinLock(&adapter->portLock, irql);
+}
+
 static NDIS_STATUS NcmHandleOid(NcmAdapter *adapter, PNDIS_OID_REQUEST request)
 {
     WDI_MESSAGE_HEADER header;
@@ -1901,6 +1981,9 @@ static NDIS_STATUS NcmHandleOid(NcmAdapter *adapter, PNDIS_OID_REQUEST request)
          request->DATA.METHOD_INFORMATION.Oid == OID_WDI_SET_RECEIVE_PACKET_FILTER))
         return NcmWdiSetStationRxPolicy(adapter, request,
             request->DATA.METHOD_INFORMATION.Oid == OID_WDI_SET_PRIVACY_EXEMPTION_LIST);
+    if (request->RequestType == NdisRequestMethod &&
+        request->DATA.METHOD_INFORMATION.Oid == OID_WDI_SET_ADD_CIPHER_KEYS)
+        return NcmWdiSetCipherKeys(adapter, request);
     if (request->RequestType == NdisRequestMethod &&
         request->DATA.METHOD_INFORMATION.Oid == OID_WDI_ABORT_TASK)
         return NcmWdiAbortTask(adapter, request);
@@ -2059,6 +2142,7 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING path)
     miniport.MinorNdisVersion = 80;
     miniport.MajorDriverVersion = 1;
     miniport.OidRequestHandler = NcmOid;
+    miniport.CancelOidRequestHandler = NcmCancelOidRequest;
     miniport.UnloadHandler = NcmUnload;
     miniport.DevicePnPEventNotifyHandler = NcmPnp;
 

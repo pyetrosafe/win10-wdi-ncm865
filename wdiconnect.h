@@ -72,4 +72,22 @@ enum { NcmWdiRxDirected = 1, NcmWdiRxNativeData = 0x00010000,
        NcmWdiRxBroadcastManagement = 0x00040000 };
 int NcmWdiParseStationPrivacy(const uint8_t *tlv, uint32_t bytes, uint32_t *eapolExempt);
 int NcmWdiParseStationFilter(const uint8_t *tlv, uint32_t bytes, uint32_t *mask);
+
+enum { NcmCcmpKeyBytes = 16, NcmWdiMaxCcmpKeys = 2 };
+typedef struct {
+    uint8_t peer[6];
+    uint8_t hasPeer;
+    uint8_t group;
+    uint32_t index;
+    uint64_t receiveSequence;
+    uint8_t material[NcmCcmpKeyBytes];
+} NcmWdiCcmpKey;
+
+typedef struct {
+    uint32_t count;
+    NcmWdiCcmpKey keys[NcmWdiMaxCcmpKeys];
+} NcmWdiCcmpKeys;
+
+/* Caller must erase the output on success and on failure. */
+int NcmWdiParseCcmpKeys(const uint8_t *tlvs, uint32_t bytes, NcmWdiCcmpKeys *keys);
 #endif

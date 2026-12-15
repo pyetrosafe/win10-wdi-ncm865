@@ -59,6 +59,27 @@ int main(void)
     event[20] ^= 1;
     assert(NcmWmiMatchPeerAssocConf(event, sizeof(event), 2, 3, mac) != 0);
 
+    {
+        const uint8_t fixture[16] = {1, 2, 3, 4};
+        uint32_t command[NcmInstallCcmpWords], status;
+        uint8_t complete[40] = {2, 0, 32, 0};
+        assert(!NcmWmiBuildCcmpKey(command, NcmInstallCcmpWords, mac, 1, 1,
+                                    UINT64_C(0x010203040506), fixture));
+        assert(command[0] == 0x00600064 && command[1] == 0 && command[4] == 1 && command[5] == 1);
+        assert(command[6] == 4 && command[7] == 0x03040506 && command[8] == 0x0102);
+        assert(command[21] == 16 && command[26] == 0x00110010 && command[27] == 0x04030201);
+        assert(NcmWmiBuildCcmpKey(command, NcmInstallCcmpWords, mac, 1, 1, UINT64_C(1) << 48, fixture));
+        PutLe32(complete + 8, 0x5003);
+        PutLe32(complete + 12, 0x002a0018);
+        memcpy(complete + 20, mac, 6);
+        PutLe32(complete + 28, 1);
+        PutLe32(complete + 32, 1);
+        PutLe32(complete + 36, 3);
+        assert(!NcmWmiMatchCcmpKey(complete, sizeof(complete), 2, mac, 1, 1, &status) && status == 3);
+        assert(NcmWmiMatchCcmpKey(complete, sizeof(complete), 2, mac, 2, 1, &status));
+        assert(NcmWmiMatchCcmpKey(complete, sizeof(complete) - 1, 2, mac, 1, 1, &status));
+    }
+
     puts("WMI connection tests passed");
     return 0;
 }

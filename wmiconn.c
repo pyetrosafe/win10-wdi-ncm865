@@ -97,3 +97,45 @@ int NcmWmiMatchPeerAssocConf(const uint8_t *frame, uint32_t bytes,
         return -1;
     return 0;
 }
+
+int NcmWmiBuildCcmpKey(uint32_t *out, uint32_t words, const uint8_t mac[6], uint32_t index,
+                      uint32_t flags, uint64_t receiveSequence, const uint8_t key[16])
+{
+    uint32_t i;
+    if (!out || words < NcmInstallCcmpWords || !ValidMac(mac) || !key || index > 3 ||
+        flags > 1 || receiveSequence >> 48)
+        return -1;
+    for (i = 0; i < NcmInstallCcmpWords; ++i) out[i] = 0;
+    out[0] = 0x00600064;
+    out[2] = MacLow(mac);
+    out[3] = MacHigh(mac);
+    out[4] = index;
+    out[5] = flags;
+    out[6] = 4; /* WMI_CIPHER_AES_CCM */
+    out[7] = (uint32_t)receiveSequence;
+    out[8] = (uint32_t)(receiveSequence >> 32);
+    out[21] = 16;
+    out[26] = 0x00110010;
+    for (i = 0; i < 4; ++i) out[27 + i] = Le32(key + 4 * i);
+    return 0;
+}
+
+int NcmWmiMatchCcmpKey(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
+                      const uint8_t mac[6], uint32_t index, uint32_t flags, uint32_t *status)
+{
+    uint32_t payload, trailer, header;
+    if (!frame || !endpoint || !status || !ValidMac(mac) || bytes < 40 || frame[0] != endpoint ||
+        (Le32(frame + 8) & 0xffffff) != 0x5003)
+        return -1;
+    payload = Le32(frame) >> 16;
+    trailer = (frame[1] & 2) ? frame[4] : 0;
+    if (payload < 32 || payload > bytes - 8 || trailer > payload - 32)
+        return -1;
+    header = Le32(frame + 12);
+    if ((header >> 16) != 0x2a || (header & 0xffff) < 24 || (header & 0xffff) > payload - trailer - 8 ||
+        Le32(frame + 16) || Le32(frame + 20) != MacLow(mac) || (Le32(frame + 24) & 0xffff) != MacHigh(mac) ||
+        Le32(frame + 28) != index || Le32(frame + 32) != flags)
+        return -1;
+    *status = Le32(frame + 36);
+    return 0;
+}
