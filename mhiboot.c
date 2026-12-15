@@ -5929,7 +5929,8 @@ static NTSTATUS NcmCloseStationLink(NcmIpcrDiagnosticWorker *worker, ULONG reaso
     link->datapath->disconnected(link->context, link->bssid, reason);
     RtlSecureZeroMemory(link, sizeof(*link));
     NcmTraceWdi(NcmTraceStationLinkClosed, (ULONG)status, reason);
-    if (status == STATUS_SUCCESS && firmwareCanStop && peerStatus != NDIS_STATUS_SUCCESS)
+    if (status == STATUS_SUCCESS && firmwareCanStop && peerStatus != NDIS_STATUS_SUCCESS &&
+        peerStatus != NDIS_STATUS_PENDING)
         status = STATUS_DEVICE_NOT_READY;
     return status;
 }

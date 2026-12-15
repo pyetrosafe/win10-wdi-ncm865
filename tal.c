@@ -1,7 +1,7 @@
 #include "tal.h"
 
 enum { NcmTalReceiveBytes = 2304, NcmTalStationPort = 0, NcmTalStationPeer = 1 };
-enum { NcmTalPeerIdle, NcmTalPeerActive, NcmTalPeerDeleting, NcmTalPeerUnavailable };
+enum { NcmTalPeerIdle, NcmTalPeerActive, NcmTalPeerDeleting };
 
 static VOID NcmFreeReceive(NcmTal *tal, PNET_BUFFER_LIST nbl)
 {
@@ -216,25 +216,18 @@ VOID NcmTalServiceStationTx(NcmTal *tal, NcmTalStationSend send, PVOID sendConte
 NDIS_STATUS NcmTalStopStation(NcmTal *tal)
 {
     NDIS_STATUS deleted = NDIS_STATUS_FAILURE;
-    LARGE_INTEGER timeout;
 
-    if (InterlockedCompareExchange(&tal->receivePeerState, NcmTalPeerActive,
+    if (InterlockedCompareExchange(&tal->receivePeerState, NcmTalPeerDeleting,
                                     NcmTalPeerActive) != NcmTalPeerActive)
         return NDIS_STATUS_ADAPTER_NOT_READY;
     NcmTalServiceStationTx(tal, NULL, NULL);
-
-    KeClearEvent(&tal->receivePeerDeleted);
-    InterlockedExchange(&tal->receivePeerState, NcmTalPeerDeleting);
     tal->api->PeerDeleteIndication(tal->dataPathHandle, NcmTalStationPort, NcmTalStationPeer, &deleted);
-    if (deleted == NDIS_STATUS_PENDING) {
-        timeout.QuadPart = -500LL * 10000;
-        if (KeWaitForSingleObject(&tal->receivePeerDeleted, Executive, KernelMode, FALSE, &timeout) != STATUS_SUCCESS)
-            return NDIS_STATUS_ADAPTER_NOT_READY;
-    } else {
-        InterlockedExchange(&tal->receivePeerState,
-                            deleted == NDIS_STATUS_SUCCESS ? NcmTalPeerIdle : NcmTalPeerUnavailable);
-    }
-    return deleted == NDIS_STATUS_PENDING ? NDIS_STATUS_SUCCESS : deleted;
+    if (deleted == NDIS_STATUS_SUCCESS)
+        InterlockedCompareExchange(&tal->receivePeerState, NcmTalPeerIdle, NcmTalPeerDeleting);
+    // The firmware worker may finish the disconnect while WDI drains its peer.
+    // The peer ID remains reserved until Windows confirms the deletion.
+    return InterlockedCompareExchange(&tal->receivePeerState, NcmTalPeerIdle, NcmTalPeerIdle)
+        == NcmTalPeerIdle ? NDIS_STATUS_SUCCESS : NDIS_STATUS_PENDING;
 }
 
 /* TX handlers remain fail-closed until the worker carries host traffic. */
@@ -566,9 +559,8 @@ static VOID NcmTalPeerDeleteConfirm(TAL_TXRX_HANDLE ctx, WDI_PORT_ID port,
                                     WDI_PEER_ID peer)
 {
     NcmTal *tal = ctx;
-    if (port == NcmTalStationPort && peer == NcmTalStationPeer &&
-        InterlockedCompareExchange(&tal->receivePeerState, NcmTalPeerIdle, NcmTalPeerDeleting) == NcmTalPeerDeleting)
-        KeSetEvent(&tal->receivePeerDeleted, IO_NO_INCREMENT, FALSE);
+    if (port == NcmTalStationPort && peer == NcmTalStationPeer)
+        InterlockedCompareExchange(&tal->receivePeerState, NcmTalPeerIdle, NcmTalPeerDeleting);
 }
 
 _IRQL_requires_(PASSIVE_LEVEL)
@@ -603,7 +595,6 @@ NcmTalInitialize(NDIS_HANDLE adapterHandle, NDIS_HANDLE path, PNDIS_WDI_DATA_API
     data->talStartCalls = startCalls;
     ExInitializeRundownProtection(&data->receiveAccess);
     KeInitializeSpinLock(&data->receiveLock);
-    KeInitializeEvent(&data->receivePeerDeleted, NotificationEvent, FALSE);
     pool.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
     pool.Header.Revision = NET_BUFFER_LIST_POOL_PARAMETERS_REVISION_1;
     pool.Header.Size = NDIS_SIZEOF_NET_BUFFER_LIST_POOL_PARAMETERS_REVISION_1;

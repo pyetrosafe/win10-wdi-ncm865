@@ -17,7 +17,7 @@ static ULONG bufferFreed;
 static LONG rundownReferences;
 static PNDIS_MINIPORT_WDI_DATA_HANDLERS currentHandlers;
 static BOOLEAN withholdReceive;
-static BOOLEAN peerActive, peerReady, pendingPeerDelete, peerDeleteSignaled;
+static BOOLEAN peerActive, peerReady, pendingPeerDelete, confirmPeerInline;
 static BOOLEAN submitTx, abortWhileCopy;
 static NET_BUFFER_LIST txNbl;
 static NET_BUFFER txNb;
@@ -60,33 +60,6 @@ static VOID TestReleaseSpin(PKSPIN_LOCK lock, KIRQL oldIrql)
 {
     assert(lock == &storage.receiveLock && currentIrql == DISPATCH_LEVEL);
     currentIrql = oldIrql;
-}
-
-static VOID TestInitializeEvent(PRKEVENT event, EVENT_TYPE type, BOOLEAN state)
-{
-    assert(type == NotificationEvent && !state);
-    assert(event == &storage.receivePeerDeleted);
-}
-
-static VOID TestClearEvent(PRKEVENT event)
-{
-    assert(event == &storage.receivePeerDeleted);
-    peerDeleteSignaled = FALSE;
-}
-
-static VOID TestSetEvent(PRKEVENT event, KPRIORITY priority, BOOLEAN wait)
-{
-    assert(event == &storage.receivePeerDeleted && !priority && !wait);
-    peerDeleteSignaled = TRUE;
-}
-
-static NTSTATUS TestWait(PVOID event, KWAIT_REASON reason, KPROCESSOR_MODE mode,
-                         BOOLEAN alertable, PLARGE_INTEGER timeout)
-{
-    assert(event == &storage.receivePeerDeleted);
-    assert(reason == Executive && mode == KernelMode);
-    assert(!alertable && timeout && timeout->QuadPart < 0);
-    return peerDeleteSignaled ? STATUS_SUCCESS : STATUS_TIMEOUT;
 }
 
 static NDIS_HANDLE TestAllocatePool(NDIS_HANDLE adapter, PNET_BUFFER_LIST_POOL_PARAMETERS pool)
@@ -264,7 +237,7 @@ static VOID TestPeerDelete(NDIS_HANDLE path, WDI_PORT_ID port, WDI_PEER_ID peer,
     assert(path == expectedPath && port == 0 && peer == 1 && peerActive);
     peerActive = FALSE;
     *status = pendingPeerDelete ? NDIS_STATUS_PENDING : NDIS_STATUS_SUCCESS;
-    if (pendingPeerDelete)
+    if (pendingPeerDelete && confirmPeerInline)
         currentHandlers->TalTxRxPeerDeleteConfirmHandler(&storage, port, peer);
 }
 
@@ -313,10 +286,6 @@ static VOID TestConfirm(NDIS_HANDLE path)
 #define KeInitializeSpinLock TestInitializeSpin
 #define KeAcquireSpinLock TestAcquireSpin
 #define KeReleaseSpinLock TestReleaseSpin
-#define KeInitializeEvent TestInitializeEvent
-#define KeClearEvent TestClearEvent
-#define KeSetEvent TestSetEvent
-#define KeWaitForSingleObject TestWait
 #define NdisAllocateNetBufferListPool TestAllocatePool
 #define NdisFreeNetBufferListPool TestFreePool
 #define NdisAllocateMdl TestAllocateMdl
@@ -392,6 +361,7 @@ int main(void)
     submitTx = FALSE;
     withholdReceive = TRUE;
     pendingPeerDelete = TRUE;
+    confirmPeerInline = TRUE;
     assert(TestStationFrame(tal, frame, sizeof(frame), NULL) == NDIS_STATUS_NOT_ACCEPTED);
     assert(receiveFreed == 3 && rundownReferences == 0);
     failMdl = TRUE;
@@ -412,7 +382,16 @@ int main(void)
     assert(status == NDIS_STATUS_NOT_SUPPORTED);
     assert(NcmTalStationReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_SUCCESS);
     assert(NcmTalStationReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_SUCCESS);
-    assert(peerActive && receiveFreed == 5 && NcmTalStopStation(tal) == NDIS_STATUS_SUCCESS);
+    confirmPeerInline = FALSE;
+    assert(peerActive && receiveFreed == 5 && NcmTalStopStation(tal) == NDIS_STATUS_PENDING);
+    assert(NcmTalStartStation(tal, testPeer) == NDIS_STATUS_ADAPTER_NOT_READY);
+    assert(NcmTalStationReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_ADAPTER_NOT_READY);
+    handlers.TalTxRxPeerDeleteConfirmHandler(tal, 0, 2);
+    assert(NcmTalStartStation(tal, testPeer) == NDIS_STATUS_ADAPTER_NOT_READY);
+    handlers.TalTxRxPeerDeleteConfirmHandler(tal, 0, 1);
+    assert(NcmTalStartStation(tal, testPeer) == NDIS_STATUS_SUCCESS);
+    pendingPeerDelete = FALSE;
+    assert(NcmTalStopStation(tal) == NDIS_STATUS_SUCCESS);
     handlers.RxStopHandler(tal, 0, &status);
     assert(status == NDIS_STATUS_SUCCESS && flushCalls == 0);
     handlers.RxFlushHandler(tal, 0);

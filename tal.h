@@ -20,7 +20,6 @@ typedef struct NcmTal {
     BOOLEAN receivePaused;
     ULONG receiveResumes;
     volatile LONG receivePeerState;
-    KEVENT receivePeerDeleted;
     BOOLEAN stationTxWindow;
     BOOLEAN stationTxAuthorized;
     BOOLEAN stationTxDequeuing;
