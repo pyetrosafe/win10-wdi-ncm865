@@ -5526,14 +5526,15 @@ report:
 static NTSTATUS NcmConfirmStationPeer(NcmIpcrDiagnosticWorker *worker,
                                       const NcmDot11AssocRates *rates, ULONG aid)
 {
-    enum { PeerAuthenticated = 0x01, PeerNeedsFourWayHandshake = 0x04 };
+    enum { PeerNeedsFourWayHandshake = 0x04 };
     NcmPeerAssocLegacy peer = {0};
     NcmWmiRuntimeReply reply = {0};
     uint32_t command[NcmPeerAssocMaxWords], words;
     C_ASSERT(NcmLegacyRates <= NcmPeerAssocMaxRates);
     RtlCopyMemory(peer.mac, worker->stationTarget.bssid, sizeof(peer.mac));
     peer.associationId = aid;
-    peer.peerFlags = PeerAuthenticated | PeerNeedsFourWayHandshake;
+    // Firmware's PEER_AUTH authorizes data, which must wait for WPA2.
+    peer.peerFlags = PeerNeedsFourWayHandshake;
     peer.capabilities = rates->capabilities;
     peer.listenInterval = NcmStationListenInterval;
     peer.rateCount = rates->rateCount;
