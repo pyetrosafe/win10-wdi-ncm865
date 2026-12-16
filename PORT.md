@@ -1,5 +1,7 @@
 ## Estado Executivo Atual (Handoff)
 
+- **Próximo boot com v0.100.123:** executar uma tentativa de reenumeração por reinício normal com o pacote já selecionado. Após o reinício, verificar a presença PCIe e testar a versão efetivamente carregada, incluindo WPA2 e HTTPS pela interface. Se continuar presente apenas no histórico, registrar a ausência sem repetir a instalação nem entrar em ciclo de reinícios.
+
 - **v0.100.123 selecionada:** o reinício sem corte de energia da v0.100.122 deixou a NCM865 ausente do PCIe, sem registro de fechamento. A nova versão registra o callback de desligamento do NDIS para executar o fechamento normal em PASSIVE_LEVEL, com até três segundos de espera pelo worker. Build, assinatura, catálogo e 29 testes passaram. A nova varredura da ponte não recuperou o dispositivo. Ao reenumerar, confirmar e testar a versão carregada; depois comparar o registro de desligamento e a presença em reinícios consecutivos.
 
 - **v0.100.122 após corte de energia:** o usuário confirmou 60 segundos sem alimentação. O Windows carregou a versão com PnP 0 e encontrou a rede. As duas chaves foram confirmadas, mas a resposta final retornou `HTT DROP`. A interface ficou sem IPv4, gateway e HTTPS. O coletor foi corrigido para tolerar ausência do registro de fechamento. Após o próximo reinício com o mesmo pacote, verificar a presença, registrar etapa e status do fechamento anterior, confirmar a versão carregada e testar WPA2 e HTTPS.
