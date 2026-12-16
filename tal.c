@@ -355,6 +355,8 @@ static VOID NcmTakeStationTx(NcmTal *tal, WDI_PORT_ID port, WDI_PEER_ID peer, UI
     }
     tal->stationTxDequeuing = FALSE;
     KeReleaseSpinLock(&tal->receiveLock, irql);
+    if (copied && !cancelNotify && tal->stationTxReady)
+        tal->stationTxReady(tal->owner);
     if (cancelNotify) {
         InterlockedIncrement(&tal->stationTxSendCompletions);
         tal->api->TxSendCompleteIndication(tal->dataPathHandle,

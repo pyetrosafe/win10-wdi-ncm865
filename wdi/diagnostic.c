@@ -114,6 +114,7 @@ typedef struct {
     EX_RUNDOWN_REF hardwareAccess;
     volatile LONG removed;
     volatile LONG stopRequested;
+    KEVENT stationTxReady;
     volatile LONG probePending;
     volatile LONG firstUnsupportedOid;
     volatile LONG capabilitiesCalls;
@@ -405,7 +406,7 @@ static VOID NcmRunLifecycleProbe(NcmAdapter *adapter, PDEVICE_OBJECT pdo,
             sink->wdiPort = 0;
             status = NcmIpcrWorkerStart(resources, &adapter->stopRequested,
                                          dump, wire, NcmWdiIndicateBeaconSink,
-                                         sink, NULL, NULL, &worker);
+                                         sink, NULL, NULL, NULL, &worker);
         }
         if (status == STATUS_SUCCESS) {
             joined = FALSE;
@@ -718,6 +719,7 @@ static BOOLEAN NcmOpenStartSession(NcmAdapter *adapter, PDEVICE_OBJECT pdo,
                                      session->dump, session->wire,
                                      NcmWdiIndicateBeaconSink, session->sink,
                                      NcmSessionWorkerCompleted, adapter,
+                                     &adapter->stationTxReady,
                                      &session->worker);
         if (!NT_SUCCESS(status))
             ExReleaseRundownProtection(&adapter->hardwareAccess);
@@ -858,6 +860,7 @@ NcmAllocate(NDIS_HANDLE handle, NDIS_HANDLE driver,
         return NDIS_STATUS_RESOURCES;
     RtlZeroMemory(adapter, sizeof(*adapter));
     KeInitializeSpinLock(&adapter->portLock);
+    KeInitializeEvent(&adapter->stationTxReady, SynchronizationEvent, FALSE);
     adapter->handle = handle;
     adapter->talInitStatus = (LONG)STATUS_DEVICE_NOT_READY;
     adapter->adapterConfigStatus = (LONG)STATUS_DEVICE_NOT_READY;
@@ -2263,6 +2266,12 @@ NcmOid(NDIS_HANDLE context, PNDIS_OID_REQUEST request)
 
 static MINIPORT_WDI_TAL_TXRX_INITIALIZE NcmInitializeDataPath;
 
+static VOID NcmSignalStationTx(PVOID context)
+{
+    NcmAdapter *adapter = context;
+    KeSetEvent(&adapter->stationTxReady, IO_NO_INCREMENT, FALSE);
+}
+
 static NDIS_STATUS NcmInitializeDataPath(NDIS_HANDLE context, NDIS_HANDLE path,
                                         PNDIS_WDI_DATA_API api, PTAL_TXRX_HANDLE tal,
                                         PNDIS_MINIPORT_WDI_DATA_HANDLERS handlers,
@@ -2275,6 +2284,7 @@ static NDIS_STATUS NcmInitializeDataPath(NDIS_HANDLE context, NDIS_HANDLE path,
         NcmTal *data = *tal;
         KIRQL irql;
         data->owner = adapter;
+        data->stationTxReady = NcmSignalStationTx;
         KeAcquireSpinLock(&adapter->portLock, &irql);
         adapter->tal = data;
         KeReleaseSpinLock(&adapter->portLock, irql);

@@ -668,6 +668,7 @@ NTSTATUS NcmIpcrWorkerStart(NcmBootResources *resources, volatile LONG *stopFlag
                             NcmProbeDump *dump, NcmQmiWireEvidence *wire,
                             NcmWmiBeaconSink beaconSink, PVOID sinkContext,
                             VOID (*completed)(PVOID), PVOID completedContext,
+                            PKEVENT stationTxReady,
                             NcmIpcrDiagnosticWorker **result);
 typedef VOID (*NcmWmiStationComplete)(PVOID context, NTSTATUS status);
 typedef NDIS_STATUS (*NcmWmiStationSend)(PVOID context, const UCHAR *frame, ULONG bytes, ULONG exemption);

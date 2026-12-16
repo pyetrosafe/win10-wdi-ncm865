@@ -297,6 +297,15 @@ static VOID TestConfirm(NDIS_HANDLE path)
 #define NdisGetDataBuffer TestGetTxData
 #include "tal.c"
 
+static ULONG txWakeups;
+
+static VOID TestSignalStationTx(PVOID owner)
+{
+    assert(owner == &storage && storage.stationTxBytes == sizeof(txPacket));
+    assert(!storage.stationTxDequeuing);
+    ++txWakeups;
+}
+
 static NDIS_STATUS TestStationFrame(NcmTal *tal, const UCHAR *frame, ULONG bytes, NcmTalStationSend send)
 {
     NDIS_STATUS status = NcmTalStartStation(tal, testPeer);
@@ -334,6 +343,8 @@ int main(void)
     api.RxFlushConfirm = TestConfirm;
     assert(NcmTalInitialize(adapter, expectedPath, &api, &tal, &handlers,
                             &extraSpace, &starts) == NDIS_STATUS_SUCCESS);
+    storage.owner = &storage;
+    storage.stationTxReady = TestSignalStationTx;
     assert(TestStationFrame(tal, frame, sizeof(frame), NULL) == NDIS_STATUS_NOT_SUPPORTED);
     api.AllocateWiFiFrameMetaData = TestAllocateMetadata;
     api.FreeWiFiFrameMetaData = TestFreeMetadata;
@@ -358,10 +369,12 @@ int main(void)
     assert(receiveFreed == 1 && !receiveAllocated);
     assert(txSent == 1 && txRestarts == 1 && !storage.stationTxBytes && !storage.stationTxFrame[0]);
     assert(storage.stationTxSendCompletions == 1);
+    assert(txWakeups == 1);
     abortWhileCopy = TRUE;
     assert(TestStationFrame(tal, frame, sizeof(frame), TestSend) == NDIS_STATUS_SUCCESS);
     assert(txTransferred == 2 && txSent == 2 && txAborted == 1 && txWorkerCalls == 1);
     assert(storage.stationTxSendCompletions == 1);
+    assert(txWakeups == 1);
     assert(creditPauses == 2 && creditRestarts == 2);
     submitTx = FALSE;
     withholdReceive = TRUE;

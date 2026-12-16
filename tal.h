@@ -12,6 +12,7 @@ typedef struct NcmTal {
     NDIS_HANDLE dataPathHandle;       /* NdisMiniportDataPathHandle */
     PNDIS_WDI_DATA_API api;           /* borrowed; WDI owns it */
     PVOID owner;                     /* adapter context for detaching the TAL */
+    VOID (*stationTxReady)(PVOID owner);
     EX_RUNDOWN_REF receiveAccess;
     NDIS_HANDLE receivePool;
     KSPIN_LOCK receiveLock;

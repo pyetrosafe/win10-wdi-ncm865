@@ -5101,6 +5101,7 @@ struct NcmIpcrDiagnosticWorker {
     VOID (*completed)(PVOID);
     PVOID completedContext;
     KEVENT stopEvent;
+    PKEVENT stationTxReady;  // Borrowed synchronization event owned by the adapter.
     PEX_TIMER datapathTimer;
     ULONGLONG datapathActiveUntil;
     KEVENT resourcesReleased;
@@ -5138,22 +5139,24 @@ struct NcmIpcrDiagnosticWorker {
 
 // The worker owns this timer and uses it only for authorized traffic.
 // Ordinary relative waits can round a short delay up to a system clock tick.
-static NTSTATUS NcmWaitStationDatapath(NcmIpcrDiagnosticWorker *worker, LONGLONG dueTime)
+static NTSTATUS NcmWaitStationDatapath(NcmIpcrDiagnosticWorker *worker, LONGLONG dueTime,
+                                       BOOLEAN wakeOnTx)
 {
     LARGE_INTEGER fallback;
-    PVOID objects[] = {&worker->stopEvent, worker->datapathTimer};
+    PVOID objects[] = {&worker->stopEvent, worker->datapathTimer, worker->stationTxReady};
+    ULONG count = wakeOnTx && worker->stationTxReady ? 3 : 2;
+    NTSTATUS status;
 
     if (!worker->datapathTimer) {
         fallback.QuadPart = dueTime;
         return KeWaitForSingleObject(&worker->stopEvent, Executive, KernelMode, FALSE, &fallback);
     }
     ExSetTimer(worker->datapathTimer, dueTime, 0, NULL);
-    if (KeWaitForMultipleObjects(RTL_NUMBER_OF(objects), objects, WaitAny,
-                                  Executive, KernelMode, FALSE, NULL, NULL) == STATUS_WAIT_0) {
+    status = KeWaitForMultipleObjects(count, objects, WaitAny,
+                                       Executive, KernelMode, FALSE, NULL, NULL);
+    if (status != STATUS_WAIT_1)
         ExCancelTimer(worker->datapathTimer, NULL);
-        return STATUS_SUCCESS;
-    }
-    return STATUS_TIMEOUT;
+    return status == STATUS_WAIT_0 ? STATUS_SUCCESS : STATUS_TIMEOUT;
 }
 
 // Single command at a time. Do not reuse the common buffer unless CE3 has
@@ -5977,7 +5980,7 @@ static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerI
             break;
         }
         if (protectedFrame) {
-            if (NcmWaitStationDatapath(worker, -1000) == STATUS_SUCCESS) {
+            if (NcmWaitStationDatapath(worker, -1000, FALSE) == STATUS_SUCCESS) {
                 status = STATUS_CANCELLED;
                 goto restore;
             }
@@ -6721,11 +6724,18 @@ static VOID NcmIpcrDiagnosticThread(PVOID context)
         status = NcmMaintainStationLink(worker);
         if (status != STATUS_SUCCESS)
             break;
-        if (worker->link.authorized && KeQueryInterruptTime() < worker->datapathActiveUntil)
-            status = NcmWaitStationDatapath(worker, -5000);
-        else
+        if (worker->link.authorized && KeQueryInterruptTime() < worker->datapathActiveUntil) {
+            status = NcmWaitStationDatapath(worker, -5000, TRUE);
+        } else if (worker->link.authorized && worker->stationTxReady) {
+            PVOID events[] = {&worker->stopEvent, worker->stationTxReady};
+            status = KeWaitForMultipleObjects(RTL_NUMBER_OF(events), events, WaitAny,
+                                              Executive, KernelMode, FALSE, &interval, NULL);
+            if (status == STATUS_WAIT_1)
+                continue;
+        } else {
             status = KeWaitForSingleObject(&worker->stopEvent, Executive, KernelMode,
                                            FALSE, &interval);
+        }
         if (status == STATUS_SUCCESS)
             break;
         if (status != STATUS_TIMEOUT)
@@ -6755,6 +6765,7 @@ NTSTATUS NcmIpcrWorkerStart(NcmBootResources *resources,
                              NcmProbeDump *dump, NcmQmiWireEvidence *wire,
                              NcmWmiBeaconSink beaconSink, PVOID sinkContext,
                              VOID (*completed)(PVOID), PVOID completedContext,
+                             PKEVENT stationTxReady,
                              NcmIpcrDiagnosticWorker **result)
 {
     NcmIpcrDiagnosticWorker *worker;
@@ -6788,6 +6799,7 @@ NTSTATUS NcmIpcrWorkerStart(NcmBootResources *resources,
     worker->sinkContext = sinkContext;
     worker->completed = completed;
     worker->completedContext = completedContext;
+    worker->stationTxReady = stationTxReady;
     worker->status = STATUS_DEVICE_NOT_READY;
     worker->stats.revision = 1;
     KeInitializeEvent(&worker->stopEvent, NotificationEvent, FALSE);
@@ -6891,7 +6903,7 @@ static NTSTATUS NcmBootResourcesRunIpcrWorker(NcmBootResources *resources,
     NTSTATUS status, waitStatus, workerStatus = STATUS_DEVICE_NOT_READY;
     LARGE_INTEGER duration;
     status = NcmIpcrWorkerStart(resources, stopFlag, dump, wire, NULL, NULL,
-                                 NULL, NULL, &worker);
+                                 NULL, NULL, NULL, &worker);
     if (status != STATUS_SUCCESS)
         return status;
     duration.QuadPart = -5000LL * 10000;
