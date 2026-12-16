@@ -6658,26 +6658,30 @@ NTSTATUS NcmIpcrWorkerQuery(NcmIpcrDiagnosticWorker *worker, NTSTATUS *workerSta
 // No new callers may use the worker or borrowed objects during this operation.
 // After a successful join, *owner is cleared; on wait failure the context is
 // retained because the event notification alone does not prove thread exit.
-NTSTATUS NcmIpcrWorkerStopAndJoin(NcmIpcrDiagnosticWorker **owner,
-                                  NTSTATUS *workerStatus,
-                                  NcmIpcrWorkerStats *stats)
+NTSTATUS NcmIpcrWorkerStopAndJoinTimed(NcmIpcrDiagnosticWorker **owner,
+                                       NTSTATUS *workerStatus,
+                                       NcmIpcrWorkerStats *stats, ULONG timeoutMs)
 {
     NcmIpcrDiagnosticWorker *worker;
     PVOID threadObject = NULL;
     NTSTATUS waitStatus;
+    LARGE_INTEGER timeout;
     if (!owner || !*owner || !workerStatus ||
         KeGetCurrentIrql() != PASSIVE_LEVEL)
         return STATUS_INVALID_PARAMETER;
     worker = *owner;
+    timeout.QuadPart = -(LONGLONG)timeoutMs * 10000;
     KeSetEvent(&worker->stopEvent, IO_NO_INCREMENT, FALSE);
     waitStatus = ObReferenceObjectByHandle(worker->thread, SYNCHRONIZE, NULL, KernelMode,
                                            &threadObject, NULL);
     if (NT_SUCCESS(waitStatus)) {
         waitStatus = KeWaitForSingleObject(threadObject, Executive, KernelMode,
-                                           FALSE, NULL);
+                                           FALSE, timeoutMs ? &timeout : NULL);
         ObDereferenceObject(threadObject);
     }
     if (waitStatus != STATUS_SUCCESS) {
+        if (timeoutMs)
+            return waitStatus == STATUS_TIMEOUT ? STATUS_IO_TIMEOUT : waitStatus;
         // A valid non-alertable indefinite wait should not fail. Nonetheless,
         // wait until it stops using borrowed resources. Retain the event and
         // context because signalling does not itself join the system thread.
@@ -6693,6 +6697,13 @@ NTSTATUS NcmIpcrWorkerStopAndJoin(NcmIpcrDiagnosticWorker **owner,
     ExFreePoolWithTag(worker, 'tIpN');
     *owner = NULL;
     return STATUS_SUCCESS;
+}
+
+NTSTATUS NcmIpcrWorkerStopAndJoin(NcmIpcrDiagnosticWorker **owner,
+                                  NTSTATUS *workerStatus,
+                                  NcmIpcrWorkerStats *stats)
+{
+    return NcmIpcrWorkerStopAndJoinTimed(owner, workerStatus, stats, 0);
 }
 
 // The diagnostic parent retains the owner until the worker has stopped.

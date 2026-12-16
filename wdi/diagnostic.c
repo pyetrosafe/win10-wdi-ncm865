@@ -43,7 +43,7 @@ typedef struct {
     ULONG revision;
     ULONG phase;
     ULONG status;
-    ULONG reserved;
+    ULONG systemShutdown;
 } NCM865_CLOSE_RECORD;
 
 enum {
@@ -754,7 +754,7 @@ static BOOLEAN NcmOpenStartSession(NcmAdapter *adapter, PDEVICE_OBJECT pdo,
 // Synchronized WDI close: join the service worker, then release DMA only
 // after a confirmed reset (or host-owned proof). Failure retains the
 // device-owned allocations per the hardware rules.
-static NTSTATUS NcmCloseSession(NcmAdapter *adapter)
+static NTSTATUS NcmCloseSession(NcmAdapter *adapter, BOOLEAN systemShutdown)
 {
     NcmOpenSession *session;
     KIRQL irql;
@@ -775,9 +775,11 @@ static NTSTATUS NcmCloseSession(NcmAdapter *adapter)
         KeQuerySystemTime(&now);
         closeRecord.startedUtc = (ULONGLONG)now.QuadPart;
         closeRecord.revision = 1;
+        closeRecord.systemShutdown = systemShutdown;
         NcmRecordClose(session->metricsKey, &closeRecord, NcmCloseStarted, STATUS_PENDING);
         if (session->worker)
-            join = NcmIpcrWorkerStopAndJoin(&session->worker, &workerStatus, &stats);
+            join = NcmIpcrWorkerStopAndJoinTimed(&session->worker, &workerStatus, &stats,
+                                                systemShutdown ? 3000 : 0);
         release = STATUS_DEVICE_NOT_READY;
         if (join == STATUS_SUCCESS) {
             release = NcmBootResourcesReleaseHostOwned(&session->boot);
@@ -1080,7 +1082,7 @@ NcmCloseWorkItem(PVOID context, NDIS_HANDLE workItem)
     NcmAdapter *adapter = context;
     NDIS_HANDLE handle = adapter->handle;
     NDIS_WDI_CLOSE_ADAPTER_COMPLETE_HANDLER complete = adapter->closeComplete;
-    NTSTATUS status = NcmCloseSession(adapter);
+    NTSTATUS status = NcmCloseSession(adapter, FALSE);
     NdisFreeIoWorkItem(workItem);
     complete(handle, status == STATUS_SUCCESS
         ? NDIS_STATUS_SUCCESS : (NT_SUCCESS(status) ? NDIS_STATUS_FAILURE : (NDIS_STATUS)status));
@@ -1098,6 +1100,15 @@ NcmClose(NDIS_HANDLE context)
         return NDIS_STATUS_RESOURCES;
     NdisQueueIoWorkItem(workItem, NcmCloseWorkItem, adapter);
     return NDIS_STATUS_SUCCESS;
+}
+
+static MINIPORT_SHUTDOWN NcmSystemShutdown;
+
+_Use_decl_annotations_
+static VOID NcmSystemShutdown(NDIS_HANDLE context, NDIS_SHUTDOWN_ACTION action)
+{
+    if (action == NdisShutdownPowerOff && KeGetCurrentIrql() == PASSIVE_LEVEL)
+        (void)NcmCloseSession(context, TRUE);
 }
 
 enum {
@@ -2328,6 +2339,7 @@ DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING path)
     miniport.CancelOidRequestHandler = NcmCancelOidRequest;
     miniport.UnloadHandler = NcmUnload;
     miniport.DevicePnPEventNotifyHandler = NcmPnp;
+    miniport.ShutdownHandlerEx = NcmSystemShutdown;
 
     wdi.Header.Type = NDIS_OBJECT_TYPE_MINIPORT_WDI_CHARACTERISTICS;
     wdi.Header.Revision = NDIS_MINIPORT_DRIVER_WDI_CHARACTERISTICS_REVISION_1;

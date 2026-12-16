@@ -63,7 +63,8 @@ try {
             $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime()
             $phase = [BitConverter]::ToUInt32($close, 12)
             $status = [BitConverter]::ToUInt32($close, 16)
-            Record ('close-start={0:o} boot={1:o} phase={2} status=0x{3:x8}' -f $started, $boot, $phase, $status)
+            $systemShutdown = [BitConverter]::ToUInt32($close, 20) -eq 1
+            Record ('close-start={0:o} boot={1:o} phase={2} status=0x{3:x8} system-shutdown={4}' -f $started, $boot, $phase, $status, $systemShutdown)
         }
     }
     if (!$adapter) { exit 0 }

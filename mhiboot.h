@@ -722,6 +722,10 @@ _IRQL_requires_(PASSIVE_LEVEL)
 NTSTATUS NcmIpcrWorkerStopAndJoin(NcmIpcrDiagnosticWorker **owner,
                                   NTSTATUS *workerStatus,
                                   NcmIpcrWorkerStats *stats);
+_IRQL_requires_(PASSIVE_LEVEL)
+NTSTATUS NcmIpcrWorkerStopAndJoinTimed(NcmIpcrDiagnosticWorker **owner,
+                                       NTSTATUS *workerStatus,
+                                       NcmIpcrWorkerStats *stats, ULONG timeoutMs);
 // The RDDM payload follows the order of its region table: the header
 // (0x208 bytes), Q6-SFR (0x50), Q6-SRAM (0x400000), WLAON_DUMP (0x820) and
 // then the three event trace buffers (ETB_SOC 0x4000, ETB_Q6 0x800,
