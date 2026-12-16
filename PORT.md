@@ -1,5 +1,9 @@
 ## Estado Executivo Atual (Handoff)
 
+- **v0.100.142 selecionada para reinício:** verificar e testar o driver efetivamente carregado após o reinício, antes de qualquer nova instalação. Confirmar detecção PCIe, varredura, WPA2 e duas sondas HTTPS pela NCM865. Comparar as transferências de 256 KiB e 1 MiB com a v0.100.140. Se a placa voltar a desaparecer do PCIe, registrar a condição sem repetir a troca de pacote.
+
+- **v0.100.140 em hardware:** NCM865 reenumerada com PnP 0. Varredura, WPA2-CCMP em 802.11n no canal 8 e duas consultas HTTPS vinculadas passaram. As sondas mediram 0,82/0,16 Mbps em 256 KiB e 17,60/5,68 Mbps em 1 MiB. A CLI Ookla interrompeu a execução na solicitação de aceite e não produziu Speedtest.
+
 - **Medição de desempenho pela NCM865:** o coletor Speedtest exige a presença da placa, confere o endereço IPv4 de origem e o servidor escolhido, e avalia os cinco limites do plano. A v0.100.140 continua selecionada. A placa segue ausente no mesmo boot de recuperação, então ainda não houve medição real.
 
 - **v0.100.142 compilada e empacotada:** a transmissão em lote chega ao hardware para até oito quadros de dados já autorizados. Build WDK, assinatura, catálogo e 29 testes passaram. A NCM865 continua ausente do barramento PCIe após o reinício de recuperação. A v0.100.140 permanece selecionada para o primeiro teste quando o dispositivo voltar.
@@ -72,6 +76,8 @@
 
 - **v0.100.127 selecionada:** após o reinício, confirmar a versão carregada e testar varredura, WPA2 e HTTPS. A v0.100.126 confirmou presença com PnP 0 e uma solicitação WDI explícita de isenção de cifragem, mas o firmware descartou a resposta final. A v0.100.127 usa Native Wi-Fi para essa resposta depois das duas confirmações de chave e preserva a condição de autorização. Build, assinatura, catálogo e 29 testes passaram.
 
+## Handoff anterior
+
 - **v0.100.126 selecionada:** verificar a versão carregada após o reinício, testar WPA2 e HTTPS e observar a política de cifragem entregue pelo WDI para a resposta final. A v0.100.125 carregou com PnP 0, encontrou a rede e encerrou a tentativa logo após o descarte confirmado pelo firmware. A placa continuou desconectada. A v0.100.126 registra a política com o mesmo quadro, sem registrar seu conteúdo. Build, assinatura, catálogo e 29 testes passaram.
 
 - **v0.100.125 selecionada:** verificar o driver carregado após o próximo reinício e testar varredura, WPA2, limpeza do peer e HTTPS. A versão encerra a tentativa ao receber o descarte definitivo da resposta final, após a devolução do buffer, e evita registrar autorização bem-sucedida quando o peer desaparece. A causa do descarte na v0.100.124 ainda não foi corrigida. Build, assinatura, catálogo e 29 testes passaram.
@@ -103,8 +109,6 @@
 - **Retomada:** consulta atual encontrou apenas a instância fantasma da NCM865 e nenhuma interface WLAN. A coleta automática executou após o boot; a v0.100.120 não tem teste físico confirmado. Conexão e internet permanecem pendentes; testar o driver carregado quando o endpoint PCIe retornar.
 
 ---
-
-## Handoff anterior
 
 - **v0.100.119 em hardware:** após desligamento e nova inicialização, PnP 0, varredura e associação confirmadas. O descritor estendido foi publicado, mas o firmware retornou `HTT DROP` para a resposta final WPA2; não houve autorização, IPv4, gateway nem HTTPS pela interface. Build, assinatura, catálogo e 29 testes passaram. Investigar o estado e a configuração do peer antes do envio.
 - **v0.100.120:** acrescenta rastreio da classe de chave, sem registrar índice ou conteúdo, para conferir a ordem real de instalação. Referência do ath12k documenta que o WCN7850 exige chave individual antes da chave de grupo; a ordem no teste anterior não foi observada. Build, assinatura, catálogo e 29 testes passaram. Pacote selecionado para o dispositivo; carregamento e teste físico pendentes.
@@ -2313,3 +2317,5 @@ nem testado em hardware.
 **v0.100.142 — transmissão em lotes no hardware:** a fila introduzida na v0.100.141 pode publicar até oito quadros de dados autorizados em uma passagem, com buffers DMA independentes e conclusão individual. O worker continua atendendo a recepção enquanto espera pelas conclusões. Em caso de retorno inválido ou de tempo esgotado, os buffers ainda sob controle do dispositivo ficam reservados até o procedimento de limpeza do worker. Os testes cobrem o avanço circular dos cursores, seus limites e o retorno individual ao Windows. Build WDK, assinatura local, validação de catálogo e 29 testes passaram. O pacote de teste ficou em `build/test-0.100.142`. O Windows continua com a v0.100.140 selecionada. Não houve medição de velocidade ou latência nesta versão porque a NCM865 segue sem enumerar no PCIe. [Referência do driver ath12k para a conclusão de TX](https://android.googlesource.com/kernel/common/+/cbaac68987b8699397df29413b33bd51f5255255/drivers/net/wireless/ath/ath12k/dp_tx.c)
 
 **Validação comparável de desempenho:** `tools/measure-ncm865-speedtest.ps1` vincula o teste ao IPv4 da NCM865, exige o ID do servidor e rejeita resultados com outra origem, outro servidor ou métricas faltantes. O cálculo compara Mbps e milissegundos antes de arredondar. O Ookla CLI 1.2.0.84 foi preparado em `%LOCALAPPDATA%/NCM865/OoklaCLI-1.2.0`, com verificação SHA-256 pelo manifesto WinGet e confirmação dos argumentos na ajuda do executável. Da raiz de `win10`, o comando é `& ./tools/measure-ncm865-speedtest.ps1 -ServerId 50336 -SpeedtestPath "$env:LOCALAPPDATA/NCM865/OoklaCLI-1.2.0/speedtest.exe"`. O ID 50336 é listado para Life Tecnologia, em Marília. O registro original identifica o servidor pelo nome e cidade, sem ID numérico, portanto a correspondência exata com a referência anterior ainda não foi confirmada. Validado o bloqueio sem a placa e seis cenários simulados, incluindo valores de fronteira, latência ausente, IP divergente e servidor divergente. Os 29 testes do repositório passaram. [Manual da CLI](https://www.gsp.com/cgi-bin/man.cgi?topic=speedtest) · [Lista de servidores](https://linuxspeedtest.com/servers/brazil/)
+
+**v0.100.140 — teste físico e seleção da v0.100.142:** a placa voltou após um novo boot, com PnP 0 e v0.100.140 carregada. Passaram varredura, associação 802.11n com WPA2-CCMP e duas consultas HTTPS pela própria placa. A sonda de 256 KiB mostrou variação, com 0,82/0,16 Mbps e 8.804 ms para abrir uma resposta vazia. A de 1 MiB mediu 17,60/5,68 Mbps e a abertura levou 173 ms. As duas incluem TCP/TLS. A CLI Ookla exigiu aceite antes de iniciar e não produziu medição comparável. Em seguida, o Windows confirmou a seleção diferida da v0.100.142. Após o reinício, verificar e testar o driver carregado antes de qualquer nova instalação.
