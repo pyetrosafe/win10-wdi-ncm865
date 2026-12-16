@@ -1,5 +1,9 @@
 ## Estado Executivo Atual (Handoff)
 
+- **v0.100.128 selecionada:** após o reinício, verificar e testar o driver carregado antes de qualquer nova instalação. Confirmar presença PCIe, versão, varredura, WPA2 estável e HTTPS pela NCM865. A versão usa o índice e o hash do ponto de acesso informados pelo firmware. Build, assinatura, catálogo e 29 testes passaram.
+
+- **v0.100.127 em hardware:** PnP 0, rede encontrada e associação 802.11 concluída. O primeiro EAPOL foi aceito e o firmware confirmou as duas chaves. A resposta final voltou a receber HTT DROP e a interface permaneceu desconectada, sem tráfego IP verificado.
+
 - **v0.100.127 selecionada:** após o reinício, confirmar a versão carregada e testar varredura, WPA2 e HTTPS. A v0.100.126 confirmou presença com PnP 0 e uma solicitação WDI explícita de isenção de cifragem, mas o firmware descartou a resposta final. A v0.100.127 usa Native Wi-Fi para essa resposta depois das duas confirmações de chave e preserva a condição de autorização. Build, assinatura, catálogo e 29 testes passaram.
 
 - **v0.100.126 selecionada:** verificar a versão carregada após o reinício, testar WPA2 e HTTPS e observar a política de cifragem entregue pelo WDI para a resposta final. A v0.100.125 carregou com PnP 0, encontrou a rede e encerrou a tentativa logo após o descarte confirmado pelo firmware. A placa continuou desconectada. A v0.100.126 registra a política com o mesmo quadro, sem registrar seu conteúdo. Build, assinatura, catálogo e 29 testes passaram.
@@ -31,6 +35,10 @@
 - **Próxima inicialização:** verificar a presença PCIe e testar o driver carregado após o reinício manual. A ponte está presente e a nova detecção retornou sucesso, mas o endpoint segue ausente. O coletor agora distingue a instância histórica do dispositivo presente. Os 29 testes passaram.
 
 - **Retomada:** consulta atual encontrou apenas a instância fantasma da NCM865 e nenhuma interface WLAN. A coleta automática executou após o boot; a v0.100.120 não tem teste físico confirmado. Conexão e internet permanecem pendentes; testar o driver carregado quando o endpoint PCIe retornar.
+
+---
+
+## Handoff anterior
 
 - **v0.100.119 em hardware:** após desligamento e nova inicialização, PnP 0, varredura e associação confirmadas. O descritor estendido foi publicado, mas o firmware retornou `HTT DROP` para a resposta final WPA2; não houve autorização, IPv4, gateway nem HTTPS pela interface. Build, assinatura, catálogo e 29 testes passaram. Investigar o estado e a configuração do peer antes do envio.
 - **v0.100.120:** acrescenta rastreio da classe de chave, sem registrar índice ou conteúdo, para conferir a ordem real de instalação. Referência do ath12k documenta que o WCN7850 exige chave individual antes da chave de grupo; a ordem no teste anterior não foi observada. Build, assinatura, catálogo e 29 testes passaram. Pacote selecionado para o dispositivo; carregamento e teste físico pendentes.
@@ -86,10 +94,6 @@
 - **v0.100.103:** encaminha o pedido CCMP da porta ao worker, exige confirmação WMI do peer e índice e evita que uma repetição da mesma chave reinicie o contador. Build WDK, leitor ETW, assinatura, catálogo e 29 testes passaram. SetupAPI preparou o pacote e ficou em `Query-remove` da v0.100.102.
 - **Plano:** detecção, ativação e varredura verificadas. Associação e tráfego pela NCM865 seguem pendentes.
 - **Próxima validação:** verificar as confirmações de instalação CCMP e o resultado da segurança WPA2 no Windows. A porta controlada ainda exige autorização e um caminho de dados protegido.
-
----
-
-## Handoff anterior
 
 - **v0.100.74 em hardware:** atualização PnP a quente a partir da v0.100.65 concluída com código 0. A varredura registrou conclusão WMI e WLAN 20023 com status 0 e retornou três redes. A rede autorizada ficou ausente também na comparação sem distinção de maiúsculas e minúsculas.
 - **v0.100.75 em hardware:** PnP informou reinício pendente e já apresentou a versão nova com código 0. O firmware percorreu 22 frequências de 2,4 e 5 GHz e concluiu a varredura. WLAN 20023 retornou status 0 e três redes. A rede autorizada ficou ausente na comparação sem distinção de maiúsculas e minúsculas.
@@ -2201,3 +2205,7 @@ nem testado em hardware.
 **v0.100.126 — política de cifragem WDI:** a v0.100.125 confirmou em hardware a limpeza logo após HTT DROP e a ausência de conexão. O TAL preserva o campo ExemptionAction com o quadro retirado da fila e registra seu valor escalar para a resposta final. O teste TAL confere o repasse inclusive com exceção condicional. Build, assinatura, catálogo e 29 testes passaram. Após o reinício, verificar e testar o driver carregado, coletando a política efetivamente solicitada antes de decidir qualquer ajuste na cifragem. [Contrato de cifragem WDI](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dot11wdi/ne-dot11wdi-_wdi_exemption_action_type)
 
 **v0.100.127 — Native Wi-Fi com a política observada:** a v0.100.126 capturou WDI_EXEMPT_ALWAYS na resposta final e voltou a receber HTT DROP. A referência usa o caminho RAW para compensar uma diferença quando o vdev está em modo Ethernet. Esta versão testa o caminho Native do vdev atual após confirmação da chave individual e da chave de grupo. Mantém a verificação de envio e a porta controlada. Build, assinatura, catálogo e 29 testes passaram. Após o reboot, verificar e testar o driver carregado antes de qualquer nova troca. [Referência ath12k](https://lists.infradead.org/pipermail/ath12k/2025-May/007087.html)
+
+**v0.100.127 — validação física:** o Windows carregou a versão com PnP 0 e encontrou a rede. A associação 802.11 retornou sucesso. O firmware aceitou o primeiro EAPOL e confirmou PTK antes de GTK. O WDI pediu isenção de cifragem para a resposta final. O envio Native Wi-Fi recebeu HTT DROP, a limpeza concluiu e a interface permaneceu desconectada. Esses resultados ainda deixam a causa do descarte em aberto.
+
+**v0.100.128 — identificação do peer no caminho de dados:** o descritor deixava zerados os campos de busca AST. O ath12k usa, para uma estação, o índice e o hash correspondentes ao ponto de acesso. O port passou a extrair os dois campos dos eventos HTT Peer Map 2 e 3, mantendo o formato legado, e usa os valores ao produzir os descritores. Os vetores cobrem as três variantes, truncamento e a codificação do índice e do conjunto de cache. Build WDK, assinatura, catálogo e 29 testes passaram. Windows confirmou a seleção diferida. Após o reinício, verificar e testar o driver carregado antes de instalar outro pacote. [Referência ath12k](https://github.com/torvalds/linux/blob/afb923b8198aa71e5b8e65268e598026faf43f12/drivers/net/wireless/ath/ath12k/peer.c)

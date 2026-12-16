@@ -77,10 +77,11 @@ enum { NcmDpTxWords = 8, NcmDpTxReturnManager = 5, NcmDpStationTxBanks = 7,
 enum { NcmHttTclMetadataV2Option = (2u << 16) | (4u << 8) | 5u };
 
 int NcmDpBuildStationTx(uint32_t out[NcmDpTxWords], uint64_t address, uint32_t cookie,
-                         uint32_t bytes, uint32_t pdev, uint32_t bank, uint32_t tid);
+                         uint32_t bytes, uint32_t pdev, uint32_t bank, uint32_t tid,
+                         uint16_t astIndex, uint16_t astHash);
 int NcmDpBuildStationTxExt(uint32_t out[NcmDpTxWords], uint64_t address,
                            uint32_t cookie, uint32_t pdev, uint32_t bank,
-                           uint32_t tid);
+                           uint32_t tid, uint16_t astIndex, uint16_t astHash);
 int NcmDpBuildStationTxExtData(uint32_t out[NcmDpStationTxExtBytes / 4],
                                uint64_t frameAddress, uint32_t frameBytes);
 /* Resolve a WBM return against the host's cookie and opaque SPT value. */

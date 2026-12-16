@@ -45,17 +45,29 @@ int NcmWmiBuildPeerDelete(uint32_t *out, uint32_t words, const uint8_t mac[6])
     return 0;
 }
 int NcmHttMatchPeerMap(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
-                       const uint8_t mac[6], uint32_t *peerId)
+                       const uint8_t mac[6], NcmHttStationPeer *peer)
 {
-    uint32_t info, type;
-    if (!peerId || !ValidMac(mac) || FramePayload(frame, bytes, endpoint) < 12)
+    uint32_t info, type, macAndIndex, payload = FramePayload(frame, bytes, endpoint);
+    NcmHttStationPeer mapped = {0};
+    if (!peer || !ValidMac(mac) || payload < 12)
         return -1;
     info = Le32(frame + 8); type = info & 0xff;
+    macAndIndex = Le32(frame + 16);
     if ((type != 3 && type != 0x1e && type != 0x2b) ||
         ((info >> 8) & 0xff) != 0 || Le32(frame + 12) != MacLow(mac) ||
-        (Le32(frame + 16) & 0xffff) != MacHigh(mac))
+        (macAndIndex & 0xffff) != MacHigh(mac) || (type != 3 && payload < 16))
         return -1;
-    *peerId = info >> 16;
+    mapped.id = info >> 16;
+    mapped.mapped = 1;
+    if (type == 0x1e) {
+        mapped.astIndex = (uint16_t)(macAndIndex >> 16);
+        mapped.astHash = (uint16_t)Le32(frame + 20);
+    } else if (type == 0x2b) {
+        uint32_t ast = Le32(frame + 20);
+        mapped.astIndex = (uint16_t)ast;
+        mapped.astHash = (uint16_t)(ast >> 16);
+    }
+    *peer = mapped;
     return 0;
 }
 

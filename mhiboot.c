@@ -4957,16 +4957,13 @@ static NTSTATUS NcmBootResourcesServiceCe1(NcmBootResources *resources,
             break;
         if (peerWatch && !peerWatch->confirmed) {
             int match = peerWatch->mac
-                ? NcmHttMatchPeerMap(frame, bytes, (UCHAR)endpoint, peerWatch->mac, &peerWatch->id)
+                ? NcmHttMatchPeerMap(frame, bytes, (UCHAR)endpoint, peerWatch->mac, &resources->stationPeer)
                 : NcmHttMatchPeerUnmap(frame, bytes, (UCHAR)endpoint, peerWatch->id);
             if (!match) {
                 peerWatch->confirmed = TRUE;
                 NcmTraceWdi(NcmTraceHttPeerConfirmed, 0, peerWatch->mac ? 1 : 2);
-                if (peerWatch->mac) {
-                    resources->stationPeer.id = peerWatch->id;
-                    resources->stationPeer.mapped = 1;
-                    resources->stationPeer.unmapped = 0;
-                }
+                if (peerWatch->mac)
+                    peerWatch->id = resources->stationPeer.id;
             }
         }
         (void)NcmHttObserveStationUnmap(&resources->stationPeer, frame, bytes, (UCHAR)endpoint);
@@ -5777,13 +5774,15 @@ static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerI
         if (NcmDpBuildStationTxExtData(extension, contexts->dpExtraDevice + FrameOffset,
                                        frameBytes) ||
             NcmDpBuildStationTxExt(descriptor, contexts->dpExtraDevice + ExtOffset,
-                                   cookie, worker->wire->vdevPdevId, bankId, tid)) {
+                                   cookie, worker->wire->vdevPdevId, bankId, tid,
+                                   resources->stationPeer.astIndex, resources->stationPeer.astHash)) {
             status = STATUS_INVALID_PARAMETER;
             goto restore;
         }
         NcmTraceWdi(NcmTraceStationTxPrepare, (ULONG)STATUS_SUCCESS, 7);
     } else if (NcmDpBuildStationTx(descriptor, contexts->dpExtraDevice + FrameOffset,
-                                   cookie, frameBytes, worker->wire->vdevPdevId, bankId, tid)) {
+                                   cookie, frameBytes, worker->wire->vdevPdevId, bankId, tid,
+                                   resources->stationPeer.astIndex, resources->stationPeer.astHash)) {
         status = STATUS_INVALID_PARAMETER;
         goto restore;
     }
