@@ -19,6 +19,8 @@ static PNDIS_MINIPORT_WDI_DATA_HANDLERS currentHandlers;
 static BOOLEAN withholdReceive;
 static BOOLEAN peerActive, peerReady, pendingPeerDelete, confirmPeerInline;
 static BOOLEAN submitTx, abortWhileCopy;
+static BOOLEAN burstTx, burstCancel;
+static ULONG burstSent;
 static NET_BUFFER_LIST txNbl;
 static NET_BUFFER txNb;
 static WDI_FRAME_METADATA txMetadata;
@@ -157,7 +159,10 @@ static VOID TestDequeueTx(NDIS_HANDLE path, UINT32 quantum, UINT8 maxFrames, UIN
 static VOID TestTransferComplete(NDIS_HANDLE path, WDI_TX_FRAME_STATUS status, PNET_BUFFER_LIST nbl)
 {
     assert(path == expectedPath && status == WDI_TxFrameStatus_Ok && nbl == &txNbl);
-    assert(creditPauses == creditRestarts + 1);
+    if (!burstTx)
+        assert(creditPauses == creditRestarts + 1);
+    else
+        ++txMetadata.FrameID;
     ++txTransferred;
     currentHandlers->TxDataSendHandler(&storage, 0, 1, WDI_EXT_TID_UNKNOWN, 1, 1, FALSE);
     if (abortWhileCopy) {
@@ -170,6 +175,12 @@ static VOID TestTransferComplete(NDIS_HANDLE path, WDI_TX_FRAME_STATUS status, P
 static VOID TestSendComplete(NDIS_HANDLE path, WDI_TX_FRAME_STATUS status, UINT16 frames,
                               WDI_FRAME_ID *ids, WDI_TX_COMPLETE_DATA *details)
 {
+    if (burstTx) {
+        assert(path == expectedPath && frames == 1 && ids[0] == 100 + burstSent && !details);
+        assert(status == (burstCancel ? WDI_TxFrameStatus_SendCancelled : WDI_TxFrameStatus_Ok));
+        ++burstSent;
+        return;
+    }
     assert(path == expectedPath && frames == 1 && ids[0] == 9 && !details && txWorkerCalls == 1);
     assert(status == (abortWhileCopy ? WDI_TxFrameStatus_SendCancelled : WDI_TxFrameStatus_Ok));
     ++txSent;
@@ -218,6 +229,13 @@ static NDIS_STATUS TestDeferSend(PVOID context, const UCHAR *frame, ULONG bytes,
     assert(context == &storage && txTransferred == 1 && !txSent);
     assert(bytes == sizeof(txPacket) && !memcmp(frame, txPacket, bytes));
     return NDIS_STATUS_PENDING;
+}
+
+static NDIS_STATUS TestBurstSend(PVOID context, const UCHAR *frame, ULONG bytes, ULONG exemption)
+{
+    assert(context == &storage && bytes == sizeof(txPacket) &&
+           exemption == WDI_EXEMPT_NO_EXEMPTION && !memcmp(frame, txPacket, bytes));
+    return NDIS_STATUS_SUCCESS;
 }
 
 static VOID TestPeerCreate(NDIS_HANDLE path, WDI_PORT_ID port, WDI_PEER_ID peer, WDI_MAC_ADDRESS address)
@@ -301,7 +319,7 @@ static ULONG txWakeups;
 
 static VOID TestSignalStationTx(PVOID owner)
 {
-    assert(owner == &storage && storage.stationTxBytes == sizeof(txPacket));
+    assert(owner == &storage && storage.stationTxCount);
     assert(!storage.stationTxDequeuing);
     ++txWakeups;
 }
@@ -315,7 +333,8 @@ static NDIS_STATUS TestStationFrame(NcmTal *tal, const UCHAR *frame, ULONG bytes
     status = NcmTalStationReceive(tal, frame, bytes);
     if (send && submitTx && !abortWhileCopy) {
         NcmTalServiceStationTx(tal, TestDeferSend, &storage);
-        assert(!txSent && storage.stationTxBytes == sizeof(txPacket));
+        assert(!txSent && storage.stationTxCount == 1 &&
+               storage.stationTx[storage.stationTxHead].bytes == sizeof(txPacket));
         assert(creditPauses == creditRestarts + 1);
     }
     NcmTalServiceStationTx(tal, send, &storage);
@@ -367,7 +386,8 @@ int main(void)
     txMetadata.u.txMetaData.ExemptionAction = WDI_EXEMPT_ON_KEY_MAPPING_KEY_UNAVAILABLE;
     assert(TestStationFrame(tal, frame, sizeof(frame), TestSend) == NDIS_STATUS_SUCCESS);
     assert(receiveFreed == 1 && !receiveAllocated);
-    assert(txSent == 1 && txRestarts == 1 && !storage.stationTxBytes && !storage.stationTxFrame[0]);
+    assert(txSent == 1 && txRestarts == 1 && !storage.stationTxCount &&
+           !storage.stationTx[0].frame[0]);
     assert(storage.stationTxSendCompletions == 1);
     assert(txWakeups == 1);
     abortWhileCopy = TRUE;
@@ -399,6 +419,28 @@ int main(void)
     txMetadata.u.txMetaData.ExemptionAction = WDI_EXEMPT_ALWAYS;
     handlers.TxTargetDescInitHandler(tal, &txNbl, &status);
     assert(status == NDIS_STATUS_NOT_SUPPORTED);
+    abortWhileCopy = FALSE;
+    burstTx = TRUE;
+    txMetadata.FrameID = 100;
+    txMetadata.u.txMetaData.ExemptionAction = WDI_EXEMPT_NO_EXEMPTION;
+    handlers.TxDataSendHandler(tal, 0, 1, WDI_EXT_TID_UNKNOWN,
+                               NcmTalStationTxSlots + 1, 0, FALSE);
+    assert(storage.stationTxCount == NcmTalStationTxSlots && txMetadata.FrameID == 108);
+    assert(creditPauses == creditRestarts + 1);
+    NcmTalServiceStationTx(tal, TestBurstSend, &storage);
+    assert(!storage.stationTxCount && burstSent == NcmTalStationTxSlots &&
+           creditPauses == creditRestarts);
+    handlers.TxDataSendHandler(tal, 0, 1, WDI_EXT_TID_UNKNOWN, 2, 0, FALSE);
+    NcmTalServiceStationTx(tal, TestBurstSend, &storage);
+    assert(!storage.stationTxCount && burstSent == NcmTalStationTxSlots + 2);
+    handlers.TxDataSendHandler(tal, 0, 1, WDI_EXT_TID_UNKNOWN, NcmTalStationTxSlots, 0, FALSE);
+    handlers.TxAbortHandler(tal, 0, 1, &status);
+    assert(status == NDIS_STATUS_PENDING && txAborted == 1);
+    burstCancel = TRUE;
+    NcmTalServiceStationTx(tal, NULL, NULL);
+    assert(!storage.stationTxCount && burstSent == 2 * NcmTalStationTxSlots + 2 &&
+           creditPauses == creditRestarts && txAborted == 2);
+    burstTx = FALSE;
     assert(NcmTalStationReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_SUCCESS);
     assert(NcmTalStationReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_SUCCESS);
     confirmPeerInline = FALSE;

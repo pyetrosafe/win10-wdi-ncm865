@@ -6,6 +6,14 @@
 #include <dot11wdi.h>
 #include "dpplan.h"
 
+enum { NcmTalStationTxSlots = 8 };
+typedef struct {
+    WDI_FRAME_ID id;
+    ULONG bytes;
+    ULONG exemption;
+    UCHAR frame[NcmDpStationTxMaxBytes];
+} NcmTalTxSlot;
+
 /* The TAL owns RX storage until WDI returns each indicated frame. */
 typedef struct NcmTal {
     NDIS_HANDLE adapter;             /* NDIS miniport adapter handle */
@@ -28,10 +36,9 @@ typedef struct NcmTal {
     BOOLEAN stationTxDequeuing;
     BOOLEAN stationTxAbortPending;
     BOOLEAN stationTxCreditPaused;
-    WDI_FRAME_ID stationTxId;
-    ULONG stationTxBytes;
-    ULONG stationTxExemption;
-    UCHAR stationTxFrame[NcmDpStationTxMaxBytes];
+    ULONG stationTxHead;
+    ULONG stationTxCount;
+    NcmTalTxSlot stationTx[NcmTalStationTxSlots];
     volatile LONG removed;
     /* Scalar counters only; safe to log without redaction. */
     volatile LONG txDataSendCalls;

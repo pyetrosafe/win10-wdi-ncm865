@@ -55,7 +55,7 @@ static VOID NcmConfirmStationTxAbort(NcmTal *tal)
     KIRQL irql;
     BOOLEAN confirm;
     KeAcquireSpinLock(&tal->receiveLock, &irql);
-    confirm = tal->stationTxAbortPending && !tal->stationTxDequeuing && !tal->stationTxBytes;
+    confirm = tal->stationTxAbortPending && !tal->stationTxDequeuing && !tal->stationTxCount;
     if (confirm)
         tal->stationTxAbortPending = FALSE;
     KeReleaseSpinLock(&tal->receiveLock, irql);
@@ -63,12 +63,18 @@ static VOID NcmConfirmStationTxAbort(NcmTal *tal)
         tal->api->TxAbortConfirm(tal->dataPathHandle);
 }
 
+static ULONG NcmStationTxLimit(const NcmTal *tal)
+{
+    return tal->stationTxAuthorized ? NcmTalStationTxSlots : 1;
+}
+
 static VOID NcmReturnStationTxCredit(NcmTal *tal)
 {
     KIRQL irql;
     BOOLEAN restart;
     KeAcquireSpinLock(&tal->receiveLock, &irql);
-    restart = tal->stationTxCreditPaused && !tal->stationTxDequeuing && !tal->stationTxBytes;
+    restart = tal->stationTxCreditPaused && !tal->stationTxDequeuing &&
+              tal->stationTxCount < NcmStationTxLimit(tal);
     if (restart)
         tal->stationTxCreditPaused = FALSE;
     KeReleaseSpinLock(&tal->receiveLock, irql);
@@ -239,33 +245,48 @@ VOID NcmTalAuthorizeStation(NcmTal *tal)
 VOID NcmTalServiceStationTx(NcmTal *tal, NcmTalStationSend send, PVOID sendContext)
 {
     KIRQL irql;
-    ULONG txBytes, exemption;
-    BOOLEAN canSend;
-    KeAcquireSpinLock(&tal->receiveLock, &irql);
-    canSend = send && tal->stationTxWindow && !InterlockedCompareExchange(&tal->removed, 0, 0);
-    if (!send) {
-        tal->stationTxWindow = FALSE;
-        tal->stationTxAuthorized = FALSE;
-    }
-    txBytes = tal->stationTxBytes;
-    exemption = tal->stationTxExemption;
-    KeReleaseSpinLock(&tal->receiveLock, irql);
-    if (txBytes) {
-        NDIS_STATUS txStatus = canSend ? send(sendContext, tal->stationTxFrame, txBytes, exemption)
-                                      : NDIS_STATUS_REQUEST_ABORTED;
-        WDI_FRAME_ID id = tal->stationTxId;
-        if (txStatus == NDIS_STATUS_PENDING)
-            return;
+    ULONG served;
+
+    for (served = 0; served < NcmTalStationTxSlots; ++served) {
+        NcmTalTxSlot *slot;
+        BOOLEAN canSend;
+        NDIS_STATUS status;
+        WDI_FRAME_ID id;
+        KeAcquireSpinLock(&tal->receiveLock, &irql);
+        if (!send) {
+            tal->stationTxWindow = FALSE;
+            tal->stationTxAuthorized = FALSE;
+        }
+        if (!tal->stationTxCount) {
+            KeReleaseSpinLock(&tal->receiveLock, irql);
+            break;
+        }
+        canSend = send && tal->stationTxWindow &&
+                  !InterlockedCompareExchange(&tal->removed, 0, 0);
+        slot = &tal->stationTx[tal->stationTxHead];
+        KeReleaseSpinLock(&tal->receiveLock, irql);
+
+        status = canSend ? send(sendContext, slot->frame, slot->bytes, slot->exemption)
+                         : NDIS_STATUS_REQUEST_ABORTED;
+        if (status == NDIS_STATUS_PENDING)
+            break;
+        id = slot->id;
         InterlockedIncrement(&tal->stationTxSendCompletions);
         tal->api->TxSendCompleteIndication(tal->dataPathHandle,
-            txStatus == NDIS_STATUS_SUCCESS ? WDI_TxFrameStatus_Ok : WDI_TxFrameStatus_SendCancelled,
+            status == NDIS_STATUS_SUCCESS ? WDI_TxFrameStatus_Ok : WDI_TxFrameStatus_SendCancelled,
             1, &id, NULL);
-        RtlSecureZeroMemory(tal->stationTxFrame, txBytes);
+        RtlSecureZeroMemory(slot->frame, slot->bytes);
         KeAcquireSpinLock(&tal->receiveLock, &irql);
-        tal->stationTxBytes = 0;
+        slot->bytes = 0;
+        tal->stationTxHead = (tal->stationTxHead + 1) % NcmTalStationTxSlots;
+        --tal->stationTxCount;
         KeReleaseSpinLock(&tal->receiveLock, irql);
-        NcmConfirmStationTxAbort(tal);
+
+        // On failure the worker may have a DMA buffer it cannot yet reclaim.
+        if (canSend && status != NDIS_STATUS_SUCCESS)
+            break;
     }
+    NcmConfirmStationTxAbort(tal);
     NcmReturnStationTxCredit(tal);
 }
 
@@ -302,7 +323,7 @@ static VOID NcmTxAbort(TAL_TXRX_HANDLE ctx, WDI_PORT_ID port, WDI_PEER_ID peer,
             KeAcquireSpinLock(&tal->receiveLock, &irql);
             tal->stationTxWindow = FALSE;
             tal->stationTxAuthorized = FALSE;
-            if (tal->stationTxDequeuing || tal->stationTxBytes) {
+            if (tal->stationTxDequeuing || tal->stationTxCount) {
                 tal->stationTxAbortPending = TRUE;
                 *status = NDIS_STATUS_PENDING;
             }
@@ -349,26 +370,26 @@ static VOID NcmTxTargetDescDeInit(TAL_TXRX_HANDLE ctx, PNET_BUFFER_LIST nbl)
     UNREFERENCED_PARAMETER(nbl);
 }
 
-static VOID NcmTakeStationTx(NcmTal *tal, WDI_PORT_ID port, WDI_PEER_ID peer, UINT16 queued)
+static BOOLEAN NcmTakeStationTxOne(NcmTal *tal)
 {
     PNET_BUFFER_LIST nbl = NULL;
     PNET_BUFFER nb;
     PWDI_FRAME_METADATA metadata;
     PVOID data;
+    NcmTalTxSlot *slot;
     ULONG bytes = 0;
     KIRQL irql;
-    BOOLEAN copied = FALSE, cancelNotify = FALSE;
+    BOOLEAN copied = FALSE, pause = FALSE, cancelNotify = FALSE;
     WDI_FRAME_ID cancelledId = 0;
 
-    if (!queued || port != NcmTalStationPort || (peer != NcmTalStationPeer && peer != WDI_PEER_ANY))
-        return;
     KeAcquireSpinLock(&tal->receiveLock, &irql);
-    if (!tal->stationTxWindow || tal->stationTxDequeuing || tal->stationTxBytes ||
-        tal->stationTxCreditPaused) {
+    if (!tal->stationTxWindow || tal->stationTxDequeuing ||
+        tal->stationTxCount >= NcmStationTxLimit(tal) || tal->stationTxCreditPaused) {
         KeReleaseSpinLock(&tal->receiveLock, irql);
-        return;
+        return FALSE;
     }
     tal->stationTxDequeuing = TRUE;
+    slot = &tal->stationTx[(tal->stationTxHead + tal->stationTxCount) % NcmTalStationTxSlots];
     KeReleaseSpinLock(&tal->receiveLock, irql);
 
     tal->api->TxDequeueIndication(tal->dataPathHandle, WDI_QUANTUM_INVALID, 1, 1, &nbl);
@@ -377,23 +398,23 @@ static VOID NcmTakeStationTx(NcmTal *tal, WDI_PORT_ID port, WDI_PEER_ID peer, UI
         metadata = nbl->MiniportReserved[0];
         bytes = nb ? NET_BUFFER_DATA_LENGTH(nb) : 0;
         KeAcquireSpinLock(&tal->receiveLock, &irql);
-        if (tal->stationTxWindow && bytes >= 24 && bytes <= sizeof(tal->stationTxFrame) &&
+        if (tal->stationTxWindow && bytes >= 24 && bytes <= sizeof(slot->frame) &&
             !NET_BUFFER_NEXT_NB(nb) && metadata && NcmStationTxAllowed(tal, &metadata->u.txMetaData)) {
-            data = NdisGetDataBuffer(nb, bytes, tal->stationTxFrame, 1, 0);
+            data = NdisGetDataBuffer(nb, bytes, slot->frame, 1, 0);
             if (data) {
-                if (data != tal->stationTxFrame)
-                    RtlCopyMemory(tal->stationTxFrame, data, bytes);
-                tal->stationTxId = metadata->FrameID;
-                tal->stationTxExemption = (ULONG)metadata->u.txMetaData.ExemptionAction;
-                tal->stationTxCreditPaused = TRUE;
+                if (data != slot->frame)
+                    RtlCopyMemory(slot->frame, data, bytes);
+                slot->id = metadata->FrameID;
+                slot->exemption = (ULONG)metadata->u.txMetaData.ExemptionAction;
+                pause = tal->stationTxCount + 1 >= NcmStationTxLimit(tal);
+                if (pause)
+                    tal->stationTxCreditPaused = TRUE;
                 copied = TRUE;
             }
         }
         KeReleaseSpinLock(&tal->receiveLock, irql);
     }
-    // Transfer completion can synchronously schedule another frame. Mark the
-    // only hardware credit as occupied before returning the NBL to WDI.
-    if (copied)
+    if (pause)
         tal->api->TxSendPauseIndication(tal->dataPathHandle, NcmTalStationPort,
             WDI_PEER_ANY, UINT32_MAX, WDI_TX_PAUSE_REASON_CREDIT);
     if (nbl)
@@ -402,11 +423,12 @@ static VOID NcmTakeStationTx(NcmTal *tal, WDI_PORT_ID port, WDI_PEER_ID peer, UI
     KeAcquireSpinLock(&tal->receiveLock, &irql);
     if (copied) {
         if (tal->stationTxWindow) {
-            tal->stationTxBytes = bytes;
+            slot->bytes = bytes;
+            ++tal->stationTxCount;
         } else {
             cancelNotify = TRUE;
-            cancelledId = tal->stationTxId;
-            RtlSecureZeroMemory(tal->stationTxFrame, bytes);
+            cancelledId = slot->id;
+            RtlSecureZeroMemory(slot->frame, bytes);
         }
     }
     tal->stationTxDequeuing = FALSE;
@@ -420,6 +442,17 @@ static VOID NcmTakeStationTx(NcmTal *tal, WDI_PORT_ID port, WDI_PEER_ID peer, UI
     }
     NcmConfirmStationTxAbort(tal);
     NcmReturnStationTxCredit(tal);
+    return copied && !cancelNotify;
+}
+
+static VOID NcmTakeStationTx(NcmTal *tal, WDI_PORT_ID port, WDI_PEER_ID peer, UINT16 queued)
+{
+    ULONG i;
+    if (port != NcmTalStationPort || (peer != NcmTalStationPeer && peer != WDI_PEER_ANY))
+        return;
+    for (i = 0; i < queued && i < NcmTalStationTxSlots; ++i)
+        if (!NcmTakeStationTxOne(tal))
+            break;
 }
 
 static VOID NcmTxDataSend(TAL_TXRX_HANDLE ctx, WDI_PORT_ID port,
