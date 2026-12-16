@@ -1,13 +1,14 @@
 #include "wmivdev.h"
+#include "wmiscan.h"
 
-int NcmWmiBuildPassiveVdevStart(uint32_t *out, uint32_t words,
-                                uint32_t frequency, uint32_t powerHalfDbm,
-                                uint32_t beaconInterval, uint32_t dtim,
-                                uint32_t chains)
+static int NcmWmiBuildVdevChannel(uint32_t *out, uint32_t words,
+                                  uint32_t frequency, uint32_t center,
+                                  uint32_t mode, uint32_t powerHalfDbm,
+                                  uint32_t beaconInterval, uint32_t dtim,
+                                  uint32_t chains)
 {
     uint32_t i;
     if (!out || words < NcmWmiVdevStartWords ||
-        frequency < 2412 || frequency > 2462 || (frequency - 2412) % 5 ||
         powerHalfDbm > 255 || !beaconInterval || beaconInterval > 65535 ||
         !dtim || dtim > 255 || !chains || chains > 2)
         return -1;
@@ -19,24 +20,42 @@ int NcmWmiBuildPassiveVdevStart(uint32_t *out, uint32_t words,
     out[19] = out[20] = chains;
     out[28] = 0xffffffff; /* Linux passes the inverse of the puncture map */
     out[29] = 0x00500018;
-    out[30] = out[31] = frequency;
-    out[33] = 0x81; /* MODE_11G, passive */
+    out[30] = frequency;
+    out[31] = center;
+    out[33] = mode;
     out[34] = (powerHalfDbm << 8) | (powerHalfDbm << 16);
     out[35] = powerHalfDbm << 8;
     out[36] = 0x00120000; /* empty NOA array */
     return 0;
 }
 
+int NcmWmiBuildPassiveVdevStart(uint32_t *out, uint32_t words,
+                                uint32_t frequency, uint32_t powerHalfDbm,
+                                uint32_t beaconInterval, uint32_t dtim,
+                                uint32_t chains)
+{
+    if (frequency < 2412 || frequency > 2462 || (frequency - 2412) % 5)
+        return -1;
+    return NcmWmiBuildVdevChannel(out, words, frequency, frequency, 0x81,
+                                  powerHalfDbm, beaconInterval, dtim, chains);
+}
+
 int NcmWmiBuildStaVdevStart(uint32_t *out, uint32_t words,
-                             uint32_t frequency, uint32_t powerHalfDbm,
+                             const uint8_t *rules, uint32_t rulesBytes,
+                             uint32_t frequency, uint32_t center,
                              uint32_t beaconInterval, uint32_t dtim,
                              uint32_t chains)
 {
-    if (NcmWmiBuildPassiveVdevStart(out, words, frequency, powerHalfDbm,
-                                    beaconInterval, dtim, chains))
+    uint32_t power, mode = 1; /* MODE_11G */
+    if (center) {
+        if (NcmWmiVht80Policy(rules, rulesBytes, frequency, center, &power) != NcmVht80Candidate)
+            return -1;
+        mode = 10u | (1u << 11) | (1u << 12); /* VHT80, HT and VHT */
+    } else if (NcmWmiRegAllowsStaTx(rules, rulesBytes, frequency, &power)) {
         return -1;
-    out[33] &= ~0x80u;
-    return 0;
+    }
+    return NcmWmiBuildVdevChannel(out, words, frequency, center ? center : frequency,
+                                  mode, power * 2, beaconInterval, dtim, chains);
 }
 
 static uint32_t NcmVdevLe32(const uint8_t *p)

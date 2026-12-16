@@ -27,7 +27,27 @@ int main(void)
     assert(out[28] == 0xffffffff && out[29] == 0x00500018 &&
            out[30] == 2447 && out[31] == 2447 && out[33] == 0x81);
     assert(out[34] == 0x00282800 && out[35] == 0x2800 && out[36] == 0x00120000);
-    assert(NcmWmiBuildStaVdevStart(out, NcmWmiVdevStartWords, 2447, 40, 100, 1, 2) == 0);
+    {
+        uint32_t rules[] = {0x00640002, 0, 0x3a001, 0x02610038,
+                            0, 0, 0x3030, 1, 0, 0, 0, 1, 20, 40, 20, 80, 1, 1,
+                            0x00120020, 0x0260000c, (2472u << 16) | 2402, (20u << 16) | 40, 0,
+                            0x0260000c, (5250u << 16) | 5170, (17u << 16) | 80, 0};
+        const uint8_t *reg = (const uint8_t *)rules;
+        assert(NcmWmiBuildStaVdevStart(out, NcmWmiVdevStartWords, reg, sizeof(rules),
+                                        5180, 5210, 100, 1, 2) == 0);
+        assert(out[30] == 5180 && out[31] == 5210 && out[32] == 0 && out[33] == 0x180a);
+        assert(out[34] == 0x00222200 && out[35] == 0x2200);
+        assert(NcmWmiBuildStaVdevStart(out, NcmWmiVdevStartWords, reg, sizeof(rules),
+                                        5180, 5290, 100, 1, 2) != 0);
+        rules[26] = 1u << 3;
+        assert(NcmWmiBuildStaVdevStart(out, NcmWmiVdevStartWords, reg, sizeof(rules),
+                                        5180, 5210, 100, 1, 2) != 0);
+        rules[26] = 1u << 1;
+        assert(NcmWmiBuildStaVdevStart(out, NcmWmiVdevStartWords, reg, sizeof(rules),
+                                        5180, 5210, 100, 1, 2) != 0);
+        assert(NcmWmiBuildStaVdevStart(out, NcmWmiVdevStartWords, reg, sizeof(rules),
+                                        2447, 0, 100, 1, 2) == 0);
+    }
     assert(out[2] == 0 && out[33] == 1 && out[34] == 0x00282800);
     assert(NcmWmiBuildPassiveVdevStart(out, NcmWmiVdevStartWords,
                                        2448, 40, 100, 1, 2) != 0);

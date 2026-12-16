@@ -35,22 +35,28 @@ static void TestVht80Policy(void)
                         0x00120020, 0x0260000c, (5250u << 16) | 5170, (20u << 16) | 80, 0,
                         0x0260000c, (5650u << 16) | 5570, (20u << 16) | 80, 1u << 3};
     const uint8_t *bytes = (const uint8_t *)event;
-    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5180, 5210) == NcmVht80Candidate);
-    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5640, 5610) == NcmVht80Restricted);
-    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5220, 5230) == NcmVht80Unavailable);
-    assert(NcmWmiVht80Policy(bytes, sizeof(event) - 1, 5180, 5210) == NcmVht80Unavailable);
+    uint32_t power = 0;
+    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5180, 5210, &power) == NcmVht80Candidate);
+    assert(power == 20);
+    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5640, 5610, 0) == NcmVht80Restricted);
+    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5220, 5230, 0) == NcmVht80Unavailable);
+    assert(NcmWmiVht80Policy(bytes, sizeof(event) - 1, 5180, 5210, 0) == NcmVht80Unavailable);
     event[15] = 40;
-    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5180, 5210) == NcmVht80Unavailable);
+    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5180, 5210, 0) == NcmVht80Unavailable);
     event[15] = 80;
     event[20] = (5249u << 16) | 5170;
-    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5180, 5210) == NcmVht80Unavailable);
+    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5180, 5210, 0) == NcmVht80Unavailable);
     event[20] = (5250u << 16) | 5170;
     event[24] = (5250u << 16) | 5230;
-    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5180, 5210) == NcmVht80Restricted);
+    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5180, 5210, 0) == NcmVht80Restricted);
     event[26] = 1u << 7;
-    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5180, 5210) == NcmVht80Unavailable);
+    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5180, 5210, 0) == NcmVht80Unavailable);
     event[26] = 1u << 1;
-    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5180, 5210) == NcmVht80Restricted);
+    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5180, 5210, 0) == NcmVht80Restricted);
+    event[26] = 0;
+    event[25] = (12u << 16) | 80;
+    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5180, 5210, &power) == NcmVht80Candidate);
+    assert(power == 12);
 }
 
 int main(void)

@@ -77,8 +77,12 @@ static int NcmWmiFindRegRule(const uint8_t *frame, uint32_t bytes, uint32_t freq
                     bw = NcmScanLe32(frame + pos + 4);
                     flags = NcmScanLe32(frame + pos + 8);
                     if (overlapFlags && freq - half < (range >> 16) &&
-                        freq + half > (range & 0xffff))
+                        freq + half > (range & 0xffff)) {
+                        uint32_t rulePower = (bw >> 16) & 0xff;
                         overlap |= flags | ((bw & 0xffff) < width ? NcmRegNo80Mhz : 0);
+                        if (rulePower < limit)
+                            limit = rulePower;
+                    }
                     if (!(flags & rejectedFlags) && (bw & 0xffff) >= width &&
                         freq - half >= (range & 0xffff) && freq + half <= (range >> 16)) {
                         uint32_t rulePower = (bw >> 16) & 0xff;
@@ -88,8 +92,6 @@ static int NcmWmiFindRegRule(const uint8_t *frame, uint32_t bytes, uint32_t freq
                                 *radar = (flags & NcmRegRadar) != 0;
                             return 0;
                         }
-                        if (rulePower < limit)
-                            limit = rulePower;
                         found = 1;
                     }
                 }
@@ -122,16 +124,18 @@ int NcmWmiRegAllowsStaTx(const uint8_t *frame, uint32_t bytes, uint32_t freq,
 }
 
 NcmVht80Policy NcmWmiVht80Policy(const uint8_t *frame, uint32_t bytes,
-                                 uint32_t primary, uint32_t center)
+                                 uint32_t primary, uint32_t center, uint32_t *power)
 {
-    uint32_t power, flags;
+    uint32_t limit, flags;
     if (!NcmWifiVht80Primary(primary, center) || !frame || bytes < 76 ||
         NcmScanLe32(frame + 56) > 80 || NcmScanLe32(frame + 60) < 80 ||
-        NcmWmiFindRegRule(frame, bytes, center, 80, 0, &power, 0, &flags) ||
+        NcmWmiFindRegRule(frame, bytes, center, 80, 0, &limit, 0, &flags) ||
         (flags & (NcmRegDisabled | NcmRegNoOfdm | NcmRegNo20Mhz | NcmRegNo80Mhz)))
         return NcmVht80Unavailable;
     if (flags & (NcmRegNoIr | NcmRegRadar | NcmRegIndoorOnly))
         return NcmVht80Restricted;
+    if (power)
+        *power = limit;
     return NcmVht80Candidate;
 }
 

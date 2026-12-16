@@ -5069,7 +5069,7 @@ static NTSTATUS NcmBootResourcesServiceCe2(NcmBootResources *resources,
             if (!NcmWmiParseBeacon(frame, bytes, &beacon)) {
                 if (beacon.vht80CenterMhz) {
                     NcmVht80Policy policy = NcmWmiVht80Policy(wire->postInitEvents[2],
-                        wire->postInitEventLengths[2], beacon.frequency, beacon.vht80CenterMhz);
+                        wire->postInitEventLengths[2], beacon.frequency, beacon.vht80CenterMhz, NULL);
                     NcmTraceWdi(NcmTraceScanVht80, beacon.frequency,
                                 ((ULONG)policy << 16) | beacon.vht80CenterMhz);
                 }
@@ -6559,7 +6559,7 @@ static NTSTATUS NcmAssociateStation(NcmIpcrDiagnosticWorker *worker)
     NcmStationLink *link = &worker->link;
     const NcmWdiStationTarget *target = &worker->stationTarget;
     uint32_t create[NcmPeerCreateWords], start[NcmWmiVdevStartWords];
-    uint32_t up[NcmVdevUpWords], power;
+    uint32_t up[NcmVdevUpWords];
     uint32_t startStatus = MAXULONG;
     NcmHttPeerWatch map = {target->bssid};
     NcmWmiRuntimeReply createReply = {0};
@@ -6573,10 +6573,9 @@ static NTSTATUS NcmAssociateStation(NcmIpcrDiagnosticWorker *worker)
     attempt->cleanupStatus = STATUS_DEVICE_NOT_READY;
     RtlZeroMemory(&resources->stationPeer, sizeof(resources->stationPeer));
     if (!resources->ce1ServiceReady ||
-        NcmWmiRegAllowsStaTx(wire->postInitEvents[2], wire->postInitEventLengths[2],
-                             target->frequency, &power) || power > 127 ||
-        NcmWmiBuildStaVdevStart(start, NcmWmiVdevStartWords, target->frequency,
-                                 power * 2, target->beaconInterval, 1, 2) ||
+        NcmWmiBuildStaVdevStart(start, NcmWmiVdevStartWords,
+                                 wire->postInitEvents[2], wire->postInitEventLengths[2],
+                                 target->frequency, 0, target->beaconInterval, 1, 2) ||
         NcmWmiBuildPeerCreate(create, RTL_NUMBER_OF(create), target->bssid)) {
         attempt->exchangeStatus = STATUS_NOT_SUPPORTED;
         attempt->cleanupStatus = STATUS_SUCCESS;

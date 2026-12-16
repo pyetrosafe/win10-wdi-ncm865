@@ -31,9 +31,10 @@ int NcmWmiRegAllowsStaTx(const uint8_t *frame, uint32_t bytes, uint32_t freq,
 typedef enum {
     NcmVht80Unavailable, NcmVht80Candidate, NcmVht80Restricted
 } NcmVht80Policy;
-/* Scan classification only; the result does not authorize transmission. */
+/* Classifies firmware rules and returns the power limit only for a candidate.
+ * The caller still owns station and hardware policy. */
 NcmVht80Policy NcmWmiVht80Policy(const uint8_t *frame, uint32_t bytes,
-                                 uint32_t primary, uint32_t center);
+                                 uint32_t primary, uint32_t center, uint32_t *power);
 int NcmWmiBuildScanList(uint32_t *out, uint32_t words, uint32_t pdev,
                         const uint32_t power[NcmScanChannels]);
 int NcmWmiBuildPassiveScan(uint32_t *out, uint32_t words);
