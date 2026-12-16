@@ -245,13 +245,23 @@ uint32_t NcmRxCopyStationCcmp(uint8_t *out, uint32_t capacity, const uint8_t *bu
             (((uint32_t)frame[12] << 8) | frame[13]) < 1536)
             return 0;
     } else if (msdu.format == 1) {
-        payload = header;
+        if (msdu.bytes < 24 || (frame[0] != mpdu[FrameControl] &&
+                                !(header == 26 && frame[0] == 0x08)))
+            return 0;
+        // Native Wi-Fi decapsulation can omit QoS Control. The original
+        // frame control and QoS fields come from the validated MPDU TLV.
+        payload = frame[0] == 0x88 ? 26 : 24;
         prefix = 0;
-        if (msdu.bytes < header + 8 || frame[0] != mpdu[FrameControl] ||
+        if (msdu.bytes < payload + 8 ||
             !NcmRxMatchesMac(frame + 4, mpdu + Receiver) ||
             !NcmRxMatchesMac(frame + 10, mpdu + Transmitter) ||
             !NcmRxMatchesMac(frame + 16, mpdu + Source))
             return 0;
+        if (payload != header) {
+            for (i = 0; i < 6; ++i)
+                if (frame[payload + i] != NcmEapolSnap[i])
+                    return 0;
+        }
     } else {
         return 0;
     }

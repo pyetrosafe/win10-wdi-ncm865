@@ -35,7 +35,7 @@ static void TestCcmpReceive(void)
     static const uint8_t ap[6] = {2, 0, 0, 0, 0, 2};
     static const uint8_t source[6] = {2, 0, 0, 0, 0, 3};
     static const uint8_t snap[8] = {0xaa, 0xaa, 3, 0, 0, 0, 8, 0};
-    uint8_t buffer[NcmHttRxPayloadOffset + 20] = {0}, frame[40];
+    uint8_t buffer[NcmHttRxPayloadOffset + 40] = {0}, frame[40];
     uint8_t *mpdu = buffer + NcmHttRxMpduStartOffset + 8;
     uint8_t *payload = buffer + NcmHttRxPayloadOffset;
     NcmRxCcmpPacket packet;
@@ -74,6 +74,20 @@ static void TestCcmpReceive(void)
     mpdu[66] ^= 4;
     mpdu[86] |= 0x80;
     assert(!NcmRxCopyStationCcmp(frame, sizeof(frame), buffer, sizeof(buffer), 20, sta, ap, &packet));
+    mpdu[86] = 7;
+    buffer[80] = 38;
+    buffer[85] = 1; /* Native Wi-Fi with QoS stripped by decapsulation. */
+    memcpy(payload, mpdu + 56, 24);
+    payload[0] = 0x08;
+    memcpy(payload + 24, snap, sizeof(snap));
+    memset(payload + 32, 0x5a, 6);
+    assert(NcmRxCopyStationCcmp(frame, sizeof(frame), buffer, sizeof(buffer), 38,
+                                sta, ap, &packet) == 40);
+    assert(frame[0] == 0x88 && frame[24] == 7 && packet.trafficClass == 7);
+    assert(!memcmp(frame + 26, snap, sizeof(snap)) && frame[39] == 0x5a);
+    payload[24] ^= 1;
+    assert(!NcmRxCopyStationCcmp(frame, sizeof(frame), buffer, sizeof(buffer), 38,
+                                 sta, ap, &packet));
 }
 
 int main(void)
