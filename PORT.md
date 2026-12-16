@@ -1,5 +1,7 @@
 ## Estado Executivo Atual (Handoff)
 
+- **v0.100.121 selecionada:** após o reboot, verificar a presença PCIe, confirmar a versão carregada e testar a conexão WPA2 e o HTTPS pela NCM865. Na v0.100.120, o teste físico confirmou a instalação individual antes da de grupo, mas a resposta final retornou `HTT DROP` antes da instalação da chave de grupo. A v0.100.121 aguarda as duas confirmações CCMP, mantendo o prazo de conexão e a condição de autorização. Build, assinatura, catálogo e 29 testes passaram.
+
 - **Próxima inicialização:** verificar a presença PCIe e testar o driver carregado após o reinício manual. A ponte está presente e a nova detecção retornou sucesso, mas o endpoint segue ausente. O coletor agora distingue a instância histórica do dispositivo presente. Os 29 testes passaram.
 
 - **Retomada:** consulta atual encontrou apenas a instância fantasma da NCM865 e nenhuma interface WLAN. A coleta automática executou após o boot; a v0.100.120 não tem teste físico confirmado. Conexão e internet permanecem pendentes; testar o driver carregado quando o endpoint PCIe retornar.
@@ -2145,3 +2147,5 @@ nem testado em hardware.
 **Retomada — validação física indisponível:** a função Wi-Fi permanece ausente dos dispositivos presentes e não há interface WLAN. Os 27 scripts de teste passaram; a tarefa Ncm865ValidateWhenPresent permanece pronta e seu último resultado é 0. Conexão e internet continuam pendentes de teste físico após reenumeração, sem reinstalação presumida.
 
 **Coleta antes do reinício manual:** a nova detecção na ponte PCIe teve saída 0 e a NCM865 continuou como instância histórica. O coletor registrou separadamente a versão selecionada 0.100.120.0. O teste com um identificador inexistente deixou os campos históricos vazios. A cópia local do coletor foi conferida e os 29 testes passaram. Após o reinício, verificar a presença do dispositivo e testar a versão carregada.
+
+**v0.100.120 em hardware e preparação da v0.100.121:** PnP 0, varredura e associação confirmadas. O firmware confirmou a chave individual antes da resposta final, descartou a resposta e confirmou a chave de grupo depois. A interface ficou sem IPv4, gateway ou HTTPS. A v0.100.121 aguarda ambas as chaves antes de transmitir a resposta final e foi selecionada via SetupAPI. O efeito em hardware permanece por verificar. Build WDK, assinatura, catálogo e 29 testes passaram. Após o reinício, verificar a versão efetivamente carregada e testar a conexão antes de qualquer nova troca de pacote.

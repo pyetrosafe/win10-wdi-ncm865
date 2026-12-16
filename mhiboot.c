@@ -5922,7 +5922,10 @@ static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, U
         NcmTraceWdi(NcmTraceTalSend, (ULONG)NDIS_STATUS_INVALID_DATA, bytes);
         return NDIS_STATUS_INVALID_DATA;
     }
-    if (final && !(worker->link.installedKeys & 1))
+    // WDI can enqueue the final reply before its initial GTK OID arrives.
+    // Keep it queued while the worker services the initial key installs.
+    if (final && (!(worker->link.installedKeys & 1u) ||
+                  !(worker->link.installedKeys & 0x1eu)))
         return NDIS_STATUS_PENDING;
     sendStatus = NcmSendStationFrame(worker, tx->peerId, packet, bytes, protectedFrame,
                                       FALSE, final, (ULONG)tid, tx);
