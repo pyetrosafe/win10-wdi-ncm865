@@ -6948,7 +6948,10 @@ static VOID NcmIpcrDiagnosticThread(PVOID context)
         if (worker->link.authorized && received == NcmStationRxBatch)
             continue;
         if (worker->link.authorized && KeQueryInterruptTime() < worker->datapathActiveUntil) {
-            status = NcmWaitStationDatapath(worker, -5000, TRUE);
+            // Poll after 200 us when this pass received data, and back off
+            // to 500 us when an active pass finds the rings empty.
+            const LONGLONG dueTime = received ? -2000 : -5000;
+            status = NcmWaitStationDatapath(worker, dueTime, TRUE);
         } else if (worker->link.authorized && worker->stationTxReady) {
             PVOID events[] = {&worker->stopEvent, worker->stationTxReady};
             status = KeWaitForMultipleObjects(RTL_NUMBER_OF(events), events, WaitAny,

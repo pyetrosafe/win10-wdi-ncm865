@@ -1,5 +1,7 @@
 ## Estado Executivo Atual (Handoff)
 
+- **v0.100.147 selecionada para reinício:** após reiniciar, verificar e testar o driver efetivamente carregado antes de nova instalação. Confirmar PnP, varredura, WPA2 e HTTPS pela NCM865 e comparar as sondas de 4 MiB com a v0.100.146. A espera após uma passagem que recebeu dados foi reduzida para 200 microssegundos. Build WDK, catálogo assinado e 29 testes passaram.
+
 - **v0.100.146 em hardware:** PnP 0 no primeiro boot, após recuperação interna do WLFW. Varredura antes da associação, WPA2 e duas consultas HTTPS passaram. As sondas de 4 MiB mediram 36,25/35,34 e 39,80/35,40 Mbps. Na terceira rodada, com ETW, nenhum lote RX atingiu 64 descritores. A versão permanece ativa.
 
 - **v0.100.146 selecionada para reinício:** verificar e testar o driver efetivamente carregado após o reinício, antes de qualquer nova instalação. Confirmar PnP, varredura, WPA2 e HTTPS pela placa. Comparar duas sondas de 4 MiB com a v0.100.145. Se houver Código 10, ler a métrica de abertura antes de reiniciar o dispositivo.
@@ -72,9 +74,9 @@
 
 - **v0.100.132 selecionada:** após o reinício, verificar e testar o driver carregado antes de qualquer troca. Confirmar presença PCIe, varredura, WPA2 estável e HTTPS pela NCM865. Se o descarte persistir, comparar os contadores TX DE anteriores à associação e posteriores à falha. Build WDK, assinatura, catálogo, leitor ETW e 29 testes passaram.
 
-- **v0.100.131 em hardware:** PnP 0 após reinício normal, varredura e associação concluídas. A configuração explícita de Native Wi-Fi não resolveu o descarte da resposta final. O Windows permaneceu desconectado.
-
 ## Handoff anterior
+
+- **v0.100.131 em hardware:** PnP 0 após reinício normal, varredura e associação concluídas. A configuração explícita de Native Wi-Fi não resolveu o descarte da resposta final. O Windows permaneceu desconectado.
 
 - **REA/Ghidra no Windows:** a configuração local do REA recebeu o caminho absoluto do JDK instalado. Uma nova instância do MCP abriu o binário original com Ghidra 12.2 e retornou resultados da busca por EAPOL.
 
@@ -2353,3 +2355,5 @@ O Windows confirmou a seleção diferida da v0.100.144. Após o reinício, verif
 **v0.100.146 — drenagem de recepção sob carga:** ao consumir um lote inteiro de 64 descritores com a estação autorizada, o worker volta a consultar os anéis sem a espera programada. No laço principal, as tarefas de controle e transmissão continuam sendo atendidas em cada passagem. Durante espera por conclusões TX, o prazo máximo e as verificações de remoção ou parada continuam valendo. A v0.100.145 mediu 40,13/34,02 e 32,63/34,75 Mbps em duas sondas HTTPS de 4 MiB pela NCM865, com 163 e 142 ms de abertura TCP/TLS. As sondas não equivalem ao Speedtest. Build WDK, assinatura, catálogo e 29 testes passaram. O Windows confirmou a seleção diferida da v0.100.146. Após reiniciar, verificar e testar o driver carregado antes de atualizar. Esta versão não altera o boot WLFW ou a política de canais.
 
 **v0.100.146 — teste físico depois do reinício:** o firmware retornou falha inicial WLFW `0xC0000185`, a recuperação interna registrou reset bem-sucedido e a abertura concluiu com QMI 28/28 e PnP 0. O dispositivo não precisou de reinício manual. A varredura antes da associação passou, seguida por WPA2-CCMP e duas consultas HTTPS vinculadas à NCM865. Uma nova varredura durante a conexão foi recusada com `0x80000011`. As duas sondas HTTPS de 4 MiB mediram 36,25/35,34 e 39,80/35,40 Mbps. A mesma sonda na v0.100.145 havia registrado 40,13/34,02 e 32,63/34,75 Mbps. A terceira rodada da v0.100.146, com ETW, mediu 36,32/32,97 Mbps e mostrou 1.500 passagens de recepção, máximo de 53 descritores por passagem e zero lotes de 64. A mudança de espera por lote cheio não foi exercitada nessa carga. Os 29 testes automatizados passaram. Continua pendente a medição comparável de velocidade e das três latências pela NCM865.
+
+**v0.100.147 — espera após lotes parciais de recepção:** a captura feita com a v0.100.146 teve 1.500 passagens RX, das quais 1.018 processaram entre 1 e 3 descritores, 480 entre 4 e 15, uma entre 16 e 31 e uma acima de 31, sem atingir 64. A nova versão usa uma espera de 200 microssegundos após passagens com recepção ativa e de 500 microssegundos quando a passagem não encontra dados. Um lote cheio continua sem espera adicional. A autenticação, o tratamento de canal e a recuperação WLFW seguem pelos caminhos existentes. Build WDK, assinatura, catálogo e 29 testes passaram. O Windows confirmou a seleção diferida da v0.100.147. Após o reinício, verificar e testar o driver carregado antes de nova instalação. O ganho em hardware e o custo em CPU ainda não foram medidos.
