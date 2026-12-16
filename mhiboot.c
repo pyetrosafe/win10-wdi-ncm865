@@ -5678,7 +5678,7 @@ static ULONG NcmCopyAuthorizedStationFrame(NcmIpcrDiagnosticWorker *worker,
     return bytes;
 }
 
-static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker)
+static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker, ULONG *processed)
 {
     NcmBootResources *resources = worker->resources;
     NcmStationLink *link = &worker->link;
@@ -5688,6 +5688,8 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker)
     NcmDpLinkAddress *refillRing;
     volatile ULONG *head, *tail;
     ULONG ring, sampled = 0, valid = 0, eapol = 0, copied = 0;
+    if (processed)
+        *processed = 0;
     if (!resources->quickWmiStartup || worker->wire->httRxSetupStatus != STATUS_SUCCESS)
         return STATUS_SUCCESS;
     if (!contexts->dpExtraArena || contexts->dpExtraBytes < NcmRxRefillTail + sizeof(ULONG))
@@ -5778,6 +5780,8 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker)
         NcmTraceWdi(NcmTraceReoEapol, eapol, valid);
         NcmTraceWdi(NcmTraceWdiEapol, copied, eapol);
     }
+    if (processed)
+        *processed = sampled;
     return STATUS_SUCCESS;
 }
 
@@ -5967,6 +5971,19 @@ static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerI
             break;
         }
         if (protectedFrame) {
+            ULONG processed = 0;
+            // RX uses the same BAR window and restores the selected page.
+            // Leave the TX descriptor owned by the device until WBM returns it.
+            NTSTATUS receive = NcmBootResourcesServiceCe1(resources, worker->stopFlag,
+                                                          worker->wire, NULL);
+            if (receive == STATUS_SUCCESS)
+                receive = NcmServiceStationReceive(worker, &processed);
+            if (receive != STATUS_SUCCESS) {
+                status = receive;
+                goto restore;
+            }
+            if (processed)
+                continue;
             if (NcmWaitStationDatapath(worker, -1000, FALSE) == STATUS_SUCCESS) {
                 status = STATUS_CANCELLED;
                 goto restore;
@@ -6703,7 +6720,7 @@ static VOID NcmIpcrDiagnosticThread(PVOID context)
         status = NcmIpcrWorkerServiceKeys(worker);
         if (status != STATUS_SUCCESS)
             break;
-        status = NcmServiceStationReceive(worker);
+        status = NcmServiceStationReceive(worker, NULL);
         if (status != STATUS_SUCCESS)
             break;
         status = NcmMaintainStationLink(worker);
