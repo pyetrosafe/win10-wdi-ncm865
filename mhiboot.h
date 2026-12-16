@@ -669,7 +669,7 @@ NTSTATUS NcmIpcrWorkerStart(NcmBootResources *resources, volatile LONG *stopFlag
                             VOID (*completed)(PVOID), PVOID completedContext,
                             NcmIpcrDiagnosticWorker **result);
 typedef VOID (*NcmWmiStationComplete)(PVOID context, NTSTATUS status);
-typedef NDIS_STATUS (*NcmWmiStationSend)(PVOID context, const UCHAR *frame, ULONG bytes);
+typedef NDIS_STATUS (*NcmWmiStationSend)(PVOID context, const UCHAR *frame, ULONG bytes, ULONG exemption);
 typedef enum { NcmStationTxCompleted, NcmStationRxReplay } NcmStationStatistic;
 typedef struct {
     NDIS_STATUS (*start)(PVOID context, const UCHAR bssid[6], const NcmWdiAssocFrames *frames);

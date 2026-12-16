@@ -203,16 +203,18 @@ static VOID TestTxPause(NDIS_HANDLE path, WDI_PORT_ID port, WDI_PEER_ID peer, UI
     ++creditPauses;
 }
 
-static NDIS_STATUS TestSend(PVOID context, const UCHAR *frame, ULONG bytes)
+static NDIS_STATUS TestSend(PVOID context, const UCHAR *frame, ULONG bytes, ULONG exemption)
 {
+    assert(exemption == (ULONG)txMetadata.u.txMetaData.ExemptionAction);
     assert(context == &storage && txTransferred == 1);
     assert(bytes == sizeof(txPacket) && !memcmp(frame, txPacket, bytes));
     ++txWorkerCalls;
     return NDIS_STATUS_SUCCESS;
 }
 
-static NDIS_STATUS TestDeferSend(PVOID context, const UCHAR *frame, ULONG bytes)
+static NDIS_STATUS TestDeferSend(PVOID context, const UCHAR *frame, ULONG bytes, ULONG exemption)
 {
+    assert(exemption == (ULONG)txMetadata.u.txMetaData.ExemptionAction);
     assert(context == &storage && txTransferred == 1 && !txSent);
     assert(bytes == sizeof(txPacket) && !memcmp(frame, txPacket, bytes));
     return NDIS_STATUS_PENDING;
@@ -351,6 +353,7 @@ int main(void)
     txMetadata.u.txMetaData.bTxCompleteRequired = FALSE; /* Every accepted TX requires completion. */
     txMetadata.FrameID = 9;
     submitTx = TRUE;
+    txMetadata.u.txMetaData.ExemptionAction = WDI_EXEMPT_ON_KEY_MAPPING_KEY_UNAVAILABLE;
     assert(TestStationFrame(tal, frame, sizeof(frame), TestSend) == NDIS_STATUS_SUCCESS);
     assert(receiveFreed == 1 && !receiveAllocated);
     assert(txSent == 1 && txRestarts == 1 && !storage.stationTxBytes && !storage.stationTxFrame[0]);
@@ -374,6 +377,7 @@ int main(void)
     assert(NcmTalStartStation(tal, testPeer) == NDIS_STATUS_SUCCESS);
     TestPeerReady(&storage, testPeer);
     txMetadata.u.txMetaData.Ethertype = 0x0800;
+    txMetadata.u.txMetaData.ExemptionAction = WDI_EXEMPT_NO_EXEMPTION;
     handlers.TxTargetDescInitHandler(tal, &txNbl, &status);
     assert(status == NDIS_STATUS_NOT_SUPPORTED);
     NcmTalAuthorizeStation(tal);

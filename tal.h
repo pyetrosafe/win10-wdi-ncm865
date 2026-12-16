@@ -27,6 +27,7 @@ typedef struct NcmTal {
     BOOLEAN stationTxCreditPaused;
     WDI_FRAME_ID stationTxId;
     ULONG stationTxBytes;
+    ULONG stationTxExemption;
     UCHAR stationTxFrame[NcmDpStationTxMaxBytes];
     volatile LONG removed;
     /* Scalar counters only; safe to log without redaction. */
@@ -53,7 +54,7 @@ NcmTalInitialize(NDIS_HANDLE adapterHandle, NDIS_HANDLE path, PNDIS_WDI_DATA_API
 VOID
 NcmTalDeinitialize(TAL_TXRX_HANDLE tal);
 
-typedef NDIS_STATUS (*NcmTalStationSend)(PVOID context, const UCHAR *frame, ULONG bytes);
+typedef NDIS_STATUS (*NcmTalStationSend)(PVOID context, const UCHAR *frame, ULONG bytes, ULONG exemption);
 /* The station worker owns the peer lifetime and holds receiveAccess during callbacks. */
 NDIS_STATUS NcmTalStartStation(NcmTal *tal, const UCHAR bssid[6]);
 NDIS_STATUS NcmTalStationReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes);

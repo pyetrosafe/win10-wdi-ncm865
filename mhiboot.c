@@ -5508,7 +5508,7 @@ typedef struct {
     BOOLEAN finalDiscarded;
 } NcmStationEapolTx;
 
-static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, ULONG bytes);
+static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, ULONG bytes, ULONG exemption);
 
 static NTSTATUS NcmReleaseReoEntries(NcmBootResources *resources, ULONG tailRegister,
                                      ULONG previous, ULONG cursor)
@@ -5907,7 +5907,7 @@ static NTSTATUS NcmAuthorizeStationPeer(NcmIpcrDiagnosticWorker *worker)
                                  worker->wire, 0x1d001, echo, RTL_NUMBER_OF(echo), &reply);
 }
 
-static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, ULONG bytes)
+static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, ULONG bytes, ULONG exemption)
 {
     NcmStationEapolTx *tx = context;
     NcmIpcrDiagnosticWorker *worker = tx->worker;
@@ -5931,6 +5931,8 @@ static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, U
     if (final && (!(worker->link.installedKeys & 1u) ||
                   !(worker->link.installedKeys & 0x1eu)))
         return NDIS_STATUS_PENDING;
+    if (final)
+        NcmTraceWdi(NcmTraceStationTxPrepare, exemption, 10);
     sendStatus = NcmSendStationFrame(worker, tx->peerId, packet, bytes, protectedFrame,
                                       FALSE, final, (ULONG)tid, tx);
     tx->status = sendStatus;

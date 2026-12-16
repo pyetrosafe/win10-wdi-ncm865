@@ -184,7 +184,7 @@ VOID NcmTalAuthorizeStation(NcmTal *tal)
 VOID NcmTalServiceStationTx(NcmTal *tal, NcmTalStationSend send, PVOID sendContext)
 {
     KIRQL irql;
-    ULONG txBytes;
+    ULONG txBytes, exemption;
     BOOLEAN canSend;
     KeAcquireSpinLock(&tal->receiveLock, &irql);
     canSend = send && tal->stationTxWindow && !InterlockedCompareExchange(&tal->removed, 0, 0);
@@ -193,9 +193,10 @@ VOID NcmTalServiceStationTx(NcmTal *tal, NcmTalStationSend send, PVOID sendConte
         tal->stationTxAuthorized = FALSE;
     }
     txBytes = tal->stationTxBytes;
+    exemption = tal->stationTxExemption;
     KeReleaseSpinLock(&tal->receiveLock, irql);
     if (txBytes) {
-        NDIS_STATUS txStatus = canSend ? send(sendContext, tal->stationTxFrame, txBytes)
+        NDIS_STATUS txStatus = canSend ? send(sendContext, tal->stationTxFrame, txBytes, exemption)
                                       : NDIS_STATUS_REQUEST_ABORTED;
         WDI_FRAME_ID id = tal->stationTxId;
         if (txStatus == NDIS_STATUS_PENDING)
@@ -327,6 +328,7 @@ static VOID NcmTakeStationTx(NcmTal *tal, WDI_PORT_ID port, WDI_PEER_ID peer, UI
                 if (data != tal->stationTxFrame)
                     RtlCopyMemory(tal->stationTxFrame, data, bytes);
                 tal->stationTxId = metadata->FrameID;
+                tal->stationTxExemption = (ULONG)metadata->u.txMetaData.ExemptionAction;
                 tal->stationTxCreditPaused = TRUE;
                 copied = TRUE;
             }
