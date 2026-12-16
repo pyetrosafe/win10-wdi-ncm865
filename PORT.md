@@ -1,5 +1,7 @@
 ## Estado Executivo Atual (Handoff)
 
+- **Verifica??o de continuidade:** a NCM865 continua ausente entre os dispositivos presentes e o Windows informa nenhuma interface WLAN. Os 27 scripts `test-*.cmd` passaram; isso n?o comprova conex?o ou internet. A tarefa de valida??o permanece habilitada para boot e chegada PnP; ?ltimo resultado registrado 0. Pr?ximo passo: testar a vers?o carregada quando o endpoint reenumerar, sem reinstala??o presumida.
+
 - **Retomada:** consulta atual encontrou apenas a instância fantasma da NCM865 e nenhuma interface WLAN. A coleta automática executou após o boot; a v0.100.120 não tem teste físico confirmado. Conexão e internet permanecem pendentes; testar o driver carregado quando o endpoint PCIe retornar.
 
 - **v0.100.119 em hardware:** após desligamento e nova inicialização, PnP 0, varredura e associação confirmadas. O descritor estendido foi publicado, mas o firmware retornou `HTT DROP` para a resposta final WPA2; não houve autorização, IPv4, gateway nem HTTPS pela interface. Build, assinatura, catálogo e 29 testes passaram. Investigar o estado e a configuração do peer antes do envio.
@@ -2133,3 +2135,6 @@ nem testado em hardware.
 **v0.100.120 — seleção diferida:** o pacote foi adicionado ao Driver Store e selecionado via SetupAPI para o endpoint presente. A propriedade de versão retornou 0.100.120.0; o coletor de inicialização está armado. A propriedade de seleção não comprova que o binário já foi carregado.
 
 **Retomada — dispositivo ausente:** a consulta PnP encontrou somente a instância fantasma e o serviço WLAN não apresentou interface sem fio. O coletor de validação registrou execução após a inicialização. Sem endpoint presente, não é possível testar a v0.100.120, comprovar conexão ou acesso à internet. Mantidos os itens pendentes do plano; o próximo passo é verificar e testar o driver carregado após a reenumeração, sem reinstalação presumida.
+
+
+**Verifica??o de continuidade ? endpoint ausente:** a consulta aos dispositivos presentes n?o encontrou a fun??o Wi-Fi e o Windows informou nenhuma interface sem fio. Os 27 scripts `test-*.cmd` terminaram com c?digo 0. A tarefa de valida??o continua pronta, com gatilhos de boot e evento PnP e ?ltimo resultado 0. N?o h? evid?ncia nova para marcar conex?o ou acesso ? internet.
