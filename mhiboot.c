@@ -21,6 +21,7 @@
 #include "wmimgmt.h"
 #include "mgmttxstate.h"
 #include "dot11assoc.h"
+#include <dot11wdi.h>
 #include "peerassoc.h"
 #include "wmiconn.h"
 
@@ -5933,8 +5934,12 @@ static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, U
         return NDIS_STATUS_PENDING;
     if (final)
         NcmTraceWdi(NcmTraceStationTxPrepare, exemption, 10);
+    // This station uses Native Wi-Fi encapsulation. The RAW workaround
+    // in ath12k applies to unencrypted EAPOL on an Ethernet-mode vdev.
+    if (final && exemption != WDI_EXEMPT_ALWAYS)
+        return NDIS_STATUS_NOT_SUPPORTED;
     sendStatus = NcmSendStationFrame(worker, tx->peerId, packet, bytes, protectedFrame,
-                                      FALSE, final, (ULONG)tid, tx);
+                                      FALSE, FALSE, (ULONG)tid, tx);
     tx->status = sendStatus;
     tx->finalDiscarded = final && sendStatus == STATUS_NETWORK_UNREACHABLE &&
                          tx->firmwareDiscard;
