@@ -100,8 +100,11 @@ try {
         Start-Sleep -Seconds 3
     } while ((Get-Date) -lt $deadline)
 
+    $state = & $ReaderPath --connected $guid $Profile
+    $associated = $LASTEXITCODE -eq 0
+    Record "post-address-wait-associated=$associated $state"
     $internet = $false
-    if ($address -and $config.IPv4DefaultGateway) {
+    if ($associated -and $address -and $config.IPv4DefaultGateway) {
         for ($sample = 1; $sample -le 2; $sample++) {
             $probe = & $ProbePath -InterfaceIndex $adapter.ifIndex
             $state = & $ReaderPath --connected $guid $Profile
