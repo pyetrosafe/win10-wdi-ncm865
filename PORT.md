@@ -2141,3 +2141,5 @@ nem testado em hardware.
 
 
 **Retomada — validação bloqueada:** a consulta de dispositivos presentes e de interfaces WLAN não encontrou a função Wi-Fi. Os 27 scripts `test-*.cmd` passaram novamente, sem comprovar associação nem internet. A tarefa `Ncm865ValidateWhenPresent` permanece pronta; testar a versão efetivamente carregada após a reenumeração, sem reinstalação presumida.
+
+**Retomada — validação física indisponível:** a função Wi-Fi permanece ausente dos dispositivos presentes e não há interface WLAN. Os 27 scripts de teste passaram; a tarefa Ncm865ValidateWhenPresent permanece pronta e seu último resultado é 0. Conexão e internet continuam pendentes de teste físico após reenumeração, sem reinstalação presumida.
