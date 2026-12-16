@@ -5334,9 +5334,12 @@ static NTSTATUS NcmExchangeManagement(NcmIpcrDiagnosticWorker *worker, BOOLEAN a
     USHORT sequence = (USHORT)((worker->connectionSequence * 2 + association) & 0xfff);
     int length;
     NTSTATUS status;
+    NcmDot11AssocPhy phy = worker->stationHt20 ? NcmDot11AssocHt20 : NcmDot11AssocErp;
 
     C_ASSERT(FramesOffset + NcmMgmtTxSlots * FrameCapacity <= NcmMhiRddmVectorOffset);
     exchange.target = &worker->stationTarget;
+    if (exchange.target->vht80.centerMhz)
+        phy = NcmDot11AssocVht80;
     exchange.mac = worker->stationMac;
     exchange.association = association;
     exchange.pdev = worker->wire->vdevPdevId;
@@ -5349,7 +5352,7 @@ static NTSTATUS NcmExchangeManagement(NcmIpcrDiagnosticWorker *worker, BOOLEAN a
     length = association
         ? NcmDot11BuildAssocRequest(frame, FrameCapacity, exchange.target->bssid,
                                    exchange.mac, sequence, NcmStationListenInterval, exchange.target->ssid,
-                                   exchange.target->ssidBytes, 1, worker->stationHt20)
+                                   exchange.target->ssidBytes, 1, phy)
         : NcmDot11BuildAuthOpen(frame, FrameCapacity, exchange.target->bssid,
                                exchange.mac, sequence);
     if (length < 0 ||
@@ -6625,7 +6628,9 @@ static NTSTATUS NcmAssociateStation(NcmIpcrDiagnosticWorker *worker)
             attempt->stage = 5;
             attempt->dot11Status = MAXULONG;
             status = NcmExchangeManagement(worker, TRUE, attempt, &rates);
-            if (status == STATUS_SUCCESS && !rates.htMcs && !(target->allowedPhy & NcmWdiAllowErp))
+            if (status == STATUS_SUCCESS &&
+                ((!rates.htMcs && !(target->allowedPhy & NcmWdiAllowErp)) ||
+                 (target->vht80.centerMhz && !rates.vhtPresent)))
                 status = STATUS_NOT_SUPPORTED;
             if (status == STATUS_SUCCESS) {
                 attempt->stage = 6;

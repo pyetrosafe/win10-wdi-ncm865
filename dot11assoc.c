@@ -204,18 +204,23 @@ int NcmDot11BuildAssocRequest(uint8_t *out, uint32_t bytes,
                               const uint8_t bssid[6], const uint8_t sa[6],
                               uint16_t seq, uint16_t listenInterval,
                               const uint8_t *ssid, uint32_t ssidBytes,
-                              int privacy, int ht20)
+                              int privacy, NcmDot11AssocPhy phy)
 {
     static const uint8_t htCaps[28] = {45, 26, 0x0c, 0, 0, 0xff, 0xff};
     static const uint8_t wmmInfo[] = {221, 7, 0, 0x50, 0xf2, 2, 0, 1, 0};
+    static const uint8_t ofdm[] = {0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c};
+    /* 80 MHz, long GI and MCS 0-7 on two spatial streams. */
+    static const uint8_t vhtCaps[] = {191, 12, 0, 0, 0, 0, 0xf0, 0xff, 0, 0, 0xf0, 0xff, 0, 0};
     uint32_t need, pos = NcmAssocFixedBytes, i;
 
     if (!out || !ValidUnicast(bssid) || !ValidUnicast(sa) || !ssid ||
-        !ssidBytes || ssidBytes > NcmSsidMaxBytes)
+        !ssidBytes || ssidBytes > NcmSsidMaxBytes ||
+        (phy != NcmDot11AssocErp && phy != NcmDot11AssocHt20 && phy != NcmDot11AssocVht80))
         return -1;
-    need = NcmAssocFixedBytes + 2 + ssidBytes + 10 + 6 +
+    need = NcmAssocFixedBytes + 2 + ssidBytes + 10 +
+           (phy == NcmDot11AssocVht80 ? sizeof(vhtCaps) : 6) +
            (privacy ? NcmRsnPskCcmpBytes : 0);
-    if (ht20)
+    if (phy != NcmDot11AssocErp)
         need += sizeof(htCaps) + sizeof(wmmInfo);
     if (bytes < need)
         return -1;
@@ -230,19 +235,27 @@ int NcmDot11BuildAssocRequest(uint8_t *out, uint32_t bytes,
 
     out[pos++] = 1; /* supported rates */
     out[pos++] = 8;
-    for (i = 0; i < 8; ++i) out[pos++] = LegacyRates[i];
-
-    out[pos++] = 50; /* extended supported rates */
-    out[pos++] = 4;
-    for (i = 8; i < NcmLegacyRates; ++i) out[pos++] = LegacyRates[i];
+    if (phy == NcmDot11AssocVht80) {
+        for (i = 0; i < sizeof(ofdm); ++i) out[pos++] = ofdm[i];
+    } else {
+        for (i = 0; i < 8; ++i) out[pos++] = LegacyRates[i];
+        out[pos++] = 50; /* extended supported rates */
+        out[pos++] = 4;
+        for (i = 8; i < NcmLegacyRates; ++i) out[pos++] = LegacyRates[i];
+    }
 
     if (privacy) {
         if (NcmDot11BuildRsnPskCcmp(out + pos, bytes - pos) < 0)
             return -1;
         pos += NcmRsnPskCcmpBytes;
     }
-    if (ht20) {
+    if (phy != NcmDot11AssocErp) {
+        uint32_t htStart = pos;
         for (i = 0; i < sizeof(htCaps); ++i) out[pos++] = htCaps[i];
+        if (phy == NcmDot11AssocVht80) {
+            out[htStart + 2] |= 2; /* allow 20/40 MHz HT within the VHT channel */
+            for (i = 0; i < sizeof(vhtCaps); ++i) out[pos++] = vhtCaps[i];
+        }
         for (i = 0; i < sizeof(wmmInfo); ++i) out[pos++] = wmmInfo[i];
     }
     return (int)pos;
@@ -285,7 +298,7 @@ int NcmDot11ParseAssocRates(const uint8_t *frame, uint32_t bytes,
                             NcmDot11AssocRates *rates)
 {
     NcmDot11AssocRates result = {0};
-    uint32_t pos = NcmAssocRespBytes, seen = 0, supported = 0, i;
+    uint32_t pos = NcmAssocRespBytes, seen = 0, supported = 0, vhtCount = 0, i;
     if (!frame || !rates || bytes < pos || Get16(frame + 26))
         return -1;
     while (pos < bytes) {
@@ -312,11 +325,25 @@ int NcmDot11ParseAssocRates(const uint8_t *frame, uint32_t bytes,
                 else if (frame[pos + j] & 0x80)
                     return -1;
             }
+        } else if (id == 191) {
+            ++vhtCount;
+            if (len == 12) {
+                result.vhtCapabilities = Get16(frame + pos) | (Get16(frame + pos + 2) << 16);
+                result.vhtRxMcsMap = (uint16_t)Get16(frame + pos + 4);
+                result.vhtTxMcsMap = (uint16_t)Get16(frame + pos + 8);
+                result.vhtPresent = (result.vhtRxMcsMap & 3) != 3 &&
+                                    (result.vhtTxMcsMap & 3) != 3;
+            }
         }
         pos += len;
     }
     if (!(seen & 1) || !supported)
         return -1;
+    if (vhtCount != 1 || !result.vhtPresent) {
+        result.vhtPresent = 0;
+        result.vhtCapabilities = 0;
+        result.vhtRxMcsMap = result.vhtTxMcsMap = 0;
+    }
     result.capabilities = (uint16_t)Get16(frame + 24);
     result.htMcs = NcmDot11Ht20Mcs(frame + NcmAssocRespBytes, bytes - NcmAssocRespBytes,
                                    &result.htAmpdu);

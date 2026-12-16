@@ -196,6 +196,28 @@ int main(void)
                                           (const uint8_t *)"test", 4, 1, 1);
         assert(bytes == 109 && htAssoc[72] == 45 && htAssoc[100] == 221);
     }
+    {
+        uint8_t wide[117];
+        const uint8_t ies[] = {1, 1, 0x8c, 191, 12, 0, 0, 0, 1,
+                               0xfa, 0xff, 0, 0, 0xf9, 0xff, 0, 0};
+        NcmDot11AssocRates rates;
+        assert(NcmDot11BuildAssocRequest(wide, sizeof(wide), ap, sta, 1, 10,
+                (const uint8_t *)"test", 4, 1, NcmDot11AssocVht80) == sizeof(wide));
+        assert(wide[34] == 1 && wide[35] == 8 && wide[36] == 0x8c && wide[43] == 0x6c);
+        assert(wide[44] == 48 && wide[66] == 45 && (wide[68] & 2));
+        assert(wide[94] == 191 && wide[95] == 12 && wide[100] == 0xf0 &&
+               wide[101] == 0xff && wide[104] == 0xf0 && wide[108] == 221);
+        assert(NcmDot11BuildAssocRequest(wide, sizeof(wide) - 1, ap, sta, 1, 10,
+                (const uint8_t *)"test", 4, 1, NcmDot11AssocVht80) < 0);
+        Put16(resp + 26, 0);
+        memcpy(resp + NcmAssocRespBytes, ies, sizeof(ies));
+        assert(!NcmDot11ParseAssocRates(resp, NcmAssocRespBytes + sizeof(ies), &rates));
+        assert(rates.vhtPresent && rates.vhtCapabilities == 0x01000000 &&
+               rates.vhtRxMcsMap == 0xfffa && rates.vhtTxMcsMap == 0xfff9);
+        memcpy(resp + NcmAssocRespBytes + sizeof(ies), ies + 3, sizeof(ies) - 3);
+        assert(!NcmDot11ParseAssocRates(resp, NcmAssocRespBytes + 2 * sizeof(ies) - 3, &rates));
+        assert(!rates.vhtPresent && !rates.vhtCapabilities && !rates.vhtRxMcsMap);
+    }
     sta[0] |= 1;
     assert(NcmDot11BuildAuthOpen(auth, sizeof(auth), ap, sta, 1) < 0);
     sta[0] = 0;

@@ -31,7 +31,15 @@ typedef struct {
     uint8_t rateCount;
     uint16_t htMcs;
     uint8_t htAmpdu;
+    uint8_t vhtPresent;
+    uint16_t vhtRxMcsMap;
+    uint16_t vhtTxMcsMap;
+    uint32_t vhtCapabilities;
 } NcmDot11AssocRates;
+
+typedef enum {
+    NcmDot11AssocErp, NcmDot11AssocHt20, NcmDot11AssocVht80
+} NcmDot11AssocPhy;
 
 /* Reads the two HT20 stream masks when a complete WMM parameter IE is present. */
 uint16_t NcmDot11Ht20Mcs(const uint8_t *ies, uint32_t bytes, uint8_t *ampdu);
@@ -52,7 +60,7 @@ int NcmDot11BuildAssocRequest(uint8_t *out, uint32_t bytes,
                               const uint8_t bssid[6], const uint8_t sa[6],
                               uint16_t seq, uint16_t listenInterval,
                               const uint8_t *ssid, uint32_t ssidBytes,
-                              int privacy, int ht20);
+                              int privacy, NcmDot11AssocPhy phy);
 
 /* Validates an open-system sequence-2 authentication response against the
  * peer and extracts the status code (0 means success). */
