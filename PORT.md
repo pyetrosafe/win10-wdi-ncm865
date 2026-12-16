@@ -1,5 +1,7 @@
 ## Estado Executivo Atual (Handoff)
 
+- **v0.100.146 em hardware:** PnP 0 no primeiro boot, após recuperação interna do WLFW. Varredura antes da associação, WPA2 e duas consultas HTTPS passaram. As sondas de 4 MiB mediram 36,25/35,34 e 39,80/35,40 Mbps. Na terceira rodada, com ETW, nenhum lote RX atingiu 64 descritores. A versão permanece ativa.
+
 - **v0.100.146 selecionada para reinício:** verificar e testar o driver efetivamente carregado após o reinício, antes de qualquer nova instalação. Confirmar PnP, varredura, WPA2 e HTTPS pela placa. Comparar duas sondas de 4 MiB com a v0.100.145. Se houver Código 10, ler a métrica de abertura antes de reiniciar o dispositivo.
 
 - **v0.100.145 em hardware:** o boot manteve o endpoint visível, mas abriu com Código 10. Um reinício do dispositivo recuperou PnP 0. Varredura, WPA2-CCMP em 802.11n no canal 8 e duas sondas HTTPS passaram. A varredura confirmou primária 5640 MHz e centro 5610 MHz, classe regulatória restrita. Os 29 testes passaram. A versão segue ativa.
@@ -72,9 +74,9 @@
 
 - **v0.100.131 em hardware:** PnP 0 após reinício normal, varredura e associação concluídas. A configuração explícita de Native Wi-Fi não resolveu o descarte da resposta final. O Windows permaneceu desconectado.
 
-- **REA/Ghidra no Windows:** a configuração local do REA recebeu o caminho absoluto do JDK instalado. Uma nova instância do MCP abriu o binário original com Ghidra 12.2 e retornou resultados da busca por EAPOL.
-
 ## Handoff anterior
+
+- **REA/Ghidra no Windows:** a configuração local do REA recebeu o caminho absoluto do JDK instalado. Uma nova instância do MCP abriu o binário original com Ghidra 12.2 e retornou resultados da busca por EAPOL.
 
 - **v0.100.131 selecionada:** após o reinício, verificar e testar a versão carregada antes de qualquer troca. Confirmar presença PCIe, varredura, WPA2 estável e HTTPS pela NCM865. A versão configura explicitamente Native Wi-Fi para TX no vdev antes da associação. Build, assinatura, catálogo e 29 testes passaram.
 
@@ -2349,3 +2351,5 @@ O Windows confirmou a seleção diferida da v0.100.144. Após o reinício, verif
 **v0.100.145 — validação da política em hardware:** após reiniciar o Windows, a NCM865 estava presente com Código 10, `ProblemStatus=0xC0000001`. A métrica do miniport registra falha na abertura etapa 3, `IPCR=0xC0000185`, com QMI na etapa 4 e três respostas. A reinicialização única do dispositivo concluiu com PnP 0 e abertura etapa 6, QMI etapa 11 e 28 respostas. A varredura ETW retornou sucesso e registrou `scan-vht80 status=0x00001608 detail=0x000215ea`, que representa 5640 MHz de primária, 5610 MHz de centro e classe 2 (restrita). O formato atual do evento não discrimina radar, No-IR e uso interno. A recepção passiva do anúncio não autoriza a transmissão nessa faixa. A conexão em 2,4 GHz no canal 8 recuperou WPA2-CCMP e passou em duas consultas HTTPS pela NCM865. Os 29 testes passaram e a v0.100.145 permanece ativa. A validação de 5 GHz precisa respeitar a política de estação para canais restritos. [Processamento de regras regulatórias no Linux Wireless](https://wireless.docs.kernel.org/en/latest/en/developers/regulatory/processing_rules.html)
 
 **v0.100.146 — drenagem de recepção sob carga:** ao consumir um lote inteiro de 64 descritores com a estação autorizada, o worker volta a consultar os anéis sem a espera programada. No laço principal, as tarefas de controle e transmissão continuam sendo atendidas em cada passagem. Durante espera por conclusões TX, o prazo máximo e as verificações de remoção ou parada continuam valendo. A v0.100.145 mediu 40,13/34,02 e 32,63/34,75 Mbps em duas sondas HTTPS de 4 MiB pela NCM865, com 163 e 142 ms de abertura TCP/TLS. As sondas não equivalem ao Speedtest. Build WDK, assinatura, catálogo e 29 testes passaram. O Windows confirmou a seleção diferida da v0.100.146. Após reiniciar, verificar e testar o driver carregado antes de atualizar. Esta versão não altera o boot WLFW ou a política de canais.
+
+**v0.100.146 — teste físico depois do reinício:** o firmware retornou falha inicial WLFW `0xC0000185`, a recuperação interna registrou reset bem-sucedido e a abertura concluiu com QMI 28/28 e PnP 0. O dispositivo não precisou de reinício manual. A varredura antes da associação passou, seguida por WPA2-CCMP e duas consultas HTTPS vinculadas à NCM865. Uma nova varredura durante a conexão foi recusada com `0x80000011`. As duas sondas HTTPS de 4 MiB mediram 36,25/35,34 e 39,80/35,40 Mbps. A mesma sonda na v0.100.145 havia registrado 40,13/34,02 e 32,63/34,75 Mbps. A terceira rodada da v0.100.146, com ETW, mediu 36,32/32,97 Mbps e mostrou 1.500 passagens de recepção, máximo de 53 descritores por passagem e zero lotes de 64. A mudança de espera por lote cheio não foi exercitada nessa carga. Os 29 testes automatizados passaram. Continua pendente a medição comparável de velocidade e das três latências pela NCM865.
