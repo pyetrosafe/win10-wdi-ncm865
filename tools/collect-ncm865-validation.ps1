@@ -47,7 +47,15 @@ try {
     }
     Record "ready=$([bool]$adapter) present=$([bool]$device) pnp=$($device.Problem) version=$version historical-pnp=$($historical.Problem) selected-version=$selectedVersion"
     $key = "HKLM:\SYSTEM\CurrentControlSet\Enum\$DeviceInstanceId\Device Parameters"
-    $close = Get-ItemPropertyValue -LiteralPath $key -Name 'Ncm865CloseRecord' -ErrorAction SilentlyContinue
+    $deviceParameters = Get-Item -LiteralPath $key -ErrorAction SilentlyContinue
+    $close = $null
+    if ($deviceParameters) {
+        try {
+            $close = $deviceParameters.GetValue('Ncm865CloseRecord')
+        } finally {
+            $deviceParameters.Dispose()
+        }
+    }
     if ($close -is [byte[]] -and $close.Length -eq 24 -and [BitConverter]::ToUInt32($close, 8) -eq 1) {
         $time = [BitConverter]::ToInt64($close, 0)
         if ($time -gt 0 -and $time -le [DateTime]::MaxValue.ToFileTimeUtc()) {
