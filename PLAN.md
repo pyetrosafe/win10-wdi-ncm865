@@ -9,3 +9,4 @@ Lista de subtarefas:
 - [x] Listar redes Wi-Fi disponíveis.
 - [x] Conectar em uma rede Wi-fi disponível.
 - [x] Acessar a internet através da rede Wi-Fi conectada.
+- [ ] Otimizar a velocidade e latência da conexão. Esperado: Download/Upload em 300Mbps, Latências (Idle/Download/Upload) abaixo de 100.

@@ -5101,6 +5101,8 @@ struct NcmIpcrDiagnosticWorker {
     VOID (*completed)(PVOID);
     PVOID completedContext;
     KEVENT stopEvent;
+    PEX_TIMER datapathTimer;
+    ULONGLONG datapathActiveUntil;
     KEVENT resourcesReleased;
     HANDLE thread;
     NTSTATUS status;
@@ -5132,6 +5134,26 @@ struct NcmIpcrDiagnosticWorker {
     NcmWdiStationTarget stationTarget;
     NcmStationAttempt *stationAttempt;
 };
+
+// The worker owns this timer and uses it only for authorized traffic.
+// Ordinary relative waits can round a short delay up to a system clock tick.
+static NTSTATUS NcmWaitStationDatapath(NcmIpcrDiagnosticWorker *worker, LONGLONG dueTime)
+{
+    LARGE_INTEGER fallback;
+    PVOID objects[] = {&worker->stopEvent, worker->datapathTimer};
+
+    if (!worker->datapathTimer) {
+        fallback.QuadPart = dueTime;
+        return KeWaitForSingleObject(&worker->stopEvent, Executive, KernelMode, FALSE, &fallback);
+    }
+    ExSetTimer(worker->datapathTimer, dueTime, 0, NULL);
+    if (KeWaitForMultipleObjects(RTL_NUMBER_OF(objects), objects, WaitAny,
+                                  Executive, KernelMode, FALSE, NULL, NULL) == STATUS_WAIT_0) {
+        ExCancelTimer(worker->datapathTimer, NULL);
+        return STATUS_SUCCESS;
+    }
+    return STATUS_TIMEOUT;
+}
 
 // Single command at a time. Do not reuse the common buffer unless CE3 has
 // advanced to the new tail. The resource owner retains DMA on any failure.
@@ -5657,9 +5679,9 @@ static ULONG NcmCopyAuthorizedStationFrame(NcmIpcrDiagnosticWorker *worker,
 
 static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker)
 {
-    enum { SampleLimit = 16 };
     NcmBootResources *resources = worker->resources;
     NcmStationLink *link = &worker->link;
+    const ULONG sampleLimit = link->authorized ? 64 : 16;
     const NcmMhiContexts *contexts = &resources->contexts;
     NcmRxRefill *refill = &resources->rxRefill;
     NcmDpLinkAddress *refillRing;
@@ -5672,7 +5694,7 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker)
     refillRing = (NcmDpLinkAddress *)(contexts->dpExtraArena + NcmRxRefillOffset);
     head = (volatile ULONG *)(contexts->dpExtraArena + NcmRxRefillHead);
     tail = (volatile ULONG *)(contexts->dpExtraArena + NcmRxRefillTail);
-    for (ring = 0; ring < NcmReoDestinationRings && sampled < SampleLimit; ++ring) {
+    for (ring = 0; ring < NcmReoDestinationRings && sampled < sampleLimit; ++ring) {
         NcmReoSnapshot snapshot;
         ULONG previous = resources->rxConsumer[ring], cursor = previous;
         if (!NcmReadReoSnapshot(resources, ring, &snapshot) || cursor == snapshot.producer)
@@ -5680,7 +5702,7 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker)
         if (cursor >= snapshot.words || NcmRxRefillObserve(refill, *tail))
             return STATUS_DEVICE_DATA_ERROR;
         KeMemoryBarrier();
-        while (cursor != snapshot.producer && sampled < SampleLimit) {
+        while (cursor != snapshot.producer && sampled < sampleLimit) {
             uint32_t descriptor[NcmReoDestinationWords], bytes;
             ULONG i;
             int slot;
@@ -5747,6 +5769,8 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker)
         }
     }
     if (sampled) {
+        if (link->authorized)
+            worker->datapathActiveUntil = KeQueryInterruptTime() + 20ULL * 10000;
         NcmTraceWdi(NcmTraceReoReceive, valid, sampled);
         NcmTraceWdi(NcmTraceReoEapol, eapol, valid);
         NcmTraceWdi(NcmTraceWdiEapol, copied, eapol);
@@ -5947,7 +5971,14 @@ static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerI
                 ? STATUS_SUCCESS : STATUS_NETWORK_UNREACHABLE;
             break;
         }
-        NcmDelayMs(1);
+        if (protectedFrame) {
+            if (NcmWaitStationDatapath(worker, -1000) == STATUS_SUCCESS) {
+                status = STATUS_CANCELLED;
+                goto restore;
+            }
+        } else {
+            NcmDelayMs(1);
+        }
     } while (KeQueryInterruptTime() - started < 500ULL * 10000);
 
 restore:
@@ -6022,6 +6053,8 @@ static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, U
         return NDIS_STATUS_NOT_SUPPORTED;
     sendStatus = NcmSendStationFrame(worker, tx->peerId, packet, bytes, protectedFrame,
                                       FALSE, FALSE, (ULONG)tid, tx);
+    if (protectedFrame)
+        worker->datapathActiveUntil = KeQueryInterruptTime() + 20ULL * 10000;
     tx->status = sendStatus;
     tx->finalDiscarded = final && sendStatus == STATUS_NETWORK_UNREACHABLE &&
                          tx->firmwareDiscard;
@@ -6636,6 +6669,7 @@ static VOID NcmIpcrDiagnosticThread(PVOID context)
     NcmIpcrDiagnosticWorker *worker = context;
     LARGE_INTEGER interval;
     NTSTATUS status;
+    worker->datapathTimer = ExAllocateTimer(NULL, NULL, EX_TIMER_HIGH_RESOLUTION);
     interval.QuadPart = -10000; // 1 ms, or sooner when stopEvent is signaled.
     for (;;) {
         if (KeReadStateEvent(&worker->stopEvent)) {
@@ -6676,8 +6710,11 @@ static VOID NcmIpcrDiagnosticThread(PVOID context)
         status = NcmMaintainStationLink(worker);
         if (status != STATUS_SUCCESS)
             break;
-        status = KeWaitForSingleObject(&worker->stopEvent, Executive, KernelMode,
-                                       FALSE, &interval);
+        if (worker->link.authorized && KeQueryInterruptTime() < worker->datapathActiveUntil)
+            status = NcmWaitStationDatapath(worker, -5000);
+        else
+            status = KeWaitForSingleObject(&worker->stopEvent, Executive, KernelMode,
+                                           FALSE, &interval);
         if (status == STATUS_SUCCESS)
             break;
         if (status != STATUS_TIMEOUT)
@@ -6687,6 +6724,8 @@ static VOID NcmIpcrDiagnosticThread(PVOID context)
     NcmIpcrWorkerCompleteStation(worker, status == STATUS_SUCCESS
                                   ? STATUS_CANCELLED : status, TRUE);
     NcmIpcrWorkerCompleteKeys(worker, status == STATUS_SUCCESS ? STATUS_CANCELLED : status);
+    if (worker->datapathTimer)
+        ExDeleteTimer(worker->datapathTimer, TRUE, TRUE, NULL);
     worker->status = status;
     // The completion callback is the final access to caller-owned objects
     // (for example rundown protection) and runs exactly once, before the
