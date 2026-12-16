@@ -2,7 +2,7 @@
 #define NCM_PEER_ASSOC_H
 #include <stdint.h>
 
-enum { NcmPeerAssocFixedWords = 62, NcmPeerAssocMaxRates = 12, NcmPeerAssocMaxWords = 77 };
+enum { NcmPeerAssocFixedWords = 62, NcmPeerAssocMaxRates = 12, NcmPeerAssocMaxWords = 81 };
 typedef struct {
     uint8_t mac[6];
     uint32_t vdevId;
@@ -13,10 +13,12 @@ typedef struct {
     uint32_t maxMpdu;
     uint8_t rates[NcmPeerAssocMaxRates];
     uint32_t rateCount;
+    uint16_t htMcs;
+    uint8_t htAmpdu;
 } NcmPeerAssocLegacy;
 
-/* Serializes the Linux v6.12 WMI peer association layout with legacy rates
- * only. Flags, capabilities and rates must be negotiated by the caller.
+/* Serializes the WMI peer association layout for legacy and HT20.
+ * Capabilities and rates must be negotiated by the caller.
  * Does not transmit or authorize a peer. */
 int NcmWmiBuildPeerAssocLegacy(uint32_t *out, uint32_t capacityWords,
                                uint32_t *writtenWords,

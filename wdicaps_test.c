@@ -88,13 +88,14 @@ int main(void)
                 36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116,
                 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165
             };
-            const uint8_t *channels = buffer + offset + 4 + 9 + 8;
+            const uint8_t *channels;
             uint32_t band = rd32(buffer + offset + 8), i, count;
+            channels = buffer + offset + 4 + 9 + (band == 1 ? 12 : 8);
             assert(band == 1 || band == 2);
             assert((bandSeen & band) == 0);
             bandSeen |= band;
             count = band == 1 ? 13 : sizeof(channels5) / sizeof(channels5[0]);
-            assert(length == 9 + 8 + 4 + count * 8 + 8);
+            assert(length == 9 + (band == 1 ? 12 : 8) + 4 + count * 8 + 8);
             assert(rd16(channels) == 4 && rd16(channels + 2) == count * 8);
             for (i = 0; i < count; ++i) {
                 uint32_t channel = band == 1 ? i + 1 : channels5[i];
@@ -105,10 +106,10 @@ int main(void)
             const uint8_t *phy = buffer + offset + 4;
             const uint8_t *rates = phy + 33;
             uint32_t i, type = rd32(phy + 4), count;
-            assert(type == 4 || type == 6);
+            assert(type == 4 || type == 6 || type == 7);
             assert((phySeen & (1 << type)) == 0);
             phySeen |= 1 << type;
-            count = type == 6 ? 12 : 8;
+            count = type == 4 ? 8 : 12;
             assert(length == 21 + 8 + 4 + 3 * count);
             assert(rd16(phy) == 0x1b);
             assert(rd16(phy + 29) == 0x1f && rd16(phy + 31) == 3 * count);
@@ -120,7 +121,7 @@ int main(void)
         }
         offset += 4 + length;
     }
-    assert(communicationSeen && ifaceSeen && stationSeen && bandSeen == 3 && phySeen == ((1 << 4) | (1 << 6)) &&
+    assert(communicationSeen && ifaceSeen && stationSeen && bandSeen == 3 && phySeen == ((1 << 4) | (1 << 6) | (1 << 7)) &&
            datapathSeen);
     assert(offset == written);
     assert(unicastPayload == 24 && multicastPayload == 24);

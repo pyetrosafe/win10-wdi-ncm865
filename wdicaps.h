@@ -8,7 +8,7 @@
  * MAC supplied by the caller is a per-boot locally administered address.
  */
 enum {
-    NcmWdiCapsBytes = 796,
+    NcmWdiCapsBytes = 873,
     NcmWdiMaxCommandBytes = 8192
 };
 

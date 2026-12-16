@@ -1,4 +1,5 @@
 #include "wdiconnect.h"
+#include "dot11assoc.h"
 #include "rsn.h"
 static uint32_t Le16(const uint8_t *p)
 {
@@ -138,6 +139,8 @@ static int CheckPskCcmp(const uint8_t *parameters, uint32_t bytes,
     uint32_t ssidBytes = 0, frameBytes, pos, end, seen = 0, matchingSsid = 0, i;
     NcmRsnInfo rsn = {0};
     int haveRsn = 0;
+    uint8_t allowedPhy = NcmWdiAllowErp | NcmWdiAllowHt;
+    uint8_t htAmpdu;
     if (!parameters || !candidate ||
         candidate->band != 1 || candidate->channel < 1 || candidate->channel > 11 ||
         bytes < 4 || Le16(parameters) != 0x33)
@@ -202,7 +205,10 @@ static int CheckPskCcmp(const uint8_t *parameters, uint32_t bytes,
                 return ConnectParameter | type;
         } else if (type == 0x19) {
             bit = 16;
-            if (Contains32(value, length, 6) != 1) return ConnectParameter | type; /* ERP */
+            allowedPhy = (uint8_t)((Contains32(value, length, 6) == 1 ? NcmWdiAllowErp : 0) |
+                                   (Contains32(value, length, 7) == 1 ? NcmWdiAllowHt : 0));
+            if (!allowedPhy)
+                return ConnectParameter | type;
         } else if (type == 0xc2 || type == 0xc3) {
             int allowedList = type == 0xc2;
             bit = allowedList ? 32 : 64;
@@ -220,6 +226,10 @@ static int CheckPskCcmp(const uint8_t *parameters, uint32_t bytes,
         return ConnectInvalidPayload;
     if (!matchingSsid)
         return ConnectUnmatchedSsid;
+    if (!NcmDot11Ht20Mcs(frame + BeaconFixedBytes, frameBytes - BeaconFixedBytes, &htAmpdu))
+        allowedPhy &= NcmWdiAllowErp;
+    if (!allowedPhy)
+        return ConnectParameter | 0x19;
     if (target) {
         uint16_t interval = (uint16_t)Le16(frame + BeaconIntervalOffset);
         if (!interval || frameBytes > sizeof(target->beacon))
@@ -227,6 +237,7 @@ static int CheckPskCcmp(const uint8_t *parameters, uint32_t bytes,
         for (i = 0; i < sizeof(*target); ++i)
             ((uint8_t *)target)[i] = 0;
         target->beaconInterval = interval;
+        target->allowedPhy = allowedPhy;
         target->ssidBytes = ssidBytes;
         target->frequency = 2407 + 5 * candidate->channel;
         for (i = 0; i < 6; ++i)
@@ -336,6 +347,8 @@ int NcmWdiBuildAssocSuccess(uint8_t *out, uint32_t bytes, const uint8_t bssid[6]
         }
         if (required > bytes || NcmWdiBuildAssocResult(out, bytes, bssid, 0, 0))
             return -1;
+        if (frames->phyType == 7)
+            out[NcmWdiAssocResultBytes - 4] = 7; /* HT PHY */
         required = NcmWdiAssocResultBytes;
         for (i = 0; i < 3; ++i) {
             uint32_t length = lengths[i];

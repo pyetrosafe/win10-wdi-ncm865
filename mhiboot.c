@@ -5114,6 +5114,7 @@ struct NcmIpcrDiagnosticWorker {
     UCHAR stationMac[6];
     UCHAR stationPendingMac[6];
     BOOLEAN stationMacPending;
+    BOOLEAN stationHt20;
     NcmWmiStationComplete stationComplete;
     const NcmWmiStationDatapath *stationDatapath;
     NcmStationLink link;
@@ -5338,7 +5339,7 @@ static NTSTATUS NcmExchangeManagement(NcmIpcrDiagnosticWorker *worker, BOOLEAN a
     length = association
         ? NcmDot11BuildAssocRequest(frame, FrameCapacity, exchange.target->bssid,
                                    exchange.mac, sequence, NcmStationListenInterval, exchange.target->ssid,
-                                   exchange.target->ssidBytes, 1)
+                                   exchange.target->ssidBytes, 1, worker->stationHt20)
         : NcmDot11BuildAuthOpen(frame, FrameCapacity, exchange.target->bssid,
                                exchange.mac, sequence);
     if (length < 0 ||
@@ -5560,6 +5561,10 @@ static NTSTATUS NcmConfirmStationPeer(NcmIpcrDiagnosticWorker *worker,
     peer.capabilities = rates->capabilities;
     peer.listenInterval = NcmStationListenInterval;
     peer.rateCount = rates->rateCount;
+    if (worker->stationHt20) {
+        peer.htMcs = rates->htMcs;
+        peer.htAmpdu = rates->htAmpdu;
+    }
     RtlCopyMemory(peer.rates, rates->rates, sizeof(rates->rates));
     if (NcmWmiBuildPeerAssocLegacy(command, RTL_NUMBER_OF(command), &words, &peer))
         return STATUS_NOT_SUPPORTED;
@@ -6356,6 +6361,9 @@ static NTSTATUS NcmAssociateStation(NcmIpcrDiagnosticWorker *worker)
         attempt->cleanupStatus = STATUS_SUCCESS;
         return STATUS_NOT_SUPPORTED;
     }
+    worker->stationHt20 = (target->allowedPhy & NcmWdiAllowHt) != 0;
+    if (worker->stationHt20)
+        start[33] = 5u | (1u << 11); /* MODE_11NG_HT20, ALLOW_HT */
     // Firmware startup uses requestor zero. This worker serializes commands.
     ++worker->connectionSequence;
     createReply.peerWatch = &map;
@@ -6397,6 +6405,8 @@ static NTSTATUS NcmAssociateStation(NcmIpcrDiagnosticWorker *worker)
             attempt->stage = 5;
             attempt->dot11Status = MAXULONG;
             status = NcmExchangeManagement(worker, TRUE, attempt, &rates);
+            if (status == STATUS_SUCCESS && !rates.htMcs && !(target->allowedPhy & NcmWdiAllowErp))
+                status = STATUS_NOT_SUPPORTED;
             if (status == STATUS_SUCCESS) {
                 attempt->stage = 6;
                 status = NcmConfirmStationPeer(worker, &rates, attempt->aid);
@@ -6424,7 +6434,8 @@ static NTSTATUS NcmAssociateStation(NcmIpcrDiagnosticWorker *worker)
         } else if (attempt->stage == 8) {
             NcmWdiAssocFrames frames = {worker->stationAssocRequest, worker->stationAssocRequestBytes,
                                        worker->stationAssocResponse, worker->stationAssocResponseBytes,
-                                       target->beacon, target->beaconBytes};
+                                       target->beacon, target->beaconBytes,
+                                       worker->stationHt20 && rates.htMcs ? 7u : 6u};
             NDIS_STATUS ready = worker->stationDatapath->start(worker->stationContext, target->bssid, &frames);
             NcmTraceWdi(NcmTraceTalPeerStart, (ULONG)ready, 0);
             if (ready == NDIS_STATUS_SUCCESS) {

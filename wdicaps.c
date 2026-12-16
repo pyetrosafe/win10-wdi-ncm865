@@ -144,25 +144,49 @@ static void stationCapabilities(Builder *b)
     tlvEnd(b, t);
 }
 
-static void radioCapabilities(Builder *b, uint32_t bandId)
+enum { PhyOfdm = 4, PhyErp = 6, PhyHt = 7 };
+
+static void phyCapabilities(Builder *b, uint32_t phyType)
 {
     enum {
-        PhyOfdm = 4,
-        PhyErp = 6,
-        ChannelWidth20MHz = 20,
         DataRateRx = 0x02,
         DataRateTx = 0x04
     };
     static const uint16_t rates[] = {2, 4, 11, 22, 12, 18, 24, 36, 48, 72, 96, 108};
+    uint32_t i, phy = tlvBegin(b, WdiTlvPhyInfo);
+    uint32_t t = tlvBegin(b, WdiTlvPhyCapabilities);
+    put32(b, phyType);
+    put8(b, 0);        /* CF Poll */
+    put32(b, 2304);
+    put32(b, 0);       /* unspecified temperature class */
+    put32(b, 0);       /* no antenna diversity advertised */
+    tlvEnd(b, t);
+    t = tlvBegin(b, WdiTlvPhyTxPowerLevelList);
+    put32(b, 1);       /* nominal mW; firmware regulatory limits govern TX */
+    tlvEnd(b, t);
+    t = tlvBegin(b, WdiTlvPhyDataRateList);
+    for (i = phyType == PhyOfdm ? 4 : 0; i < sizeof(rates) / sizeof(rates[0]); ++i) {
+        put8(b, DataRateRx | DataRateTx);
+        put16(b, rates[i]);
+    }
+    tlvEnd(b, t);
+    tlvEnd(b, phy);
+}
+
+static void radioCapabilities(Builder *b, uint32_t bandId)
+{
+    enum { ChannelWidth20MHz = 20 };
     uint32_t band = tlvBegin(b, WdiTlvBandInfo);
     uint32_t t = tlvBegin(b, WdiTlvBandCapabilities);
     uint32_t phyType = bandId == NcmWifiBand24 ? PhyErp : PhyOfdm;
-    uint32_t i, phy;
+    uint32_t i;
     put32(b, bandId);
     put8(b, 1);
     tlvEnd(b, t);
     t = tlvBegin(b, WdiTlvPhyTypeList);
     put32(b, phyType);
+    if (bandId == NcmWifiBand24)
+        put32(b, PhyHt);
     tlvEnd(b, t);
     t = tlvBegin(b, WdiTlvChannelList);
     for (i = 1; i <= 165; ++i) {
@@ -178,24 +202,9 @@ static void radioCapabilities(Builder *b, uint32_t bandId)
     tlvEnd(b, t);
     tlvEnd(b, band);
 
-    phy = tlvBegin(b, WdiTlvPhyInfo);
-    t = tlvBegin(b, WdiTlvPhyCapabilities);
-    put32(b, phyType);
-    put8(b, 0);        /* CF Poll */
-    put32(b, 2304);    /* maximum legacy frame size */
-    put32(b, 0);       /* unspecified temperature class */
-    put32(b, 0);       /* no antenna diversity advertised */
-    tlvEnd(b, t);
-    t = tlvBegin(b, WdiTlvPhyTxPowerLevelList);
-    put32(b, 1);       /* nominal mW; firmware regulatory limits govern TX */
-    tlvEnd(b, t);
-    t = tlvBegin(b, WdiTlvPhyDataRateList);
-    for (i = bandId == NcmWifiBand24 ? 0 : 4; i < sizeof(rates) / sizeof(rates[0]); ++i) {
-        put8(b, DataRateRx | DataRateTx);
-        put16(b, rates[i]);
-    }
-    tlvEnd(b, t);
-    tlvEnd(b, phy);
+    phyCapabilities(b, phyType);
+    if (bandId == NcmWifiBand24)
+        phyCapabilities(b, PhyHt);
 }
 
 static void datapathCapabilities(Builder *b)

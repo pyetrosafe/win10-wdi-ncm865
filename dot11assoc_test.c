@@ -99,7 +99,7 @@ int main(void)
     assert(rsn[20] == 0 && rsn[21] == 0);
 
     bytes = NcmDot11BuildAssocRequest(assoc, sizeof(assoc), ap, sta, 1, 10,
-                                      (const uint8_t *)"test", 4, 1);
+                                      (const uint8_t *)"test", 4, 1, 0);
     assert(bytes == 72);
     assert(assoc[0] == 0x00 && assoc[1] == 0);
     assert(memcmp(assoc + 4, ap, 6) == 0 && memcmp(assoc + 10, sta, 6) == 0);
@@ -112,10 +112,10 @@ int main(void)
     assert(assoc[44] == 50 && assoc[45] == 4 && assoc[46] == 0x30 && assoc[49] == 0x6c);
     assert(assoc[50] == 48 && assoc[51] == 20 && assoc[52] == 1 && assoc[53] == 0);
     assert(NcmDot11BuildAssocRequest(assoc, 71, ap, sta, 1, 10,
-                                     (const uint8_t *)"test", 4, 1) < 0);
+                                     (const uint8_t *)"test", 4, 1, 0) < 0);
 
     bytes = NcmDot11BuildAssocRequest(assoc, sizeof(assoc), ap, sta, 1, 10,
-                                      (const uint8_t *)"test", 4, 0);
+                                      (const uint8_t *)"test", 4, 0, 0);
     assert(bytes == 50);
     assert(assoc[24] == 0x01 && assoc[25] == 0);
 
@@ -181,11 +181,26 @@ int main(void)
         assert(NcmDot11ParseAssocRates(resp, NcmAssocRespBytes + sizeof(ies), &result) != 0);
     }
 
+    {
+        uint8_t ies[54] = {45, 26, 0x0c, 0, 0x0d, 0xff, 0x80};
+        uint8_t htAssoc[109];
+        uint8_t ampdu = 0;
+        const uint8_t wmm[] = {221, 24, 0, 0x50, 0xf2, 2, 1, 1};
+        memcpy(ies + 28, wmm, sizeof(wmm));
+        assert(NcmDot11Ht20Mcs(ies, sizeof(ies), &ampdu) == 0x80ff && ampdu == 0x0d);
+        ies[2] = 0;
+        assert(NcmDot11Ht20Mcs(ies, sizeof(ies), &ampdu) == 0xff);
+        assert(!NcmDot11Ht20Mcs(ies, sizeof(ies) - 1, &ampdu));
+        assert(!NcmDot11Ht20Mcs(ies, 28, &ampdu));
+        bytes = NcmDot11BuildAssocRequest(htAssoc, sizeof(htAssoc), ap, sta, 1, 10,
+                                          (const uint8_t *)"test", 4, 1, 1);
+        assert(bytes == 109 && htAssoc[72] == 45 && htAssoc[100] == 221);
+    }
     sta[0] |= 1;
     assert(NcmDot11BuildAuthOpen(auth, sizeof(auth), ap, sta, 1) < 0);
     sta[0] = 0;
     assert(NcmDot11BuildAssocRequest(assoc, sizeof(assoc), ap, sta, 1, 10,
-                                     (const uint8_t *)"test", 0, 1) < 0);
+                                     (const uint8_t *)"test", 0, 1, 0) < 0);
 
     puts("802.11 authentication/association builders passed");
     return 0;

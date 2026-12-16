@@ -18,6 +18,7 @@ typedef struct {
 } NcmWdiConnectBss;
 
 enum { NcmWdiAssocBodyMax = 2304 };
+enum { NcmWdiAllowErp = 1, NcmWdiAllowHt = 2 };
 
 typedef struct {
     uint8_t bssid[6];
@@ -25,6 +26,7 @@ typedef struct {
     uint32_t ssidBytes;
     uint32_t frequency;
     uint16_t beaconInterval;
+    uint8_t allowedPhy;
     uint32_t beaconBytes;
     uint8_t beacon[NcmWdiAssocBodyMax];
 } NcmWdiStationTarget;
@@ -36,6 +38,7 @@ typedef struct {
     uint32_t responseBytes;
     const uint8_t *beacon;
     uint32_t beaconBytes;
+    uint32_t phyType;
 } NcmWdiAssocFrames;
 
 /* Parse one WDI_TLV_CONNECT_BSS_ENTRY including its four-byte TLV header.

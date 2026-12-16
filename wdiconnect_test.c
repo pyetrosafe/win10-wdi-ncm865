@@ -114,7 +114,7 @@ int main(void)
         static const uint8_t request[4] = {1, 0, 10, 0};
         static const uint8_t response[6] = {1, 0, 0, 0, 1, 0xc0};
         static const uint8_t beacon[12] = {0};
-        NcmWdiAssocFrames frames = {request, sizeof(request), response, sizeof(response), beacon, sizeof(beacon)};
+        NcmWdiAssocFrames frames = {request, sizeof(request), response, sizeof(response), beacon, sizeof(beacon), 6};
         uint8_t complete[NcmWdiAssocResultBytes + 12 + sizeof(request) + sizeof(response) + sizeof(beacon)];
         uint32_t written;
         assert(NcmWdiBuildAssocResult(result, sizeof(result), bssid, 0, 1) != 0);

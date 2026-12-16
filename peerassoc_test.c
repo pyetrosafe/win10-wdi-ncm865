@@ -5,7 +5,7 @@
 int main(void)
 {
     NcmPeerAssocLegacy arg = {0};
-    uint32_t out[80], n, i;
+    uint32_t out[NcmPeerAssocMaxWords], n, i;
     arg.mac[0] = 2; arg.mac[5] = 1;
     arg.vdevId = 3; arg.associationId = 17; arg.peerFlags = 0x20;
     arg.capabilities = 0x11; arg.listenInterval = 10; arg.maxMpdu = 4096;
@@ -29,7 +29,13 @@ int main(void)
     arg.rateCount = NcmPeerAssocMaxRates;
     arg.maxMpdu = 0;
     assert(NcmWmiBuildPeerAssocLegacy(out, NcmPeerAssocMaxWords, &n, &arg) == 0);
-    assert(n == NcmPeerAssocMaxWords && out[10] == 0);
+    assert(n == NcmPeerAssocMaxWords - 4 && out[10] == 0);
+    arg.htMcs = 0xffff;
+    arg.htAmpdu = 0x0d;
+    assert(!NcmWmiBuildPeerAssocLegacy(out, NcmPeerAssocMaxWords, &n, &arg));
+    assert(n == NcmPeerAssocMaxWords && out[6] == 0x1022 && out[10] == 16383);
+    assert(out[11] == 1 && out[12] == 9 && out[13] == 2 && out[15] == 5 && out[19] == 16);
+    assert(out[66] == 0x00110010 && out[67] == 0x03020100 && out[70] == 0x0f0e0d0c);
     puts("WMI legacy peer association serialization tests passed");
     return 0;
 }

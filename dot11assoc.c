@@ -161,12 +161,53 @@ int NcmDot11BuildRsnPskCcmp(uint8_t *out, uint32_t bytes)
     return NcmRsnPskCcmpBytes;
 }
 
+uint16_t NcmDot11Ht20Mcs(const uint8_t *ies, uint32_t bytes, uint8_t *ampdu)
+{
+    static const uint8_t wmm[] = {0, 0x50, 0xf2, 2, 1, 1};
+    uint32_t pos = 0;
+    uint16_t mcs = 0;
+    uint8_t aggregation = 0;
+    int ht = 0, qos = 0;
+    if (!ies || !ampdu)
+        return 0;
+    *ampdu = 0;
+    while (pos < bytes) {
+        uint32_t id, len;
+        if (bytes - pos < 2)
+            return 0;
+        id = ies[pos++];
+        len = ies[pos++];
+        if (len > bytes - pos)
+            return 0;
+        if (id == 45) {
+            if (ht || len != 26)
+                return 0;
+            ht = 1;
+            aggregation = ies[pos + 2] & 0x1f;
+            mcs = (uint16_t)Get16(ies + pos + 3);
+            if ((Get16(ies + pos) & 0x0c) != 0x0c)
+                mcs &= 0xff; /* More than one stream needs unrestricted SM power save. */
+        } else if (id == 221 && len == 24) {
+            uint32_t i;
+            for (i = 0; i < sizeof(wmm) && ies[pos + i] == wmm[i]; ++i) {}
+            qos |= i == sizeof(wmm);
+        }
+        pos += len;
+    }
+    if (!qos || !(mcs & 0xff))
+        return 0;
+    *ampdu = aggregation;
+    return mcs;
+}
+
 int NcmDot11BuildAssocRequest(uint8_t *out, uint32_t bytes,
                               const uint8_t bssid[6], const uint8_t sa[6],
                               uint16_t seq, uint16_t listenInterval,
                               const uint8_t *ssid, uint32_t ssidBytes,
-                              int privacy)
+                              int privacy, int ht20)
 {
+    static const uint8_t htCaps[28] = {45, 26, 0x0c, 0, 0, 0xff, 0xff};
+    static const uint8_t wmmInfo[] = {221, 7, 0, 0x50, 0xf2, 2, 0, 1, 0};
     uint32_t need, pos = NcmAssocFixedBytes, i;
 
     if (!out || !ValidUnicast(bssid) || !ValidUnicast(sa) || !ssid ||
@@ -174,6 +215,8 @@ int NcmDot11BuildAssocRequest(uint8_t *out, uint32_t bytes,
         return -1;
     need = NcmAssocFixedBytes + 2 + ssidBytes + 10 + 6 +
            (privacy ? NcmRsnPskCcmpBytes : 0);
+    if (ht20)
+        need += sizeof(htCaps) + sizeof(wmmInfo);
     if (bytes < need)
         return -1;
 
@@ -197,6 +240,10 @@ int NcmDot11BuildAssocRequest(uint8_t *out, uint32_t bytes,
         if (NcmDot11BuildRsnPskCcmp(out + pos, bytes - pos) < 0)
             return -1;
         pos += NcmRsnPskCcmpBytes;
+    }
+    if (ht20) {
+        for (i = 0; i < sizeof(htCaps); ++i) out[pos++] = htCaps[i];
+        for (i = 0; i < sizeof(wmmInfo); ++i) out[pos++] = wmmInfo[i];
     }
     return (int)pos;
 }
@@ -271,6 +318,8 @@ int NcmDot11ParseAssocRates(const uint8_t *frame, uint32_t bytes,
     if (!(seen & 1) || !supported)
         return -1;
     result.capabilities = (uint16_t)Get16(frame + 24);
+    result.htMcs = NcmDot11Ht20Mcs(frame + NcmAssocRespBytes, bytes - NcmAssocRespBytes,
+                                   &result.htAmpdu);
     for (i = 0; i < NcmLegacyRates; ++i)
         if (supported & (1u << i))
             result.rates[result.rateCount++] = LegacyRates[i] & 0x7f;

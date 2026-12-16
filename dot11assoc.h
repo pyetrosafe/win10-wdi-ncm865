@@ -29,7 +29,12 @@ typedef struct {
     uint16_t capabilities;
     uint8_t rates[NcmLegacyRates];
     uint8_t rateCount;
+    uint16_t htMcs;
+    uint8_t htAmpdu;
 } NcmDot11AssocRates;
+
+/* Reads the two HT20 stream masks when a complete WMM parameter IE is present. */
+uint16_t NcmDot11Ht20Mcs(const uint8_t *ies, uint32_t bytes, uint8_t *ampdu);
 
 /* Builds an open-system authentication request (management frame, 30 bytes).
  * The sequence control value is the caller's 12-bit sequence number. */
@@ -47,7 +52,7 @@ int NcmDot11BuildAssocRequest(uint8_t *out, uint32_t bytes,
                               const uint8_t bssid[6], const uint8_t sa[6],
                               uint16_t seq, uint16_t listenInterval,
                               const uint8_t *ssid, uint32_t ssidBytes,
-                              int privacy);
+                              int privacy, int ht20);
 
 /* Validates an open-system sequence-2 authentication response against the
  * peer and extracts the status code (0 means success). */
