@@ -1,8 +1,8 @@
 #include "peerassoc.h"
 
-int NcmWmiBuildPeerAssocLegacy(uint32_t *out, uint32_t capacityWords,
+int NcmWmiBuildPeerAssoc(uint32_t *out, uint32_t capacityWords,
                                uint32_t *writtenWords,
-                               const NcmPeerAssocLegacy *arg)
+                               const NcmPeerAssoc *arg)
 {
     static const uint8_t densityUs[] = {0, 1, 1, 1, 2, 4, 8, 16};
     uint32_t i, rateWords, htWords, htCount = 0, total, pos, any = 0;
@@ -14,6 +14,9 @@ int NcmWmiBuildPeerAssocLegacy(uint32_t *out, uint32_t capacityWords,
         !arg->associationId || arg->associationId > 2007 ||
         !arg->listenInterval || arg->listenInterval > 65535 ||
         !arg->rateCount || arg->rateCount > NcmPeerAssocMaxRates)
+        return -1;
+    if (arg->vht80 && (!(arg->htMcs & 0xff) ||
+        (arg->vhtRxMcsMap & 3) == 3 || (arg->vhtTxMcsMap & 3) == 3))
         return -1;
     for (i = 0; i < 6; ++i) any |= arg->mac[i];
     if (!any) return -1;
@@ -49,6 +52,15 @@ int NcmWmiBuildPeerAssocLegacy(uint32_t *out, uint32_t capacityWords,
         out[15] = 5; /* MODE_11NG_HT20 */
         out[19] = htCount;
     }
+    if (arg->vht80) {
+        uint32_t ampdu = (1u << (13 + ((arg->vhtCapabilities >> 23) & 7))) - 1;
+        out[6] |= 0x06000000; /* VHT and 80 MHz */
+        if (ampdu > out[10])
+            out[10] = ampdu;
+        out[13] = (arg->vhtRxMcsMap & 12) == 12 ? 1u : 2u;
+        out[14] = arg->vhtCapabilities;
+        out[15] = 10; /* MODE_11AC_VHT80 */
+    }
     out[45] = 0xffffffff; /* no punctured subchannels */
     pos = NcmPeerAssocFixedWords;
     out[pos++] = 0x00110000 | (rateWords * 4);
@@ -61,7 +73,13 @@ int NcmWmiBuildPeerAssocLegacy(uint32_t *out, uint32_t capacityWords,
         if (arg->htMcs & (1u << i))
             *rateBytes++ = (uint8_t)i;
     pos += htWords;
-    out[pos++] = 0x00660014; /* empty VHT rate set */
+    out[pos++] = 0x00660014; /* VHT rate set */
+    if (arg->vht80) {
+        // WMI labels these maps from the firmware's direction. Limit to
+        // the two streams and MCS 0-7 advertised by this station.
+        out[pos + 1] = (arg->vhtTxMcsMap & 12) == 12 ? 0xfffcu : 0xfff0u;
+        out[pos + 3] = (arg->vhtRxMcsMap & 12) == 12 ? 0xfffcu : 0xfff0u;
+    }
     pos += 5;
     for (i = 0; i < 4; ++i)
         out[pos++] = 0x00120000; /* empty HE, MLO, EHT and partner arrays */

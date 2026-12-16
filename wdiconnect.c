@@ -367,8 +367,10 @@ int NcmWdiBuildAssocSuccess(uint8_t *out, uint32_t bytes, const uint8_t bssid[6]
         }
         if (required > bytes || NcmWdiBuildAssocResult(out, bytes, bssid, 0, 0))
             return -1;
-        if (frames->phyType == 7)
-            out[NcmWdiAssocResultBytes - 4] = 7; /* HT PHY */
+        if (frames->phyType == 7 || frames->phyType == 8)
+            out[NcmWdiAssocResultBytes - 4] = (uint8_t)frames->phyType;
+        if (frames->phyType == 8)
+            out[18 + 36] = NcmWifiBand5;
         required = NcmWdiAssocResultBytes;
         for (i = 0; i < 3; ++i) {
             uint32_t length = lengths[i];

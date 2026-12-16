@@ -15,12 +15,16 @@ typedef struct {
     uint32_t rateCount;
     uint16_t htMcs;
     uint8_t htAmpdu;
-} NcmPeerAssocLegacy;
+    uint8_t vht80;
+    uint16_t vhtRxMcsMap;
+    uint16_t vhtTxMcsMap;
+    uint32_t vhtCapabilities;
+} NcmPeerAssoc;
 
-/* Serializes the WMI peer association layout for legacy and HT20.
+/* Serializes the WMI peer association layout for legacy, HT20 and VHT80.
  * Capabilities and rates must be negotiated by the caller.
  * Does not transmit or authorize a peer. */
-int NcmWmiBuildPeerAssocLegacy(uint32_t *out, uint32_t capacityWords,
+int NcmWmiBuildPeerAssoc(uint32_t *out, uint32_t capacityWords,
                                uint32_t *writtenWords,
-                               const NcmPeerAssocLegacy *arg);
+                               const NcmPeerAssoc *arg);
 #endif

@@ -5422,7 +5422,7 @@ static BOOLEAN NcmMatchStationPeerDelete(PVOID context, const UCHAR *frame,
 static BOOLEAN NcmMatchStationPeerAssoc(PVOID context, const UCHAR *frame,
                                         ULONG bytes, UCHAR endpoint)
 {
-    const NcmPeerAssocLegacy *peer = context;
+    const NcmPeerAssoc *peer = context;
     return NcmWmiMatchPeerAssocConf(frame, bytes, endpoint, peer->vdevId, peer->mac) == 0;
 }
 
@@ -5563,7 +5563,7 @@ static NTSTATUS NcmConfirmStationPeer(NcmIpcrDiagnosticWorker *worker,
                                       const NcmDot11AssocRates *rates, ULONG aid)
 {
     enum { PeerNeedsFourWayHandshake = 0x04 };
-    NcmPeerAssocLegacy peer = {0};
+    NcmPeerAssoc peer = {0};
     NcmWmiRuntimeReply reply = {0};
     uint32_t command[NcmPeerAssocMaxWords], words;
     C_ASSERT(NcmLegacyRates <= NcmPeerAssocMaxRates);
@@ -5574,12 +5574,20 @@ static NTSTATUS NcmConfirmStationPeer(NcmIpcrDiagnosticWorker *worker,
     peer.capabilities = rates->capabilities;
     peer.listenInterval = NcmStationListenInterval;
     peer.rateCount = rates->rateCount;
-    if (worker->stationHt20) {
+    if (worker->stationHt20 || worker->stationTarget.vht80.centerMhz) {
         peer.htMcs = rates->htMcs;
         peer.htAmpdu = rates->htAmpdu;
     }
+    if (worker->stationTarget.vht80.centerMhz) {
+        if (!rates->vhtPresent)
+            return STATUS_NOT_SUPPORTED;
+        peer.vht80 = TRUE;
+        peer.vhtRxMcsMap = rates->vhtRxMcsMap;
+        peer.vhtTxMcsMap = rates->vhtTxMcsMap;
+        peer.vhtCapabilities = rates->vhtCapabilities;
+    }
     RtlCopyMemory(peer.rates, rates->rates, sizeof(rates->rates));
-    if (NcmWmiBuildPeerAssocLegacy(command, RTL_NUMBER_OF(command), &words, &peer))
+    if (NcmWmiBuildPeerAssoc(command, RTL_NUMBER_OF(command), &words, &peer))
         return STATUS_NOT_SUPPORTED;
     reply.match = NcmMatchStationPeerAssoc;
     reply.context = &peer;
@@ -6578,7 +6586,8 @@ static NTSTATUS NcmAssociateStation(NcmIpcrDiagnosticWorker *worker)
     if (!resources->ce1ServiceReady ||
         NcmWmiBuildStaVdevStart(start, NcmWmiVdevStartWords,
                                  wire->postInitEvents[2], wire->postInitEventLengths[2],
-                                 target->frequency, 0, target->beaconInterval, 1, 2) ||
+                                 target->frequency, target->vht80.centerMhz,
+                                 target->beaconInterval, 1, 2) ||
         NcmWmiBuildPeerCreate(create, RTL_NUMBER_OF(create), target->bssid)) {
         attempt->exchangeStatus = STATUS_NOT_SUPPORTED;
         attempt->cleanupStatus = STATUS_SUCCESS;
@@ -6660,7 +6669,8 @@ static NTSTATUS NcmAssociateStation(NcmIpcrDiagnosticWorker *worker)
             NcmWdiAssocFrames frames = {worker->stationAssocRequest, worker->stationAssocRequestBytes,
                                        worker->stationAssocResponse, worker->stationAssocResponseBytes,
                                        target->beacon, target->beaconBytes,
-                                       worker->stationHt20 && rates.htMcs ? 7u : 6u};
+                                       target->vht80.centerMhz ? 8u :
+                                       (worker->stationHt20 && rates.htMcs ? 7u : 6u)};
             NDIS_STATUS ready = worker->stationDatapath->start(worker->stationContext, target->bssid, &frames);
             NcmTraceWdi(NcmTraceTalPeerStart, (ULONG)ready, 0);
             if (ready == NDIS_STATUS_SUCCESS) {

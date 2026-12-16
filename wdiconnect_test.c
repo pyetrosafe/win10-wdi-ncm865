@@ -174,6 +174,9 @@ int main(void)
         assert(complete[70] == 0x2e && !memcmp(complete + 74, request, sizeof(request)));
         assert(complete[78] == 0x2f && !memcmp(complete + 82, response, sizeof(response)));
         assert(complete[88] == 0x30 && !memcmp(complete + 92, beacon, sizeof(beacon)));
+        frames.phyType = 8;
+        assert(!NcmWdiBuildAssocSuccess(complete, sizeof(complete), bssid, &frames, &written));
+        assert(written == sizeof(complete) && complete[54] == 2 && complete[66] == 8);
         assert(NcmWdiBuildAssocSuccess(complete, sizeof(complete) - 1, bssid, &frames, &written));
         assert(!NcmWdiParseDisconnect(disconnect, sizeof(disconnect), peer));
         assert(!memcmp(peer, bssid, sizeof(peer)));
