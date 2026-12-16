@@ -5685,11 +5685,13 @@ static ULONG NcmCopyAuthorizedStationFrame(NcmIpcrDiagnosticWorker *worker,
     return bytes;
 }
 
+enum { NcmStationRxBatch = 64 };
+
 static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker, ULONG *processed)
 {
     NcmBootResources *resources = worker->resources;
     NcmStationLink *link = &worker->link;
-    const ULONG sampleLimit = link->authorized ? 64 : 16;
+    const ULONG sampleLimit = link->authorized ? NcmStationRxBatch : 16;
     const NcmMhiContexts *contexts = &resources->contexts;
     NcmRxRefill *refill = &resources->rxRefill;
     NcmDpLinkAddress *refillRing;
@@ -6137,7 +6139,7 @@ static VOID NcmSendProtectedBatch(PVOID context, NcmDpStationTxFrame *frames, UL
     remaining = n;
     deadline = KeQueryInterruptTime() + 500ULL * 10000;
     do {
-        ULONG source = *tail, destination = *head;
+        ULONG source = *tail, destination = *head, received = 0;
         int available;
         KeMemoryBarrier();
         if (InterlockedCompareExchange(resources->removed, 0, 0) ||
@@ -6187,11 +6189,12 @@ static VOID NcmSendProtectedBatch(PVOID context, NcmDpStationTxFrame *frames, UL
         }
         status = NcmBootResourcesServiceCe1(resources, worker->stopFlag, worker->wire, NULL);
         if (status == STATUS_SUCCESS)
-            status = NcmServiceStationReceive(worker, NULL);
+            status = NcmServiceStationReceive(worker, &received);
         if (status != STATUS_SUCCESS)
             break;
         status = STATUS_IO_TIMEOUT;
-        if (NcmWaitStationDatapath(worker, -1000, FALSE) == STATUS_SUCCESS) {
+        if (received < NcmStationRxBatch &&
+            NcmWaitStationDatapath(worker, -1000, FALSE) == STATUS_SUCCESS) {
             status = STATUS_CANCELLED;
             break;
         }
@@ -6901,6 +6904,7 @@ static VOID NcmIpcrDiagnosticThread(PVOID context)
     worker->datapathTimer = ExAllocateTimer(NULL, NULL, EX_TIMER_HIGH_RESOLUTION);
     interval.QuadPart = -10000; // 1 ms, or sooner when stopEvent is signaled.
     for (;;) {
+        ULONG received;
         if (KeReadStateEvent(&worker->stopEvent)) {
             status = STATUS_SUCCESS;
             break;
@@ -6933,12 +6937,16 @@ static VOID NcmIpcrDiagnosticThread(PVOID context)
         status = NcmIpcrWorkerServiceKeys(worker);
         if (status != STATUS_SUCCESS)
             break;
-        status = NcmServiceStationReceive(worker, NULL);
+        status = NcmServiceStationReceive(worker, &received);
         if (status != STATUS_SUCCESS)
             break;
         status = NcmMaintainStationLink(worker);
         if (status != STATUS_SUCCESS)
             break;
+        // A full receive pass may have left descriptors queued. Revisit the
+        // rings immediately, after giving control work and TX their turn.
+        if (worker->link.authorized && received == NcmStationRxBatch)
+            continue;
         if (worker->link.authorized && KeQueryInterruptTime() < worker->datapathActiveUntil) {
             status = NcmWaitStationDatapath(worker, -5000, TRUE);
         } else if (worker->link.authorized && worker->stationTxReady) {
