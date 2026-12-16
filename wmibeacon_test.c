@@ -85,7 +85,9 @@ int main(void)
         assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0);
         assert(b.vht80CenterMhz == 5610 && b.vhtRxMcsMap == 0xfffa &&
                b.vhtTxMcsMap == 0xfff9);
-        wide[146] = 130; /* A second segment is a different channel width. */
+        wide[146] = 114; /* Revised contiguous 160 MHz; keep its primary 80 MHz. */
+        assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && b.vht80CenterMhz == 5610);
+        wide[146] = 130; /* Invalid contiguous center for this primary block. */
         assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && !b.vht80CenterMhz);
         wide[146] = 0;
         wide[145] = 138; /* Primary does not belong to this block. */

@@ -1,5 +1,9 @@
 ## Estado Executivo Atual (Handoff)
 
+- **v0.100.145 selecionada para reinício:** verificar e testar o driver efetivamente carregado após o reinício, antes de qualquer instalação. Capturar `scan-vht80` para primária 5640 MHz e centro 5610 MHz e verificar a classificação regulatória. Confirmar PnP, varredura, WPA2 e HTTPS. Build WDK, catálogo assinado e 29 testes passaram.
+
+- **v0.100.144 em hardware:** Código 10 (`0xC0000001`) após o boot, com PCIe presente. Um reinício do dispositivo recuperou PnP 0. Varredura, WPA2 e duas consultas HTTPS passaram. O ponto de acesso de 5 GHz anuncia 160 MHz, o que explica a ausência do evento de 80 MHz no parser anterior.
+
 - **v0.100.144 selecionada para reinício:** após o reinício, verificar e testar o driver carregado antes de qualquer instalação. Confirmar detecção, varredura, WPA2 e HTTPS. Capturar o evento `scan-vht80` e conferir as frequências e a classe regulatória reportada para o canal de 5 GHz.
 
 - **v0.100.144 compilada e assinada:** a varredura classifica cada bloco anunciado de 80 MHz em 5 GHz conforme os limites e as restrições informadas pelo firmware. Build WDK, catálogo e 29 testes passaram. O pacote está pronto para validar a classificação em hardware.
@@ -72,9 +76,9 @@
 
 - **v0.100.130 selecionada:** após o reinício, verificar e testar a versão carregada antes de qualquer troca. Confirmar presença PCIe, varredura, WPA2 estável e HTTPS pela NCM865. Conferir no evento de preparação quais classes de chave estavam instaladas ao enviar a resposta final. Build, assinatura, catálogo e 29 testes passaram.
 
-- **v0.100.129 em hardware:** reinício normal com PnP 0, varredura e associação confirmadas. O firmware enviou Peer Map 2 e o perfil de transmissão confirmou busca ativa pelo índice. O primeiro envio foi aceito e as duas chaves foram confirmadas. A resposta final recebeu HTT DROP e o Windows permaneceu desconectado.
-
 ## Handoff anterior
+
+- **v0.100.129 em hardware:** reinício normal com PnP 0, varredura e associação confirmadas. O firmware enviou Peer Map 2 e o perfil de transmissão confirmou busca ativa pelo índice. O primeiro envio foi aceito e as duas chaves foram confirmadas. A resposta final recebeu HTT DROP e o Windows permaneceu desconectado.
 
 - **v0.100.129 selecionada:** após o reinício, verificar e testar a versão carregada antes de qualquer troca. Confirmar presença PCIe, varredura, WPA2 estável e HTTPS pela NCM865. O perfil de transmissão agora habilita a busca pelo índice quando o mapa do firmware fornece o AST. Build, assinatura, catálogo e 29 testes passaram.
 
@@ -2335,3 +2339,5 @@ nem testado em hardware.
 **v0.100.144 — política de canal para VHT80:** o diagnóstico exige uma regra do firmware que cubra os 80 MHz completos, verifica os limites da banda de 5 GHz e considera restrições nas regras sobrepostas. O evento `scan-vht80` conserva a frequência primária no primeiro campo. No segundo, os 16 bits baixos representam a frequência central em MHz e os altos identificam a classificação: 0 indisponível, 1 candidato, 2 restrito por DFS, No-IR ou uso interno. A classificação apenas orienta a avaliação do canal. As regras de transmissão e associação continuam aplicadas pelo caminho existente. Os testes cobrem limites de largura e frequência, radar, No-IR e restrições sobrepostas. Build WDK, assinatura, catálogo e os 29 testes passaram. [Formato da lista regulatória](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/ath/ath11k/wmi.h) · [Flags regulatórias do firmware](https://kernel.googlesource.com/pub/scm/linux/kernel/git/ath/ath/+/dbd94b9831bc52a1efb7ff3de841ffc3457428ce/drivers/net/wireless/ath/ath12k/wmi.h)
 
 O Windows confirmou a seleção diferida da v0.100.144. Após o reinício, verificar e testar o driver efetivamente carregado antes de qualquer troca. Capturar a varredura e validar WPA2 e Internet pela NCM865.
+
+**v0.100.144 e v0.100.145 — evidência em hardware e ajuste do parser:** no boot da v0.100.144, o endpoint PCIe permaneceu visível, mas o miniport retornou Código 10 (`0xC0000001`). Um único reinício do dispositivo recuperou PnP 0, seguido de varredura, WPA2-CCMP e duas consultas HTTPS vinculadas. A varredura percorreu 38 canais. A lista BSS do Windows mostrou o ponto alvo com primária de 5640 MHz e operação VHT codificada como largura 1, segmento 0 no canal 122 e segmento 1 no canal 114. Essa combinação anuncia 160 MHz contíguos, com bloco primário de 80 MHz centrado em 5610 MHz. A v0.100.145 extrai somente esse bloco primário e mantém a classificação pelas regras do firmware. O teste de regressão reproduz os centros observados. Build WDK, assinatura, catálogo e 29 testes passaram. O Windows confirmou a seleção diferida. Após o reinício, verificar e testar o driver carregado antes de qualquer troca de pacote. [API de lista BSS](https://learn.microsoft.com/en-us/windows/win32/api/wlanapi/nf-wlanapi-wlangetnetworkbsslist) · [Codificação VHT no mac80211](https://code.googlesource.com/linux/torvalds/linux/+/a35747c3107ebb8ef2749d4dabaf71c205e0d0fe/net/mac80211/util.c)

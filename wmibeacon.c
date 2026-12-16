@@ -59,7 +59,13 @@ static void NcmParseVht80(const uint8_t *cap, const uint8_t *op, NcmBeacon *beac
 {
     uint32_t center, primary;
     uint16_t rxMap, txMap;
-    if (!cap || !op || op[0] != 1 || op[2])
+    if (!cap || !op || op[0] != 1)
+        return;
+    /* Revised contiguous 160 MHz encoding keeps the primary 80 MHz
+       center in segment 0. Only extract that block, never the wider one. */
+    if (op[2] &&
+        !((op[2] == 50 && (op[1] == 42 || op[1] == 58)) ||
+          (op[2] == 114 && (op[1] == 106 || op[1] == 122))))
         return;
     primary = NcmWifiFrequency(NcmWifiBand5, beacon->channel);
     center = 5000 + 5u * op[1];
