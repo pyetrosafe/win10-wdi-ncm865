@@ -5078,6 +5078,7 @@ typedef struct {
     ULONG installedKeys;
     NcmWdiCcmpKey keys[5]; /* PTK and the four GTK indices */
     ULONGLONG rxPacketNumber[5][NcmRxCcmpTrafficClasses];
+    BOOLEAN finalResponseSent;
     BOOLEAN authorized;
 } NcmStationLink;
 
@@ -5501,7 +5502,6 @@ typedef struct {
     ULONG peerId;
     NTSTATUS status;
     BOOLEAN inFlight;
-    BOOLEAN fatal;
     BOOLEAN firmwareDiscard;
     BOOLEAN finalDiscarded;
 } NcmStationEapolTx;
@@ -5928,13 +5928,12 @@ static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, U
         NcmTraceWdi(NcmTraceTalSend, (ULONG)NDIS_STATUS_INVALID_DATA, bytes);
         return NDIS_STATUS_INVALID_DATA;
     }
-    // WDI can enqueue the final reply before its initial GTK OID arrives.
-    // Keep it queued while the worker services the initial key installs.
-    if (final && (!(worker->link.installedKeys & 1u) ||
-                  !(worker->link.installedKeys & 0x1eu)))
-        return NDIS_STATUS_PENDING;
-    if (final)
+    if (final) {
         NcmTraceWdi(NcmTraceStationTxPrepare, exemption, 10);
+        NcmTraceWdi(NcmTraceStationTxPrepare,
+                    (worker->link.installedKeys & 1u ? 1u : 0u) |
+                    (worker->link.installedKeys & 0x1eu ? 2u : 0u), 11);
+    }
     // This station uses Native Wi-Fi encapsulation. The RAW workaround
     // in ath12k applies to unencrypted EAPOL on an Ethernet-mode vdev.
     if (final && exemption != WDI_EXEMPT_ALWAYS)
@@ -5947,16 +5946,8 @@ static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, U
     NcmTraceWdi(NcmTraceTalSend, (ULONG)sendStatus, bytes);
     if (sendStatus == STATUS_SUCCESS)
         worker->link.datapath->record(worker->link.context, NcmStationTxCompleted);
-    if (sendStatus == STATUS_SUCCESS && final && !worker->link.authorized) {
-        tx->status = NcmAuthorizeStationPeer(worker);
-        if (tx->status == STATUS_SUCCESS && worker->resources->stationPeer.unmapped)
-            tx->status = STATUS_NETWORK_UNREACHABLE;
-        worker->link.authorized = tx->status == STATUS_SUCCESS;
-        tx->fatal = tx->status != STATUS_SUCCESS;
-        if (worker->link.authorized)
-            worker->link.datapath->authorize(worker->link.context);
-        NcmTraceWdi(NcmTraceStationAuthorize, (ULONG)tx->status, 0);
-    }
+    if (sendStatus == STATUS_SUCCESS && final)
+        worker->link.finalResponseSent = TRUE;
     return (NDIS_STATUS)sendStatus;
 }
 
@@ -6026,6 +6017,7 @@ static NTSTATUS NcmMaintainStationLink(NcmIpcrDiagnosticWorker *worker)
 {
     NcmStationLink *link = &worker->link;
     NcmStationEapolTx tx = {0};
+    NTSTATUS status;
     if (!link->datapath)
         return STATUS_SUCCESS;
     if (worker->resources->stationPeer.unmapped) {
@@ -6037,7 +6029,7 @@ static NTSTATUS NcmMaintainStationLink(NcmIpcrDiagnosticWorker *worker)
     tx.worker = worker;
     tx.peerId = link->peerId;
     link->datapath->serviceTx(link->context, NcmSendHostStationFrame, &tx);
-    if (tx.inFlight || tx.fatal) {
+    if (tx.inFlight) {
         (void)NcmCloseStationLink(worker, NcmStationDisassociatedUnableToMaintain, FALSE);
         return tx.status;
     }
@@ -6045,6 +6037,19 @@ static NTSTATUS NcmMaintainStationLink(NcmIpcrDiagnosticWorker *worker)
     // was discarded, so the controlled port cannot open for this attempt.
     if (tx.finalDiscarded)
         return NcmCloseStationLink(worker, NcmStationDisassociatedUnableToMaintain, TRUE);
+    if (!link->authorized && link->finalResponseSent &&
+        (link->installedKeys & 1u) && (link->installedKeys & 0x1eu)) {
+        status = NcmAuthorizeStationPeer(worker);
+        if (status == STATUS_SUCCESS && worker->resources->stationPeer.unmapped)
+            status = STATUS_NETWORK_UNREACHABLE;
+        NcmTraceWdi(NcmTraceStationAuthorize, (ULONG)status, 0);
+        if (status != STATUS_SUCCESS) {
+            (void)NcmCloseStationLink(worker, NcmStationDisassociatedUnableToMaintain, FALSE);
+            return status;
+        }
+        link->authorized = TRUE;
+        link->datapath->authorize(link->context);
+    }
     return STATUS_SUCCESS;
 }
 
@@ -6093,6 +6098,13 @@ static NTSTATUS NcmIpcrWorkerServiceKeys(NcmIpcrDiagnosticWorker *worker)
     KeReleaseSpinLock(&worker->stationLock, irql);
     if (!pending)
         return STATUS_SUCCESS;
+    // Give the supplicant's pending response a chance to complete before
+    // issuing the initial installs. Key OIDs still require firmware confirmation.
+    if (link->datapath && !remove && !link->authorized && !link->finalResponseSent) {
+        status = NcmMaintainStationLink(worker);
+        if (status != STATUS_SUCCESS)
+            return status;
+    }
     if (!link->datapath) {
         NcmIpcrWorkerCompleteKeys(worker, remove ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_STATE);
         return STATUS_SUCCESS;
