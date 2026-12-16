@@ -7,5 +7,5 @@ Lista de subtarefas:
 - [x] Detectar o dispositivo NCM865 no Windows 10.
 - [x] Ativar o dispositivo no Windows 10, sem falhas ou erros.
 - [x] Listar redes Wi-Fi disponíveis.
-- [ ] Conectar em uma rede Wi-fi disponível.
-- [ ] Acessar a internet através da rede Wi-Fi conectada.
+- [x] Conectar em uma rede Wi-fi disponível.
+- [x] Acessar a internet através da rede Wi-Fi conectada.
