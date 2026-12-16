@@ -5066,8 +5066,11 @@ static NTSTATUS NcmBootResourcesServiceCe2(NcmBootResources *resources,
             (NcmReadLe32(frame) & 0xffu) ==
             ((NcmReadLe32(wire->wmiConnectResponse + 12) >> 8) & 0xffu)) {
             NcmBeacon beacon;
-            if (!NcmWmiParseBeacon(frame, bytes, &beacon))
+            if (!NcmWmiParseBeacon(frame, bytes, &beacon)) {
+                if (beacon.vht80CenterMhz)
+                    NcmTraceWdi(NcmTraceScanVht80, beacon.frequency, beacon.vht80CenterMhz);
                 beaconSink(sinkContext, frame, bytes);
+            }
         }
         if (NcmCeRxRecycle(resources->contexts.arena, resources->contexts.device,
                             resources->window.map, &NcmCe2Layout, &resources->ce2, bufferIndex))

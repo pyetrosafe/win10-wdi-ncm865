@@ -1,4 +1,5 @@
 #include "wmibeacon.h"
+#include "wifichannel.h"
 
 static uint32_t NcmBeaconLe32(const uint8_t *p)
 {
@@ -54,11 +55,39 @@ int NcmWmiParseMgmtRx(const uint8_t *frame, uint32_t bytes, NcmMgmtRx *out)
     return 0;
 }
 
+static void NcmParseVht80(const uint8_t *cap, const uint8_t *op, NcmBeacon *beacon)
+{
+    static const uint8_t centers[] = {42, 58, 106, 122, 138, 155};
+    uint32_t i, center, primary;
+    uint16_t rxMap, txMap;
+    if (!cap || !op || op[0] != 1 || op[2])
+        return;
+    for (i = 0; i < sizeof(centers); ++i)
+        if (op[1] == centers[i])
+            break;
+    if (i == sizeof(centers))
+        return;
+    primary = NcmWifiFrequency(NcmWifiBand5, beacon->channel);
+    center = 5000 + 5u * op[1];
+    if (!primary || primary != beacon->frequency ||
+        (primary != center - 30 && primary != center - 10 &&
+         primary != center + 10 && primary != center + 30))
+        return;
+    rxMap = (uint16_t)(cap[4] | (cap[5] << 8));
+    txMap = (uint16_t)(cap[8] | (cap[9] << 8));
+    if ((rxMap & 3) == 3 || (txMap & 3) == 3)
+        return;
+    beacon->vht80CenterMhz = (uint16_t)center;
+    beacon->vhtRxMcsMap = rxMap;
+    beacon->vhtTxMcsMap = txMap;
+}
+
 int NcmWmiParseBeaconEx(const uint8_t *frame, uint32_t bytes, NcmBeacon *out,
                         uint32_t *packetOffset, uint32_t *packetBytes)
 {
-    const uint8_t *packet;
+    const uint8_t *packet, *vhtCap = 0, *vhtOp = 0;
     uint32_t pos, fc, i, any = 0, foundSsid = 0;
+    uint32_t vhtCapCount = 0, vhtOpCount = 0;
     NcmMgmtRx rx;
     NcmBeacon result = {0};
     if (!out || !packetOffset || !packetBytes ||
@@ -97,11 +126,19 @@ int NcmWmiParseBeaconEx(const uint8_t *frame, uint32_t bytes, NcmBeacon *out,
             if (result.hasRsn) return -1;
             result.hasRsn = 1;
             result.rsnValid = (uint8_t)(NcmParseRsn(packet + pos, n, &result.rsn) == 0);
+        } else if (id == 191) {
+            ++vhtCapCount;
+            if (n == 12) vhtCap = packet + pos;
+        } else if (id == 192) {
+            ++vhtOpCount;
+            if (n == 5) vhtOp = packet + pos;
         }
         pos += n;
     }
     if (!foundSsid)
         return -1;
+    if (vhtCapCount == 1 && vhtOpCount == 1)
+        NcmParseVht80(vhtCap, vhtOp, &result);
     *out = result;
     *packetOffset = rx.offset;
     *packetBytes = rx.bytes;

@@ -15,6 +15,9 @@ typedef struct {
     int32_t rssi;
     uint8_t rsnValid;
     NcmRsnInfo rsn;
+    uint16_t vht80CenterMhz;
+    uint16_t vhtRxMcsMap;
+    uint16_t vhtTxMcsMap;
 } NcmBeacon;
 
 typedef struct {

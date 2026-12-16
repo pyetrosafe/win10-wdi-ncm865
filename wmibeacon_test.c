@@ -69,6 +69,38 @@ int main(void)
         assert(NcmWmiParseBeacon(secured, sizeof(secured), &b) == 0);
         assert(b.hasRsn && !b.rsnValid);
     }
+    {
+        uint8_t wide[156] = {0};
+        const uint8_t vht[] = {
+            191, 12, 0, 0, 0, 0, 0xfa, 0xff, 0, 0, 0xf9, 0xff, 0, 0,
+            192, 5, 1, 122, 0, 0xfc, 0xff
+        };
+        memcpy(wide, f, sizeof(f));
+        memcpy(wide + 128, vht, sizeof(vht));
+        put32(wide, (148u << 16) | 2);
+        put32(wide + 16, 128);
+        put32(wide + 32, 61);
+        put32(wide + 80, 5640);
+        put32(wide + 84, 0x00110044);
+        assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0);
+        assert(b.vht80CenterMhz == 5610 && b.vhtRxMcsMap == 0xfffa &&
+               b.vhtTxMcsMap == 0xfff9);
+        wide[146] = 130; /* A second segment is a different channel width. */
+        assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && !b.vht80CenterMhz);
+        wide[146] = 0;
+        wide[145] = 138; /* Primary does not belong to this block. */
+        assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && !b.vht80CenterMhz);
+        wide[145] = 122;
+        wide[134] = 0xff; /* No first spatial stream. */
+        assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && !b.vht80CenterMhz);
+        wide[134] = 0xfa;
+        put32(wide + 80, 5620);
+        assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && !b.vht80CenterMhz);
+        put32(wide + 80, 5640);
+        memcpy(wide + 149, vht + 14, 7);
+        put32(wide + 32, 68);
+        assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && !b.vht80CenterMhz);
+    }
     puts("WMI beacon parser tests passed");
     return 0;
 }

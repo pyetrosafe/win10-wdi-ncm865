@@ -1,5 +1,7 @@
 ## Estado Executivo Atual (Handoff)
 
+- **v0.100.143 compilada e assinada:** a varredura agora reconhece anúncios VHT de 80 MHz em 5 GHz e registra as frequências primária e central. Build WDK, leitor ETW, catálogo e 29 testes passaram. A v0.100.142 permanece ativa. A associação de 5 GHz ainda depende da configuração do rádio e da validação da política de canal.
+
 - **v0.100.142 em hardware:** PnP 0 após reinício, rede visível, WPA2-CCMP, 802.11n no canal 8 e duas consultas HTTPS pela NCM865 confirmados. Nas duas sondas de 1 MiB, 18,41/27,31 e 30,97/26,80 Mbps. Em 4 MiB, o upload repetiu 34,66 Mbps e o download variou de 2,49 a 11,70 Mbps. A versão permanece ativa. O plano ainda exige desempenho e latência comparáveis ao Speedtest de referência.
 
 - **v0.100.142 selecionada para reinício:** verificar e testar o driver efetivamente carregado após o reinício, antes de qualquer nova instalação. Confirmar detecção PCIe, varredura, WPA2 e duas sondas HTTPS pela NCM865. Comparar as transferências de 256 KiB e 1 MiB com a v0.100.140. Se a placa voltar a desaparecer do PCIe, registrar a condição sem repetir a troca de pacote.
@@ -72,9 +74,9 @@
 
 - **v0.100.128 em hardware:** o reinício normal preservou PnP 0. A versão encontrou a rede, associou e confirmou a instalação das duas chaves. O firmware ainda descartou a resposta final do WPA2, encerrou-se a tentativa e não houve internet verificada pela placa.
 
-- **v0.100.128 selecionada:** após o reinício, verificar e testar o driver carregado antes de qualquer nova instalação. Confirmar presença PCIe, versão, varredura, WPA2 estável e HTTPS pela NCM865. A versão usa o índice e o hash do ponto de acesso informados pelo firmware. Build, assinatura, catálogo e 29 testes passaram.
-
 ## Handoff anterior
+
+- **v0.100.128 selecionada:** após o reinício, verificar e testar o driver carregado antes de qualquer nova instalação. Confirmar presença PCIe, versão, varredura, WPA2 estável e HTTPS pela NCM865. A versão usa o índice e o hash do ponto de acesso informados pelo firmware. Build, assinatura, catálogo e 29 testes passaram.
 
 - **v0.100.127 em hardware:** PnP 0, rede encontrada e associação 802.11 concluída. O primeiro EAPOL foi aceito e o firmware confirmou as duas chaves. A resposta final voltou a receber HTT DROP e a interface permaneceu desconectada, sem tráfego IP verificado.
 
@@ -2323,3 +2325,5 @@ nem testado em hardware.
 **v0.100.140 — teste físico e seleção da v0.100.142:** a placa voltou após um novo boot, com PnP 0 e v0.100.140 carregada. Passaram varredura, associação 802.11n com WPA2-CCMP e duas consultas HTTPS pela própria placa. A sonda de 256 KiB mostrou variação, com 0,82/0,16 Mbps e 8.804 ms para abrir uma resposta vazia. A de 1 MiB mediu 17,60/5,68 Mbps e a abertura levou 173 ms. As duas incluem TCP/TLS. A CLI Ookla exigiu aceite antes de iniciar e não produziu medição comparável. Em seguida, o Windows confirmou a seleção diferida da v0.100.142. Após o reinício, verificar e testar o driver carregado antes de qualquer nova instalação.
 
 **v0.100.142 — validação após reinício:** a NCM865 reapareceu com PnP 0 e a versão selecionada carregou. A reconexão explícita pelo perfil salvo passou após a varredura inicial. O Windows confirmou WPA2-CCMP e 802.11n no canal 8, com IPv4, gateway e duas consultas HTTPS vinculadas à interface. As sondas HTTPS mediram 0,44/13,10 Mbps em 256 KiB, 18,41/27,31 e 30,97/26,80 Mbps em 1 MiB e 11,70/34,66 e 2,49/34,66 Mbps em 4 MiB. A abertura da resposta vazia nas duas rodadas de 4 MiB levou 154 e 152 ms, incluindo TCP/TLS. A associação permaneceu ativa ao fim. Na mesma sonda de 1 MiB, a v0.100.140 havia medido 17,60/5,68 Mbps. Os resultados mostram melhora de upload nessas amostras e variabilidade no download. A taxa de enlace exibida pelo Windows excedeu o que 802.11n pode fornecer e foi descartada como indicador de negociação. A v0.100.142 permanece selecionada. O código de conexão ainda limita a associação a 2,4 GHz e HT20, portanto um modo de rádio de maior largura de banda continua necessário para a meta de 300 Mbps. Não houve medição comparável das três latências do Speedtest.
+
+**v0.100.143 — identificação de VHT80 na varredura:** o parser cruza a frequência primária reportada pelo firmware com o bloco anunciado pelo ponto de acesso e coleta os mapas de MCS de transmissão e recepção. Dados VHT ausentes, duplicados ou inconsistentes deixam o BSS visível sem classificá-lo como VHT80. O evento ETW `scan-vht80` registra apenas as frequências primária e central. Esta etapa não habilita transmissão em 5 GHz nem altera as regras de DFS. Os testes cobrem VHT80, segundo segmento, primária fora do bloco, frequência divergente, primeiro fluxo indisponível e elementos duplicados. Build WDK, leitor ETW, catálogo assinado e 29 testes passaram. O pacote de teste `build/test-0.100.143` ficou disponível localmente, com a v0.100.142 ativa. [Estruturas VHT do Linux](https://kernel.googlesource.com/pub/scm/linux/kernel/git/shuah/linux-kselftest/+/master/include/linux/ieee80211-vht.h)
