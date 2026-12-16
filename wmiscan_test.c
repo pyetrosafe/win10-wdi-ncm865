@@ -28,6 +28,31 @@ static void TestScanEvent(void)
     assert(NcmWmiParseScanEvent(bytes, sizeof(frame), 2, 1, 0xa001, 0, &event) != 0);
 }
 
+static void TestVht80Policy(void)
+{
+    uint32_t event[] = {0x00640002, 0, 0x3a001, 0x02610038,
+                        0, 0, 0x3030, 1, 0, 0, 0, 1, 20, 40, 20, 80, 0, 2,
+                        0x00120020, 0x0260000c, (5250u << 16) | 5170, (20u << 16) | 80, 0,
+                        0x0260000c, (5650u << 16) | 5570, (20u << 16) | 80, 1u << 3};
+    const uint8_t *bytes = (const uint8_t *)event;
+    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5180, 5210) == NcmVht80Candidate);
+    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5640, 5610) == NcmVht80Restricted);
+    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5220, 5230) == NcmVht80Unavailable);
+    assert(NcmWmiVht80Policy(bytes, sizeof(event) - 1, 5180, 5210) == NcmVht80Unavailable);
+    event[15] = 40;
+    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5180, 5210) == NcmVht80Unavailable);
+    event[15] = 80;
+    event[20] = (5249u << 16) | 5170;
+    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5180, 5210) == NcmVht80Unavailable);
+    event[20] = (5250u << 16) | 5170;
+    event[24] = (5250u << 16) | 5230;
+    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5180, 5210) == NcmVht80Restricted);
+    event[26] = 1u << 7;
+    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5180, 5210) == NcmVht80Unavailable);
+    event[26] = 1u << 1;
+    assert(NcmWmiVht80Policy(bytes, sizeof(event), 5180, 5210) == NcmVht80Restricted);
+}
+
 int main(void)
 {
     uint32_t list[NcmScanListWords], scan[NcmScanStartWords], power;
@@ -36,6 +61,7 @@ int main(void)
                         0,0,0x3030,2,0,108,0,0,0,40,2,160,2,4,
                         0x00120010,0x0260000c,
                         (2472u << 16) | 2402, (20u << 16) | 40, 0};
+    TestVht80Policy();
     assert(NcmWmiRegAllows((const uint8_t *)event, sizeof(event), 2412, &power) == 0);
     assert(power == 20);
     assert(NcmWmiRegAllowsStaTx((const uint8_t *)event, sizeof(event), 2412, &power) == 0);

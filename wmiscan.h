@@ -28,6 +28,12 @@ int NcmWmiRegAllows(const uint8_t *frame, uint32_t bytes, uint32_t freq,
                     uint32_t *power);
 int NcmWmiRegAllowsStaTx(const uint8_t *frame, uint32_t bytes, uint32_t freq,
                          uint32_t *power);
+typedef enum {
+    NcmVht80Unavailable, NcmVht80Candidate, NcmVht80Restricted
+} NcmVht80Policy;
+/* Scan classification only; the result does not authorize transmission. */
+NcmVht80Policy NcmWmiVht80Policy(const uint8_t *frame, uint32_t bytes,
+                                 uint32_t primary, uint32_t center);
 int NcmWmiBuildScanList(uint32_t *out, uint32_t words, uint32_t pdev,
                         const uint32_t power[NcmScanChannels]);
 int NcmWmiBuildPassiveScan(uint32_t *out, uint32_t words);

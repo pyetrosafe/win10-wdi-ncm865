@@ -16,4 +16,12 @@ static inline uint32_t NcmWifiFrequency(uint32_t band, uint32_t channel)
     return 0;
 }
 
+static inline int NcmWifiVht80Primary(uint32_t primary, uint32_t center)
+{
+    return (center == 5210 || center == 5290 || center == 5530 ||
+            center == 5610 || center == 5690 || center == 5775) &&
+           (primary == center - 30 || primary == center - 10 ||
+            primary == center + 10 || primary == center + 30);
+}
+
 #endif

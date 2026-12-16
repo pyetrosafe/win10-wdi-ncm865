@@ -1,7 +1,12 @@
 #include "wmiscan.h"
 #include "wifichannel.h"
 
-enum { NcmRegRadar = 1 << 3, NcmWmiChannelDfs = 1 << 10 };
+enum {
+    NcmRegDisabled = 1 << 0, NcmRegNoIr = 1 << 1, NcmRegRadar = 1 << 3,
+    NcmRegNoOfdm = 1 << 6, NcmRegNo80Mhz = 1 << 7,
+    NcmRegIndoorOnly = 1 << 9, NcmRegNo20Mhz = 1 << 11,
+    NcmWmiChannelDfs = 1 << 10
+};
 
 static uint32_t NcmScanLe32(const uint8_t *p)
 {
@@ -34,10 +39,11 @@ int NcmWmiParseScanEvent(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
 }
 
 static int NcmWmiFindRegRule(const uint8_t *frame, uint32_t bytes, uint32_t freq,
-                             uint32_t rejectedFlags, uint32_t *power, uint32_t *radar)
+                             uint32_t width, uint32_t rejectedFlags, uint32_t *power,
+                             uint32_t *radar, uint32_t *overlapFlags)
 {
-    uint32_t payload, trailer, pos, end;
-    if (!frame || !power || bytes < 76 || freq < 10 ||
+    uint32_t payload, trailer, pos, end, half = width / 2, found = 0, limit = 255, overlap = 0;
+    if (!frame || !power || bytes < 76 || freq < half || freq > 65535u - half ||
         (NcmScanLe32(frame + 8) & 0xffffff) != 0x3a001 ||
         NcmScanLe32(frame + 12) != 0x02610038 ||
         NcmScanLe32(frame + 16) != 0 || NcmScanLe32(frame + 20) != 0)
@@ -70,12 +76,21 @@ static int NcmWmiFindRegRule(const uint8_t *frame, uint32_t bytes, uint32_t freq
                     range = NcmScanLe32(frame + pos);
                     bw = NcmScanLe32(frame + pos + 4);
                     flags = NcmScanLe32(frame + pos + 8);
-                    if (!(flags & rejectedFlags) && (bw & 0xffff) >= 20 &&
-                        freq - 10 >= (range & 0xffff) && freq + 10 <= (range >> 16)) {
-                        *power = (bw >> 16) & 0xff;
-                        if (radar)
-                            *radar = (flags & NcmRegRadar) != 0;
-                        return 0;
+                    if (overlapFlags && freq - half < (range >> 16) &&
+                        freq + half > (range & 0xffff))
+                        overlap |= flags | ((bw & 0xffff) < width ? NcmRegNo80Mhz : 0);
+                    if (!(flags & rejectedFlags) && (bw & 0xffff) >= width &&
+                        freq - half >= (range & 0xffff) && freq + half <= (range >> 16)) {
+                        uint32_t rulePower = (bw >> 16) & 0xff;
+                        if (!overlapFlags) {
+                            *power = rulePower;
+                            if (radar)
+                                *radar = (flags & NcmRegRadar) != 0;
+                            return 0;
+                        }
+                        if (rulePower < limit)
+                            limit = rulePower;
+                        found = 1;
                     }
                 }
                 pos += n;
@@ -83,27 +98,41 @@ static int NcmWmiFindRegRule(const uint8_t *frame, uint32_t bytes, uint32_t freq
         }
         pos = arrayEnd;
     }
-    return -1;
+    if (!found)
+        return -1;
+    *power = limit;
+    *overlapFlags = overlap;
+    return 0;
 }
 
 int NcmWmiRegAllows(const uint8_t *frame, uint32_t bytes, uint32_t freq,
                     uint32_t *power)
 {
-    return NcmWmiFindRegRule(frame, bytes, freq, 1, power, 0);
+    return NcmWmiFindRegRule(frame, bytes, freq, 20, NcmRegDisabled, power, 0, 0);
 }
 
 int NcmWmiRegAllowsStaTx(const uint8_t *frame, uint32_t bytes, uint32_t freq,
                          uint32_t *power)
 {
-    enum {
-        Disabled = 1 << 0, NoIr = 1 << 1,
-        NoOfdm = 1 << 6, IndoorOnly = 1 << 9, No20Mhz = 1 << 11
-    };
     if (freq < 2412 || freq > 2462 || (freq - 2412) % 5)
         return -1;
-    return NcmWmiFindRegRule(frame, bytes, freq,
-                             Disabled | NoIr | NcmRegRadar | NoOfdm | IndoorOnly | No20Mhz,
-                             power, 0);
+    return NcmWmiFindRegRule(frame, bytes, freq, 20,
+                             NcmRegDisabled | NcmRegNoIr | NcmRegRadar | NcmRegNoOfdm |
+                             NcmRegIndoorOnly | NcmRegNo20Mhz, power, 0, 0);
+}
+
+NcmVht80Policy NcmWmiVht80Policy(const uint8_t *frame, uint32_t bytes,
+                                 uint32_t primary, uint32_t center)
+{
+    uint32_t power, flags;
+    if (!NcmWifiVht80Primary(primary, center) || !frame || bytes < 76 ||
+        NcmScanLe32(frame + 56) > 80 || NcmScanLe32(frame + 60) < 80 ||
+        NcmWmiFindRegRule(frame, bytes, center, 80, 0, &power, 0, &flags) ||
+        (flags & (NcmRegDisabled | NcmRegNoOfdm | NcmRegNo20Mhz | NcmRegNo80Mhz)))
+        return NcmVht80Unavailable;
+    if (flags & (NcmRegNoIr | NcmRegRadar | NcmRegIndoorOnly))
+        return NcmVht80Restricted;
+    return NcmVht80Candidate;
 }
 
 int NcmWmiBuildScanList(uint32_t *out, uint32_t words, uint32_t pdev,
@@ -172,7 +201,8 @@ uint32_t NcmWmiSelectScanChannels(const uint8_t *rules, uint32_t bytes,
     for (band = NcmWifiBand24; band <= NcmWifiBand5; ++band) {
         for (channel = 1; channel <= 165 && count < NcmScanMaxChannels; ++channel) {
             uint32_t freq = NcmWifiFrequency(band, channel), power, radar;
-            if (freq && NcmWmiFindRegRule(rules, bytes, freq, 1, &power, &radar) == 0) {
+            if (freq && NcmWmiFindRegRule(rules, bytes, freq, 20, NcmRegDisabled,
+                                          &power, &radar, 0) == 0) {
                 channels[count].frequency = freq;
                 channels[count].radar = radar;
                 channels[count++].power = power;

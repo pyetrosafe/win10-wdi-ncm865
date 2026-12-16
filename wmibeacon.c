@@ -57,21 +57,13 @@ int NcmWmiParseMgmtRx(const uint8_t *frame, uint32_t bytes, NcmMgmtRx *out)
 
 static void NcmParseVht80(const uint8_t *cap, const uint8_t *op, NcmBeacon *beacon)
 {
-    static const uint8_t centers[] = {42, 58, 106, 122, 138, 155};
-    uint32_t i, center, primary;
+    uint32_t center, primary;
     uint16_t rxMap, txMap;
     if (!cap || !op || op[0] != 1 || op[2])
         return;
-    for (i = 0; i < sizeof(centers); ++i)
-        if (op[1] == centers[i])
-            break;
-    if (i == sizeof(centers))
-        return;
     primary = NcmWifiFrequency(NcmWifiBand5, beacon->channel);
     center = 5000 + 5u * op[1];
-    if (!primary || primary != beacon->frequency ||
-        (primary != center - 30 && primary != center - 10 &&
-         primary != center + 10 && primary != center + 30))
+    if (!primary || primary != beacon->frequency || !NcmWifiVht80Primary(primary, center))
         return;
     rxMap = (uint16_t)(cap[4] | (cap[5] << 8));
     txMap = (uint16_t)(cap[8] | (cap[9] << 8));
