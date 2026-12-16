@@ -83,25 +83,25 @@ int main(void)
         put32(wide + 80, 5640);
         put32(wide + 84, 0x00110044);
         assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0);
-        assert(b.vht80CenterMhz == 5610 && b.vhtRxMcsMap == 0xfffa &&
-               b.vhtTxMcsMap == 0xfff9);
+        assert(b.vht80.centerMhz == 5610 && b.vht80.rxMcsMap == 0xfffa &&
+               b.vht80.txMcsMap == 0xfff9);
         wide[146] = 114; /* Revised contiguous 160 MHz; keep its primary 80 MHz. */
-        assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && b.vht80CenterMhz == 5610);
+        assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && b.vht80.centerMhz == 5610);
         wide[146] = 130; /* Invalid contiguous center for this primary block. */
-        assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && !b.vht80CenterMhz);
+        assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && !b.vht80.centerMhz);
         wide[146] = 0;
         wide[145] = 138; /* Primary does not belong to this block. */
-        assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && !b.vht80CenterMhz);
+        assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && !b.vht80.centerMhz);
         wide[145] = 122;
         wide[134] = 0xff; /* No first spatial stream. */
-        assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && !b.vht80CenterMhz);
+        assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && !b.vht80.centerMhz);
         wide[134] = 0xfa;
         put32(wide + 80, 5620);
-        assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && !b.vht80CenterMhz);
+        assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && !b.vht80.centerMhz);
         put32(wide + 80, 5640);
         memcpy(wide + 149, vht + 14, 7);
         put32(wide + 32, 68);
-        assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && !b.vht80CenterMhz);
+        assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && !b.vht80.centerMhz);
     }
     puts("WMI beacon parser tests passed");
     return 0;

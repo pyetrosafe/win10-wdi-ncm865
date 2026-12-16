@@ -1,6 +1,7 @@
 #ifndef NCM_WDI_CONNECT_H
 #define NCM_WDI_CONNECT_H
 #include <stdint.h>
+#include "wmibeacon.h"
 
 /* View into the caller-owned WDI task buffer; do not retain after its lifetime.
  * Identifying data stays in memory and must not be logged. */
@@ -18,13 +19,14 @@ typedef struct {
 } NcmWdiConnectBss;
 
 enum { NcmWdiAssocBodyMax = 2304 };
-enum { NcmWdiAllowErp = 1, NcmWdiAllowHt = 2 };
+enum { NcmWdiAllowErp = 1, NcmWdiAllowHt = 2, NcmWdiAllowVht = 4 };
 
 typedef struct {
     uint8_t bssid[6];
     uint8_t ssid[32];
     uint32_t ssidBytes;
     uint32_t frequency;
+    NcmVht80Info vht80;
     uint16_t beaconInterval;
     uint8_t allowedPhy;
     uint32_t beaconBytes;
@@ -56,6 +58,7 @@ int NcmWdiCheckPskCcmpCore(const uint8_t *parameters, uint32_t bytes,
 /* Selects the first supported candidate from a complete task TLV payload.
  * The output owns its bytes and may be copied into an in-memory worker. */
 int NcmWdiSelectPskCcmp(const uint8_t *tlvs, uint32_t bytes,
+                         const uint8_t *vhtRules, uint32_t vhtRulesBytes,
                          NcmWdiStationTarget *out);
 
 enum { NcmWdiAssocResultBytes = 70 };

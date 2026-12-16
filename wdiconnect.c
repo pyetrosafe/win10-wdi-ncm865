@@ -1,6 +1,8 @@
 #include "wdiconnect.h"
 #include "dot11assoc.h"
 #include "rsn.h"
+#include "wifichannel.h"
+#include "wmiscan.h"
 static uint32_t Le16(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8);
@@ -98,7 +100,8 @@ int NcmWdiParseConnectBss(const uint8_t *tlv, uint32_t bytes,
     }
     if ((seen & 7) != 7)
         return ConnectMalformedBss;
-    if (result.band != 1 || result.channel < 1 || result.channel > 11)
+    if (!NcmWifiFrequency(result.band, result.channel) ||
+        (result.band == NcmWifiBand24 && result.channel > 11))
         return ConnectUnsupportedChannel;
     *out = result;
     return 0;
@@ -133,18 +136,24 @@ static int BssidListMatches(const uint8_t *list, uint32_t bytes,
 
 static int CheckPskCcmp(const uint8_t *parameters, uint32_t bytes,
                         const NcmWdiConnectBss *candidate,
+                        const uint8_t *vhtRules, uint32_t vhtRulesBytes,
                         NcmWdiStationTarget *target)
 {
     const uint8_t *ssid = 0, *frame;
     uint32_t ssidBytes = 0, frameBytes, pos, end, seen = 0, matchingSsid = 0, i;
     NcmRsnInfo rsn = {0};
+    NcmVht80Info vht80 = {0};
     int haveRsn = 0;
-    uint8_t allowedPhy = NcmWdiAllowErp | NcmWdiAllowHt;
+    uint8_t allowedPhy;
     uint8_t htAmpdu;
-    if (!parameters || !candidate ||
-        candidate->band != 1 || candidate->channel < 1 || candidate->channel > 11 ||
-        bytes < 4 || Le16(parameters) != 0x33)
+    uint32_t frequency;
+    if (!parameters || !candidate || bytes < 4 || Le16(parameters) != 0x33)
         return ConnectInvalidPayload;
+    frequency = NcmWifiFrequency(candidate->band, candidate->channel);
+    if (!frequency || (candidate->band == NcmWifiBand24 && candidate->channel > 11) ||
+        (candidate->band == NcmWifiBand5 && !vhtRules))
+        return ConnectUnsupportedChannel;
+    allowedPhy = candidate->band == NcmWifiBand5 ? NcmWdiAllowVht : NcmWdiAllowErp | NcmWdiAllowHt;
     if (candidate->unsupported)
         return (int)candidate->unsupported;
     frame = candidate->beacon ? candidate->beacon : candidate->probeResponse;
@@ -205,8 +214,9 @@ static int CheckPskCcmp(const uint8_t *parameters, uint32_t bytes,
                 return ConnectParameter | type;
         } else if (type == 0x19) {
             bit = 16;
-            allowedPhy = (uint8_t)((Contains32(value, length, 6) == 1 ? NcmWdiAllowErp : 0) |
-                                   (Contains32(value, length, 7) == 1 ? NcmWdiAllowHt : 0));
+            allowedPhy &= (uint8_t)((Contains32(value, length, 6) == 1 ? NcmWdiAllowErp : 0) |
+                                    (Contains32(value, length, 7) == 1 ? NcmWdiAllowHt : 0) |
+                                    (Contains32(value, length, 8) == 1 ? NcmWdiAllowVht : 0));
             if (!allowedPhy)
                 return ConnectParameter | type;
         } else if (type == 0xc2 || type == 0xc3) {
@@ -226,8 +236,15 @@ static int CheckPskCcmp(const uint8_t *parameters, uint32_t bytes,
         return ConnectInvalidPayload;
     if (!matchingSsid)
         return ConnectUnmatchedSsid;
-    if (!NcmDot11Ht20Mcs(frame + BeaconFixedBytes, frameBytes - BeaconFixedBytes, &htAmpdu))
+    if (candidate->band == NcmWifiBand5) {
+        if (NcmParseVht80Ies(frame + BeaconFixedBytes, frameBytes - BeaconFixedBytes,
+                             frequency, &vht80) ||
+            NcmWmiVht80Policy(vhtRules, vhtRulesBytes, frequency,
+                              vht80.centerMhz, 0) != NcmVht80Candidate)
+            return ConnectUnsupportedChannel;
+    } else if (!NcmDot11Ht20Mcs(frame + BeaconFixedBytes, frameBytes - BeaconFixedBytes, &htAmpdu)) {
         allowedPhy &= NcmWdiAllowErp;
+    }
     if (!allowedPhy)
         return ConnectParameter | 0x19;
     if (target) {
@@ -239,7 +256,8 @@ static int CheckPskCcmp(const uint8_t *parameters, uint32_t bytes,
         target->beaconInterval = interval;
         target->allowedPhy = allowedPhy;
         target->ssidBytes = ssidBytes;
-        target->frequency = 2407 + 5 * candidate->channel;
+        target->frequency = frequency;
+        target->vht80 = vht80;
         for (i = 0; i < 6; ++i)
             target->bssid[i] = candidate->bssid[i];
         for (i = 0; i < ssidBytes; ++i)
@@ -254,10 +272,11 @@ static int CheckPskCcmp(const uint8_t *parameters, uint32_t bytes,
 int NcmWdiCheckPskCcmpCore(const uint8_t *parameters, uint32_t bytes,
                            const NcmWdiConnectBss *candidate)
 {
-    return CheckPskCcmp(parameters, bytes, candidate, 0);
+    return CheckPskCcmp(parameters, bytes, candidate, 0, 0, 0);
 }
 
 int NcmWdiSelectPskCcmp(const uint8_t *tlvs, uint32_t bytes,
+                         const uint8_t *vhtRules, uint32_t vhtRulesBytes,
                          NcmWdiStationTarget *out)
 {
     uint32_t pos, size, parameters = 0, parametersBytes = 0;
@@ -292,7 +311,8 @@ int NcmWdiSelectPskCcmp(const uint8_t *tlvs, uint32_t bytes,
             parseError = error;
             continue;
         }
-        policyError = CheckPskCcmp(tlvs + parameters, parametersBytes, &candidate, out);
+        policyError = CheckPskCcmp(tlvs + parameters, parametersBytes, &candidate,
+                                   vhtRules, vhtRulesBytes, out);
         if (!policyError)
             return 0;
     }

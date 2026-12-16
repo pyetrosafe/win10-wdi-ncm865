@@ -4,6 +4,16 @@
 #include "rsn.h"
 
 typedef struct {
+    uint16_t centerMhz;
+    uint16_t rxMcsMap;
+    uint16_t txMcsMap;
+} NcmVht80Info;
+
+/* Read a primary 80 MHz block from the complete optional IE list. */
+int NcmParseVht80Ies(const uint8_t *ies, uint32_t bytes, uint32_t primary,
+                     NcmVht80Info *out);
+
+typedef struct {
     uint8_t bssid[6];
     uint8_t ssid[32];
     uint8_t ssidBytes;
@@ -15,9 +25,7 @@ typedef struct {
     int32_t rssi;
     uint8_t rsnValid;
     NcmRsnInfo rsn;
-    uint16_t vht80CenterMhz;
-    uint16_t vhtRxMcsMap;
-    uint16_t vhtTxMcsMap;
+    NcmVht80Info vht80;
 } NcmBeacon;
 
 typedef struct {

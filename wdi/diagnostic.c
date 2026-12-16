@@ -1885,7 +1885,9 @@ static NDIS_STATUS NcmWdiProbeConnect(NcmAdapter *adapter, PNDIS_OID_REQUEST req
         NcmTraceWdi(NcmTraceConnectOid, (ULONG)NDIS_STATUS_INVALID_PARAMETER, header.PortId);
         return NDIS_STATUS_INVALID_PARAMETER;
     }
-    selection = NcmWdiSelectPskCcmp(buffer + sizeof(header), input - sizeof(header), &target);
+    // VHT stays disabled until management and peer setup can negotiate it.
+    selection = NcmWdiSelectPskCcmp(buffer + sizeof(header), input - sizeof(header),
+                                    NULL, 0, &target);
     if (selection) {
         NcmTraceWdi(NcmTraceConnectOid, (ULONG)NDIS_STATUS_NOT_SUPPORTED, (ULONG)selection);
         return NDIS_STATUS_NOT_SUPPORTED;

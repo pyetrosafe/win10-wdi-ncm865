@@ -8,7 +8,7 @@ if errorlevel 1 exit /b 1
 pushd "%~dp0" || exit /b 1
 if not exist build mkdir build
 if not exist build\wdiconnect-test mkdir build\wdiconnect-test
-cl /nologo /W4 /WX /Febuild\wdiconnect_test.exe /Fobuild\wdiconnect-test\ wdiconnect.c dot11assoc.c rsn.c wdiconnect_test.c
+cl /nologo /W4 /WX /Febuild\wdiconnect_test.exe /Fobuild\wdiconnect-test\ wdiconnect.c dot11assoc.c rsn.c wmibeacon.c wmiscan.c wdiconnect_test.c
 if errorlevel 1 goto done
 build\wdiconnect_test.exe
 :done

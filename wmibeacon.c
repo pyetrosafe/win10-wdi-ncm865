@@ -55,37 +55,57 @@ int NcmWmiParseMgmtRx(const uint8_t *frame, uint32_t bytes, NcmMgmtRx *out)
     return 0;
 }
 
-static void NcmParseVht80(const uint8_t *cap, const uint8_t *op, NcmBeacon *beacon)
+int NcmParseVht80Ies(const uint8_t *ies, uint32_t bytes, uint32_t primary,
+                     NcmVht80Info *out)
 {
-    uint32_t center, primary;
+    const uint8_t *cap = 0, *op = 0;
+    uint32_t center, pos = 0;
     uint16_t rxMap, txMap;
+    if (!ies || !out)
+        return -1;
+    while (pos < bytes) {
+        uint32_t id, n;
+        if (bytes - pos < 2)
+            return -1;
+        id = ies[pos++];
+        n = ies[pos++];
+        if (n > bytes - pos)
+            return -1;
+        if (id == 191) {
+            if (cap || n != 12) return -1;
+            cap = ies + pos;
+        } else if (id == 192) {
+            if (op || n != 5) return -1;
+            op = ies + pos;
+        }
+        pos += n;
+    }
     if (!cap || !op || op[0] != 1)
-        return;
+        return -1;
     /* Revised contiguous 160 MHz encoding keeps the primary 80 MHz
        center in segment 0. Only extract that block, never the wider one. */
     if (op[2] &&
         !((op[2] == 50 && (op[1] == 42 || op[1] == 58)) ||
           (op[2] == 114 && (op[1] == 106 || op[1] == 122))))
-        return;
-    primary = NcmWifiFrequency(NcmWifiBand5, beacon->channel);
+        return -1;
     center = 5000 + 5u * op[1];
-    if (!primary || primary != beacon->frequency || !NcmWifiVht80Primary(primary, center))
-        return;
+    if (!NcmWifiVht80Primary(primary, center))
+        return -1;
     rxMap = (uint16_t)(cap[4] | (cap[5] << 8));
     txMap = (uint16_t)(cap[8] | (cap[9] << 8));
     if ((rxMap & 3) == 3 || (txMap & 3) == 3)
-        return;
-    beacon->vht80CenterMhz = (uint16_t)center;
-    beacon->vhtRxMcsMap = rxMap;
-    beacon->vhtTxMcsMap = txMap;
+        return -1;
+    out->centerMhz = (uint16_t)center;
+    out->rxMcsMap = rxMap;
+    out->txMcsMap = txMap;
+    return 0;
 }
 
 int NcmWmiParseBeaconEx(const uint8_t *frame, uint32_t bytes, NcmBeacon *out,
                         uint32_t *packetOffset, uint32_t *packetBytes)
 {
-    const uint8_t *packet, *vhtCap = 0, *vhtOp = 0;
+    const uint8_t *packet;
     uint32_t pos, fc, i, any = 0, foundSsid = 0;
-    uint32_t vhtCapCount = 0, vhtOpCount = 0;
     NcmMgmtRx rx;
     NcmBeacon result = {0};
     if (!out || !packetOffset || !packetBytes ||
@@ -124,19 +144,13 @@ int NcmWmiParseBeaconEx(const uint8_t *frame, uint32_t bytes, NcmBeacon *out,
             if (result.hasRsn) return -1;
             result.hasRsn = 1;
             result.rsnValid = (uint8_t)(NcmParseRsn(packet + pos, n, &result.rsn) == 0);
-        } else if (id == 191) {
-            ++vhtCapCount;
-            if (n == 12) vhtCap = packet + pos;
-        } else if (id == 192) {
-            ++vhtOpCount;
-            if (n == 5) vhtOp = packet + pos;
         }
         pos += n;
     }
     if (!foundSsid)
         return -1;
-    if (vhtCapCount == 1 && vhtOpCount == 1)
-        NcmParseVht80(vhtCap, vhtOp, &result);
+    if (rx.frequency == NcmWifiFrequency(NcmWifiBand5, rx.channel))
+        (void)NcmParseVht80Ies(packet + 36, rx.bytes - 36, rx.frequency, &result.vht80);
     *out = result;
     *packetOffset = rx.offset;
     *packetBytes = rx.bytes;

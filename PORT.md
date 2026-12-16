@@ -1,5 +1,7 @@
 ## Estado Executivo Atual (Handoff)
 
+- **v0.100.149 compilada e assinada:** a seleção WDI consegue avaliar um candidato WPA2-PSK em 5 GHz com VHT80 e manter a alternativa de 2,4 GHz se as regras do firmware restringirem o canal. A versão em uso continua sendo a v0.100.147. A ativação do VHT80 depende de completar a negociação de associação e o cadastro do peer.
+
 - **v0.100.148 compilada e assinada:** o comando de configuração da estação passa pela validação regulatória do firmware e aceita preparar VHT80 apenas para blocos candidatos. As regras de radar, No-IR e uso interno continuam bloqueando a preparação. Build WDK, catálogo e 29 testes passaram. A v0.100.147 permanece ativa em 2,4 GHz.
 
 - **v0.100.147 em hardware:** PnP 0 no boot e WLFW 28/28. Varredura, WPA2-CCMP e duas consultas HTTPS passaram. Cinco sondas de 4 MiB mediram 28,66 a 36,38 Mbps de download e 32,59 a 34,48 Mbps de upload. A espera de 200 microssegundos não demonstrou ganho. Os 29 testes passaram. A versão permanece ativa.
@@ -72,9 +74,9 @@
 
 - **Reinício de controle com a v0.100.133:** detecção PCIe e conexão verificadas sem corte de energia e sem reinstalação. A validação comprova os reinícios observados nesta máquina. A causa da ausência PCIe observada nas versões anteriores permanece indeterminada.
 
-- **v0.100.133 selecionada:** após o reinício, verificar e testar o driver carregado antes de qualquer troca. Confirmar presença PCIe, varredura, WPA2 estável e HTTPS pela NCM865. A associação informa ao firmware que o WPA2 ainda está pendente. Build WDK, assinatura, catálogo e 29 testes passaram.
-
 ## Handoff anterior
+
+- **v0.100.133 selecionada:** após o reinício, verificar e testar o driver carregado antes de qualquer troca. Confirmar presença PCIe, varredura, WPA2 estável e HTTPS pela NCM865. A associação informa ao firmware que o WPA2 ainda está pendente. Build WDK, assinatura, catálogo e 29 testes passaram.
 
 - **v0.100.132 em hardware:** PnP 0, varredura e associação confirmadas. A resposta final recebeu HTT DROP. Entre a linha de base e o descarte, os contadores M4 e M4 duplicada subiram de 0 para 1. AST inválido e falha de busca EAPOL ficaram em zero. O Windows permaneceu desconectado.
 
@@ -2365,3 +2367,5 @@ O Windows confirmou a seleção diferida da v0.100.144. Após o reinício, verif
 **v0.100.147 — validação pós-reinício:** o dispositivo iniciou com PnP 0 e WLFW 28/28, sem registrar falha inicial do WLFW. Passaram varredura antes da associação, WPA2-CCMP e duas consultas HTTPS pela própria NCM865. As cinco sondas HTTPS de 4 MiB mediram 28,66/33,94, 32,94/34,48, 35,91/33,98, 36,38/33,53 e 35,25/32,59 Mbps. Os tempos de abertura TCP/TLS variaram de 157 a 210 ms. A associação WPA2 permaneceu ativa. A v0.100.146 havia registrado 36,25/35,34 e 39,80/35,40 Mbps nas sondas sem ETW. A alteração da espera não demonstrou ganho nessa amostra, e o custo de CPU não foi comparado. Os 29 testes passaram. A v0.100.147 permanece ativa. A meta de vazão e as três latências do Speedtest continuam pendentes.
 
 **v0.100.148 — preparação WMI de VHT80:** o serializador da estação agora recebe as regras do firmware, valida o bloco e aplica o menor limite de potência entre regras sobrepostas. Para VHT80, separa frequência primária e central e fixa o modo VHT80, com HT/VHT habilitados. A rotina rejeita bloco inválido, radar, No-IR e restrição de uso interno. O caminho em uso continua solicitando o modo de 2,4 GHz. Os casos automatizados conferem o comando de 80 MHz, o limite de potência, as rejeições regulatórias e os campos legados. Build WDK, assinatura e 29 testes passaram. O pacote de teste ficou local, sem alterar a versão ativa. A seleção via WDI e a negociação em 5 GHz ainda precisam ser integradas e verificadas. [Definições WMI](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/ath/ath12k/wmi.h) · [Serialização do canal no ath12k](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/ath/ath12k/wmi.c)
+
+**v0.100.149 — seleção WDI de candidatos VHT80:** o seletor reaproveita o parser de VHT da varredura, cruza o canal com a frequência central, respeita a lista de PHYs da solicitação e preserva os mapas MCS anunciados. Para considerar 5 GHz, exige que o chamador forneça as regras regulatórias do firmware e que elas classifiquem todo o bloco como candidato. As verificações de SSID, BSSID, WPA2-PSK e CCMP seguem aplicadas. Os testes cobrem a seleção de um bloco permitido, a recusa de radar e de geometria incompatível, e a escolha do candidato de 2,4 GHz. O miniport ainda mantém a seleção de 5 GHz desativada em execução até completar a negociação e o cadastro do peer. Build WDK, assinatura, catálogo e 29 testes passaram. O pacote ficou local, com a v0.100.147 ativa. [Identificadores PHY do WDI no Windows 10](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wditypes/ne-wditypes-_wdi_phy_type)

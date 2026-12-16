@@ -82,22 +82,62 @@ int main(void)
             Put16(selection, 0x10f);
             Put16(selection + 2, 4);
             Put32(selection + 4, 3);
-            assert(!NcmWdiSelectPskCcmp(task, sizeof(task), &target));
+            assert(!NcmWdiSelectPskCcmp(task, sizeof(task), 0, 0, &target));
             assert(target.frequency == 2447 && target.beaconInterval == 100);
             assert(target.ssidBytes == 3 && !memcmp(target.ssid, "abc", 3));
             assert(target.beaconBytes == sizeof(beacon) && !memcmp(target.beacon, beacon, sizeof(beacon)));
             assert(!memcmp(target.bssid, out.bssid, sizeof(target.bssid)));
             Put32(selection + 4, 4);
-            assert(NcmWdiSelectPskCcmp(task, sizeof(task), &target) != 0);
+            assert(NcmWdiSelectPskCcmp(task, sizeof(task), 0, 0, &target) != 0);
             Put32(selection + 4, 1);
             Put16(candidate + 38, 9);
-            assert(!NcmWdiSelectPskCcmp(task, sizeof(task), &target));
+            assert(!NcmWdiSelectPskCcmp(task, sizeof(task), 0, 0, &target));
             candidate[55] = 33;
-            assert(NcmWdiSelectPskCcmp(task, sizeof(task), &target) != 0);
+            assert(NcmWdiSelectPskCcmp(task, sizeof(task), 0, 0, &target) != 0);
             candidate[55] = 3;
-            assert(NcmWdiSelectPskCcmp(task, sizeof(task) - 1, &target) != 0);
+            assert(NcmWdiSelectPskCcmp(task, sizeof(task) - 1, 0, 0, &target) != 0);
             task[26] = 'A';
-            assert(NcmWdiSelectPskCcmp(task, sizeof(task), &target) != 0);
+            assert(NcmWdiSelectPskCcmp(task, sizeof(task), 0, 0, &target) != 0);
+        }
+        {
+            const uint8_t vht[] = {191,12,0,0,0,0,0xfa,0xff,0,0,0xf9,0xff,0,0,
+                                   192,5,1,42,0,0xfc,0xff};
+            uint32_t rules[] = {0x00540002,0,0x3a001,0x02610038,
+                                0,0,0x3030,1,0,0,0,1,20,40,20,80,0,1,
+                                0x00120010,0x0260000c,
+                                (5250u << 16) | 5170,(20u << 16) | 80,0};
+            const uint8_t *reg = (const uint8_t *)rules;
+            uint8_t task[sizeof(params) + 42 + sizeof(beacon) + sizeof(vht) + 42 + sizeof(beacon)];
+            uint8_t *candidate = task + sizeof(params);
+            uint8_t *fallback = candidate + 42 + sizeof(beacon) + sizeof(vht);
+            NcmWdiStationTarget target;
+            memcpy(task, params, sizeof(params));
+            task[26] = 'a';
+            memcpy(candidate, f, 42);
+            memcpy(candidate + 42, beacon, sizeof(beacon));
+            memcpy(candidate + 42 + sizeof(beacon), vht, sizeof(vht));
+            Put32(candidate + 30, 36);
+            Put32(candidate + 34, 2);
+            Put16(candidate + 40, sizeof(beacon) + sizeof(vht));
+            Put16(candidate + 2, 38 + sizeof(beacon) + sizeof(vht));
+            memcpy(fallback, f, 42);
+            memcpy(fallback + 42, beacon, sizeof(beacon));
+            Put32(fallback + 34, 1);
+            Put16(fallback + 40, sizeof(beacon));
+            Put16(fallback + 2, 38 + sizeof(beacon));
+            assert(!NcmWdiSelectPskCcmp(task, sizeof(task), reg, sizeof(rules), &target));
+            assert(target.frequency == 5180 && target.allowedPhy == NcmWdiAllowVht);
+            assert(target.vht80.centerMhz == 5210 && target.vht80.rxMcsMap == 0xfffa &&
+                   target.vht80.txMcsMap == 0xfff9);
+            assert(!NcmWdiSelectPskCcmp(task, sizeof(task), 0, 0, &target));
+            assert(target.frequency == 2447 && !target.vht80.centerMhz);
+            rules[22] = 1u << 3;
+            assert(!NcmWdiSelectPskCcmp(task, sizeof(task), reg, sizeof(rules), &target));
+            assert(target.frequency == 2447 && !target.vht80.centerMhz);
+            rules[22] = 0;
+            candidate[42 + sizeof(beacon) + 17] = 58; /* Center belongs to another block. */
+            assert(!NcmWdiSelectPskCcmp(task, sizeof(task), reg, sizeof(rules), &target));
+            assert(target.frequency == 2447 && !target.vht80.centerMhz);
         }
         params[26] = 'a'; params[11] = 1; /* MFP not implemented. */
         assert(NcmWdiCheckPskCcmpCore(params, sizeof(params), &out) != 0);
