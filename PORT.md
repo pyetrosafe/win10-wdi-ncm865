@@ -2138,3 +2138,6 @@ nem testado em hardware.
 
 
 **Verifica??o de continuidade ? endpoint ausente:** a consulta aos dispositivos presentes n?o encontrou a fun??o Wi-Fi e o Windows informou nenhuma interface sem fio. Os 27 scripts `test-*.cmd` terminaram com c?digo 0. A tarefa de valida??o continua pronta, com gatilhos de boot e evento PnP e ?ltimo resultado 0. N?o h? evid?ncia nova para marcar conex?o ou acesso ? internet.
+
+
+**Retomada — validação bloqueada:** a consulta de dispositivos presentes e de interfaces WLAN não encontrou a função Wi-Fi. Os 27 scripts `test-*.cmd` passaram novamente, sem comprovar associação nem internet. A tarefa `Ncm865ValidateWhenPresent` permanece pronta; testar a versão efetivamente carregada após a reenumeração, sem reinstalação presumida.
