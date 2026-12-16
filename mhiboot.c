@@ -1818,7 +1818,7 @@ static VOID NcmProbeHttVersion(NcmMhiContexts *contexts, NcmQmiWireEvidence *wir
 {
     enum { StatusOff = 0xf1000, RemoteOff = 0xf3000, BuffersOff = 0xf4000,
            TxRingOff = 0x104000, TxRemoteOff = 0x10c000, TxBufOff = 0x10d000 };
-    ULONG endpoint, msg[3], *desc, head, bytes;
+    ULONG endpoint, msg[4], *desc, head, bytes;
     ULONGLONG dma, started;
     volatile ULONG *remote, *statuses;
 
@@ -1830,9 +1830,10 @@ static VOID NcmProbeHttVersion(NcmMhiContexts *contexts, NcmQmiWireEvidence *wir
     endpoint = (NcmReadLe32(wire->htcConnectResponse + 12) >> 8) & 0xffu;
     if (!endpoint)
         return;
-    msg[0] = 0x00040000u | endpoint;
+    msg[0] = 0x00080000u | endpoint;
     msg[1] = 0;
     msg[2] = 0; // HTT_H2T_MSG_TYPE_VERSION_REQ
+    msg[3] = NcmHttTclMetadataV2Option;
     dma = contexts->dpExtraDevice + TxBufOff;
     RtlCopyMemory(contexts->dpExtraArena + TxBufOff, msg, sizeof(msg));
     desc = (ULONG *)(contexts->dpExtraArena + TxRingOff);

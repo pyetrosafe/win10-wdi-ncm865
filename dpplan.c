@@ -188,7 +188,7 @@ int NcmDpBuildStationTx(uint32_t out[NcmDpTxWords], uint64_t address, uint32_t c
     out[0] = link.addressLow;
     out[1] = link.addressInfo;
     out[2] = bank << 2;
-    out[3] = (1u | (pdev << 10)) << 16; /* HTT vdev metadata for station vdev 0 */
+    out[3] = (1u | (pdev << 11)) << 16; /* HTT v2 metadata for station vdev 0. */
     out[4] = bytes;
     out[5] = 1u | (tid << 4); /* Preserve the TID carried in WDI's QoS header. */
     out[6] = 0;
@@ -208,7 +208,7 @@ int NcmDpBuildStationTxExt(uint32_t out[NcmDpTxWords], uint64_t address,
     out[0] = link.addressLow;
     out[1] = link.addressInfo;
     out[2] = (bank << 2) | 2u; /* TCL points to an MSDU extension descriptor. */
-    out[3] = (3u | (pdev << 10)) << 16;
+    out[3] = (1u | (1u << 2) | (pdev << 11)) << 16; /* HTT v2, extension valid. */
     out[4] = NcmDpStationTxExtBytes | (1u << 21); /* To firmware, with HTT metadata. */
     out[5] = 1u | (tid << 4);
     out[6] = 0;

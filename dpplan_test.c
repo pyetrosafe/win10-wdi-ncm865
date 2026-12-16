@@ -81,7 +81,8 @@ int main(void)
         uint32_t reply[NcmDpTxWords] = {0x42, 0x4e434d00, 1u << 30, 0, 0, 0, 0, 7};
         assert(!NcmDpBuildStationTx(tx, 0x900000, 0x42, 36, 1, 6, 0));
         assert(tx[0] == 0x900000 && tx[1] == 0x42500 && tx[2] == 24);
-        assert(tx[3] == 0x04010000 && tx[4] == 36 && tx[5] == 1 && !tx[6] && !tx[7]);
+        assert(NcmHttTclMetadataV2Option == 0x00020405);
+        assert(tx[3] == 0x08010000 && tx[4] == 36 && tx[5] == 1 && !tx[6] && !tx[7]);
         assert(NcmDpBuildStationTx(tx, 0x900001, 0x42, 36, 1, 6, 0));
         assert(NcmDpBuildStationTx(tx, 0x900000, 0, 36, 1, 6, 0));
         assert(NcmDpBuildStationTx(tx, UINT64_C(0xffffffff80), 1, 129, 1, 6, 0));
@@ -94,14 +95,14 @@ int main(void)
             uint32_t ext[NcmDpStationTxExtBytes / 4];
             assert(!NcmDpBuildStationTxExt(tx, 0x900080, 0x43, 1, 0, 0));
             assert(tx[0] == 0x900080 && tx[1] == 0x43500 && tx[2] == 2);
-            assert(tx[3] == 0x04030000 && tx[4] == (104 | (1u << 21)) && tx[5] == 1);
+            assert(tx[3] == 0x08050000 && tx[4] == (104 | (1u << 21)) && tx[5] == 1);
             assert(!NcmDpBuildStationTxExtData(ext, 0x900000, 131));
             assert(ext[6] == 0x900000 && ext[7] == (131u << 16 | 0x3900u));
             assert(ext[18] == 0x80000100u && ext[25] == 0);
             assert(NcmDpBuildStationTxExtData(ext, 0, 131));
             assert(NcmDpBuildStationTxExtData(ext, 0x900000, 2305));
             assert(!NcmDpBuildStationTxExt(tx, 0x900080, 0x43, 2, 0, 0));
-            assert(tx[3] == 0x08030000);
+            assert(tx[3] == 0x10050000);
             assert(NcmDpBuildStationTxExt(tx, 0x900001, 0x43, 1, 0, 0));
         }
         assert(!NcmDpReadStationTxCompletion(reply, 0x42, token, &source, &reason, &peer));
