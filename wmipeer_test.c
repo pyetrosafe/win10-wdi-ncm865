@@ -13,18 +13,18 @@ int main(void)
     assert(create[0] == 0x00610010 && create[2] == 0x56341202 && create[3] == 0x9a78);
     assert(NcmWmiBuildPeerDelete(del, 4, mac) == 0 && del[0] == 0x0062000c);
     assert(NcmHttMatchPeerMap((const uint8_t *)map, sizeof(map), 1, mac, &station) == 0);
-    assert(station.mapped && station.id == 0x1234 && station.astIndex == 0xdead &&
+    assert(station.mapped && station.hasAst && station.id == 0x1234 && station.astIndex == 0xdead &&
            station.astHash == 0xabcd);
     peer = station.id;
     map[2] = 0x1234002b;
     assert(!NcmHttMatchPeerMap((const uint8_t *)map, sizeof(map), 1, mac, &station));
-    assert(station.astIndex == 0xabcd && station.astHash == 0x7654);
+    assert(station.hasAst && station.astIndex == 0xabcd && station.astHash == 0x7654);
     map[0] = 0x000c0001;
     assert(NcmHttMatchPeerMap((const uint8_t *)map, sizeof(map), 1, mac, &station));
     assert(station.astIndex == 0xabcd && station.astHash == 0x7654);
     map[2] = 0x12340003;
     assert(!NcmHttMatchPeerMap((const uint8_t *)map, sizeof(map) - 4, 1, mac, &station));
-    assert(station.id == peer && !station.astIndex && !station.astHash);
+    assert(station.id == peer && !station.hasAst && !station.astIndex && !station.astHash);
     map[0] = 0x00100001;
     station.mapped = 0;
     assert(NcmHttMatchPeerMap((const uint8_t *)map, sizeof(map) - 1, 1, mac, &station) != 0);

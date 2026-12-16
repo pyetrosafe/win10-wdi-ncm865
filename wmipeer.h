@@ -11,6 +11,7 @@ typedef struct {
     uint32_t id;
     uint16_t astIndex;
     uint16_t astHash;
+    uint8_t hasAst;
     uint8_t mapped;
     uint8_t unmapped;
 } NcmHttStationPeer;

@@ -5683,6 +5683,7 @@ static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerI
            WbmOffset = 0, WbmRemote = 0x1000,
            BankRegister = 0x00a4408c, BankOpenCipher = 7 << 3,
            BankCcmpCipher = 6 << 3, BankNative = 1 << 1, BankEthernet = 2 << 1,
+           BankIndexLookup = 1 << 9,
            BankStation = (1 << 11) | (1 << 14), MapBytes = 0x100000 };
     NcmBootResources *resources = worker->resources;
     NcmMhiContexts *contexts = &resources->contexts;
@@ -5695,7 +5696,8 @@ static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerI
     uint32_t descriptor[NcmDpTxWords], result[NcmDpTxWords], kind, reason, completedPeer;
     ULONG oldWindow, window, bank, bankId = NcmDpStationTxBanks, value;
     ULONG cookie, txNext, rxNext, i;
-    ULONG bankConfig = BankStation | (ethernet ? BankEthernet : BankNative) |
+    ULONG bankConfig = BankStation | (resources->stationPeer.hasAst ? BankIndexLookup : 0) |
+                       (ethernet ? BankEthernet : BankNative) |
                        (protectedFrame ? BankCcmpCipher : BankOpenCipher);
     ULONG frameBytes = packet && bytes >= 26 && packet[0] == 0x88 ? bytes - 2 : bytes;
     uint32_t *extension = NULL;

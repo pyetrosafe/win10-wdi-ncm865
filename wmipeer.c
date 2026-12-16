@@ -59,6 +59,7 @@ int NcmHttMatchPeerMap(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
         return -1;
     mapped.id = info >> 16;
     mapped.mapped = 1;
+    mapped.hasAst = type != 3;
     if (type == 0x1e) {
         mapped.astIndex = (uint16_t)(macAndIndex >> 16);
         mapped.astHash = (uint16_t)Le32(frame + 20);
