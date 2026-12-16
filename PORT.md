@@ -1,6 +1,6 @@
 ## Estado Executivo Atual (Handoff)
 
-- **Verifica??o de continuidade:** a NCM865 continua ausente entre os dispositivos presentes e o Windows informa nenhuma interface WLAN. Os 27 scripts `test-*.cmd` passaram; isso n?o comprova conex?o ou internet. A tarefa de valida??o permanece habilitada para boot e chegada PnP; ?ltimo resultado registrado 0. Pr?ximo passo: testar a vers?o carregada quando o endpoint reenumerar, sem reinstala??o presumida.
+- **Próxima inicialização:** verificar a presença PCIe e testar o driver carregado após o reinício manual. A ponte está presente e a nova detecção retornou sucesso, mas o endpoint segue ausente. O coletor agora distingue a instância histórica do dispositivo presente. Os 29 testes passaram.
 
 - **Retomada:** consulta atual encontrou apenas a instância fantasma da NCM865 e nenhuma interface WLAN. A coleta automática executou após o boot; a v0.100.120 não tem teste físico confirmado. Conexão e internet permanecem pendentes; testar o driver carregado quando o endpoint PCIe retornar.
 
@@ -2143,3 +2143,5 @@ nem testado em hardware.
 **Retomada — validação bloqueada:** a consulta de dispositivos presentes e de interfaces WLAN não encontrou a função Wi-Fi. Os 27 scripts `test-*.cmd` passaram novamente, sem comprovar associação nem internet. A tarefa `Ncm865ValidateWhenPresent` permanece pronta; testar a versão efetivamente carregada após a reenumeração, sem reinstalação presumida.
 
 **Retomada — validação física indisponível:** a função Wi-Fi permanece ausente dos dispositivos presentes e não há interface WLAN. Os 27 scripts de teste passaram; a tarefa Ncm865ValidateWhenPresent permanece pronta e seu último resultado é 0. Conexão e internet continuam pendentes de teste físico após reenumeração, sem reinstalação presumida.
+
+**Coleta antes do reinício manual:** a nova detecção na ponte PCIe teve saída 0 e a NCM865 continuou como instância histórica. O coletor registrou separadamente a versão selecionada 0.100.120.0. O teste com um identificador inexistente deixou os campos históricos vazios. A cópia local do coletor foi conferida e os 29 testes passaram. Após o reinício, verificar a presença do dispositivo e testar a versão carregada.

@@ -35,7 +35,17 @@ try {
         $version = (Get-PnpDeviceProperty -InstanceId $device.InstanceId `
             -KeyName 'DEVPKEY_Device_DriverVersion' -ErrorAction SilentlyContinue).Data
     }
-    Record "ready=$([bool]$adapter) present=$([bool]$device) pnp=$($device.Problem) version=$version"
+    $historical = $null
+    $selectedVersion = $null
+    if (!$device) {
+        $historical = Get-PnpDevice -InstanceId $DeviceInstanceId -ErrorAction SilentlyContinue |
+            Where-Object { $_.Present -eq $false } | Select-Object -First 1
+        if ($historical) {
+            $selectedVersion = (Get-PnpDeviceProperty -InstanceId $DeviceInstanceId `
+                -KeyName 'DEVPKEY_Device_DriverVersion' -ErrorAction SilentlyContinue).Data
+        }
+    }
+    Record "ready=$([bool]$adapter) present=$([bool]$device) pnp=$($device.Problem) version=$version historical-pnp=$($historical.Problem) selected-version=$selectedVersion"
     if (!$adapter) { exit 0 }
 
     $guid = ([guid]$adapter.InterfaceGuid).ToString('B')
