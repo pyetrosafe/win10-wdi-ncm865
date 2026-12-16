@@ -1863,6 +1863,9 @@ static NDIS_STATUS NcmWdiProbeConnect(NcmAdapter *adapter, PNDIS_OID_REQUEST req
 {
     WDI_MESSAGE_HEADER header;
     NcmWdiStationTarget target;
+    UCHAR rules[sizeof(((NcmQmiWireEvidence *)0)->postInitEvents[2])];
+    ULONG rulesBytes = 0;
+    KIRQL irql;
     PUCHAR buffer = request->DATA.METHOD_INFORMATION.InformationBuffer;
     UINT input = request->DATA.METHOD_INFORMATION.InputBufferLength;
     NDIS_STATUS status;
@@ -1885,9 +1888,19 @@ static NDIS_STATUS NcmWdiProbeConnect(NcmAdapter *adapter, PNDIS_OID_REQUEST req
         NcmTraceWdi(NcmTraceConnectOid, (ULONG)NDIS_STATUS_INVALID_PARAMETER, header.PortId);
         return NDIS_STATUS_INVALID_PARAMETER;
     }
-    // VHT stays disabled until management and peer setup can negotiate it.
+    // Close unpublishes the session under this lock. Consume a copy outside
+    // the lock; the worker checks its own rules again before channel setup.
+    KeAcquireSpinLock(&adapter->portLock, &irql);
+    if (!adapter->portClosing && adapter->session && adapter->session->wire) {
+        const NcmQmiWireEvidence *wire = adapter->session->wire;
+        if (wire->postInitEventLengths[2] <= sizeof(rules)) {
+            rulesBytes = wire->postInitEventLengths[2];
+            RtlCopyMemory(rules, wire->postInitEvents[2], rulesBytes);
+        }
+    }
+    KeReleaseSpinLock(&adapter->portLock, irql);
     selection = NcmWdiSelectPskCcmp(buffer + sizeof(header), input - sizeof(header),
-                                    NULL, 0, &target);
+                                    rulesBytes ? rules : NULL, rulesBytes, &target);
     if (selection) {
         NcmTraceWdi(NcmTraceConnectOid, (ULONG)NDIS_STATUS_NOT_SUPPORTED, (ULONG)selection);
         return NDIS_STATUS_NOT_SUPPORTED;

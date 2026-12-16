@@ -97,15 +97,15 @@ static void interfaceCapabilities(Builder *b, const uint8_t mac[6])
     put32(b, NcmWdiMulticastLimit);
     put16(b, 0);             /* backfill */
     put(b, mac, 6);          /* permanent MAC (per-boot LAA) */
-    put32(b, 54000);         /* max advertised TX rate (ERP), kbps */
-    put32(b, 54000);         /* max advertised RX rate (ERP), kbps */
+    put32(b, 585000);        /* VHT80 MCS 7, two streams, long GI; kbps */
+    put32(b, 585000);        /* same PHY rate for receive */
     put8(b, 1);              /* radio enabled by hardware */
     put8(b, 1);              /* radio enabled by software */
     put8(b, 0);              /* PLR */
     put8(b, 0);              /* FLR */
     put8(b, 0);              /* action frames */
-    put8(b, 1);              /* RX spatial streams */
-    put8(b, 1);              /* TX spatial streams */
+    put8(b, 2);              /* RX spatial streams */
+    put8(b, 2);              /* TX spatial streams */
     put8(b, 1);              /* concurrent channels */
     put8(b, 0);              /* antenna diversity */
     put8(b, 0);              /* eCSA */
@@ -132,7 +132,7 @@ static void stationCapabilities(Builder *b)
     put32(b, 4);             /* default key table size */
     put32(b, 13);            /* max WEP key value length */
     put32(b, 1);             /* per-STA default key tables */
-    put8(b, 0);              /* WMM/QoS */
+    put8(b, 1);              /* WMM/QoS */
     put8(b, 0);              /* host FIPS mode */
     put8(b, 0);              /* 802.11w MFP */
     put8(b, 0);              /* auto power save */
@@ -144,7 +144,7 @@ static void stationCapabilities(Builder *b)
     tlvEnd(b, t);
 }
 
-enum { PhyOfdm = 4, PhyErp = 6, PhyHt = 7 };
+enum { PhyOfdm = 4, PhyErp = 6, PhyHt = 7, PhyVht = 8 };
 
 static void phyCapabilities(Builder *b, uint32_t phyType)
 {
@@ -165,7 +165,8 @@ static void phyCapabilities(Builder *b, uint32_t phyType)
     put32(b, 1);       /* nominal mW; firmware regulatory limits govern TX */
     tlvEnd(b, t);
     t = tlvBegin(b, WdiTlvPhyDataRateList);
-    for (i = phyType == PhyOfdm ? 4 : 0; i < sizeof(rates) / sizeof(rates[0]); ++i) {
+    for (i = (phyType == PhyOfdm || phyType == PhyVht) ? 4 : 0;
+         i < sizeof(rates) / sizeof(rates[0]); ++i) {
         put8(b, DataRateRx | DataRateTx);
         put16(b, rates[i]);
     }
@@ -175,7 +176,7 @@ static void phyCapabilities(Builder *b, uint32_t phyType)
 
 static void radioCapabilities(Builder *b, uint32_t bandId)
 {
-    enum { ChannelWidth20MHz = 20 };
+    enum { ChannelWidth20MHz = 20, ChannelWidth80MHz = 80 };
     uint32_t band = tlvBegin(b, WdiTlvBandInfo);
     uint32_t t = tlvBegin(b, WdiTlvBandCapabilities);
     uint32_t phyType = bandId == NcmWifiBand24 ? PhyErp : PhyOfdm;
@@ -187,6 +188,8 @@ static void radioCapabilities(Builder *b, uint32_t bandId)
     put32(b, phyType);
     if (bandId == NcmWifiBand24)
         put32(b, PhyHt);
+    else
+        put32(b, PhyVht);
     tlvEnd(b, t);
     t = tlvBegin(b, WdiTlvChannelList);
     for (i = 1; i <= 165; ++i) {
@@ -199,12 +202,16 @@ static void radioCapabilities(Builder *b, uint32_t bandId)
     tlvEnd(b, t);
     t = tlvBegin(b, WdiTlvChannelWidthList);
     put32(b, ChannelWidth20MHz);
+    if (bandId == NcmWifiBand5)
+        put32(b, ChannelWidth80MHz);
     tlvEnd(b, t);
     tlvEnd(b, band);
 
     phyCapabilities(b, phyType);
     if (bandId == NcmWifiBand24)
         phyCapabilities(b, PhyHt);
+    else
+        phyCapabilities(b, PhyVht);
 }
 
 static void datapathCapabilities(Builder *b)
@@ -219,7 +226,7 @@ static void datapathCapabilities(Builder *b)
     put16(b, 64);      /* Minimum effective frame size */
     put16(b, 1);       /* Frame allocation granularity */
     put8(b, 0);        /* No RX-to-TX forwarding */
-    put32(b, 108);     /* 54 Mb/s, in units of 0.5 Mb/s */
+    put32(b, 1170);    /* 585 Mb/s, in units of 0.5 Mb/s */
     tlvEnd(b, caps);
     tlvEnd(b, attributes);
 }

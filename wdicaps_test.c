@@ -45,8 +45,9 @@ int main(void)
             assert(ifaceCapsPayload == 51);
             /* MAC field at payload offset 10..15 */
             assert(!memcmp(buffer + offset + 4 + 4 + 10, mac, 6));
-            assert(rd32(buffer + offset + 4 + 4 + 16) == 54000);
-            assert(rd32(buffer + offset + 4 + 4 + 20) == 54000);
+            assert(rd32(buffer + offset + 4 + 4 + 16) == 585000);
+            assert(rd32(buffer + offset + 4 + 4 + 20) == 585000);
+            assert(buffer[offset + 4 + 4 + 29] == 2 && buffer[offset + 4 + 4 + 30] == 2);
             assert(rd16(buffer + offset + 4 + 55) == 0xf4);
             assert(rd16(buffer + offset + 4 + 57) == sizeof("unknown"));
             assert(!memcmp(buffer + offset + 4 + 59, "unknown", sizeof("unknown")));
@@ -82,34 +83,42 @@ int main(void)
             datapathSeen = 1;
             assert(length == 22 && rd16(caps) == 0xb9 && rd16(caps + 2) == 18);
             assert(rd32(caps + 4) == 0 && caps[8] == 8);
-            assert(rd16(caps + 15) == 1 && rd32(caps + 18) == 108);
+            assert(rd16(caps + 15) == 1 && rd32(caps + 18) == 1170);
         } else if (tag == 0x27) {
             static const uint32_t channels5[] = {
                 36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116,
                 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165
             };
-            const uint8_t *channels;
+            const uint8_t *channels, *widths;
             uint32_t band = rd32(buffer + offset + 8), i, count;
-            channels = buffer + offset + 4 + 9 + (band == 1 ? 12 : 8);
+            channels = buffer + offset + 4 + 9 + 12;
             assert(band == 1 || band == 2);
             assert((bandSeen & band) == 0);
             bandSeen |= band;
             count = band == 1 ? 13 : sizeof(channels5) / sizeof(channels5[0]);
-            assert(length == 9 + (band == 1 ? 12 : 8) + 4 + count * 8 + 8);
+            assert(length == 9 + 12 + 4 + count * 8 + (band == 1 ? 8 : 12));
+            assert(rd16(channels - 12) == 0x19 && rd16(channels - 10) == 8);
+            assert(rd32(channels - 8) == (band == 1 ? 6u : 4u));
+            assert(rd32(channels - 4) == (band == 1 ? 7u : 8u));
             assert(rd16(channels) == 4 && rd16(channels + 2) == count * 8);
             for (i = 0; i < count; ++i) {
                 uint32_t channel = band == 1 ? i + 1 : channels5[i];
                 assert(rd32(channels + 4 + i * 8) == channel);
                 assert(rd32(channels + 8 + i * 8) == (band == 1 ? 2407 : 5000) + 5 * channel);
             }
+            widths = channels + 4 + count * 8;
+            assert(rd16(widths) == 0xf5 && rd32(widths + 4) == 20);
+            assert(rd16(widths + 2) == (band == 1 ? 4 : 8));
+            if (band == 2)
+                assert(rd32(widths + 8) == 80);
         } else if (tag == 0x26) {
             const uint8_t *phy = buffer + offset + 4;
             const uint8_t *rates = phy + 33;
             uint32_t i, type = rd32(phy + 4), count;
-            assert(type == 4 || type == 6 || type == 7);
+            assert(type == 4 || type == 6 || type == 7 || type == 8);
             assert((phySeen & (1 << type)) == 0);
             phySeen |= 1 << type;
-            count = type == 4 ? 8 : 12;
+            count = type == 4 || type == 8 ? 8 : 12;
             assert(length == 21 + 8 + 4 + 3 * count);
             assert(rd16(phy) == 0x1b);
             assert(rd16(phy + 29) == 0x1f && rd16(phy + 31) == 3 * count);
@@ -121,7 +130,8 @@ int main(void)
         }
         offset += 4 + length;
     }
-    assert(communicationSeen && ifaceSeen && stationSeen && bandSeen == 3 && phySeen == ((1 << 4) | (1 << 6) | (1 << 7)) &&
+    assert(communicationSeen && ifaceSeen && stationSeen && bandSeen == 3 &&
+           phySeen == ((1 << 4) | (1 << 6) | (1 << 7) | (1 << 8)) &&
            datapathSeen);
     assert(offset == written);
     assert(unicastPayload == 24 && multicastPayload == 24);
