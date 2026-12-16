@@ -410,7 +410,18 @@ int main(void)
     handlers.TalTxRxPeerDeleteConfirmHandler(tal, 0, 1);
     assert(NcmTalStartStation(tal, testPeer) == NDIS_STATUS_SUCCESS);
     pendingPeerDelete = FALSE;
+    {
+        ULONG accepted = 0;
+        TestPeerReady(&storage, testPeer);
+        assert(NcmTalQueueStationReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_SUCCESS);
+        assert(receiveAllocated && storage.receiveTail == &receiveNbl && storage.receiveCount == 1);
+        assert(NcmTalIndicateStationReceive(tal, &accepted) == NDIS_STATUS_SUCCESS);
+        assert(accepted == 1 && !receiveAllocated && !storage.receiveTail && !storage.receiveCount);
+        assert(NcmTalQueueStationReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_SUCCESS);
+    }
     assert(NcmTalStopStation(tal) == NDIS_STATUS_SUCCESS);
+    assert(!receiveAllocated && !storage.receivePending && !storage.receiveTail &&
+           !storage.receiveCount && !rundownReferences);
     handlers.RxStopHandler(tal, 0, &status);
     assert(status == NDIS_STATUS_SUCCESS && flushCalls == 0);
     handlers.RxFlushHandler(tal, 0);

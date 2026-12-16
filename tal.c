@@ -1,6 +1,7 @@
 #include "tal.h"
 
-enum { NcmTalReceiveBytes = 2304, NcmTalStationPort = 0, NcmTalStationPeer = 1 };
+enum { NcmTalReceiveBytes = 2304, NcmTalStationPort = 0, NcmTalStationPeer = 1,
+       NcmTalReceiveLimit = 64 };
 enum { NcmTalPeerIdle, NcmTalPeerActive, NcmTalPeerDeleting };
 
 static VOID NcmFreeReceive(NcmTal *tal, PNET_BUFFER_LIST nbl)
@@ -19,15 +20,32 @@ static VOID NcmFreeReceive(NcmTal *tal, PNET_BUFFER_LIST nbl)
     ExReleaseRundownProtection(&tal->receiveAccess);
 }
 
+static VOID NcmFreeReceiveChain(NcmTal *tal, PNET_BUFFER_LIST nbl)
+{
+    while (nbl) {
+        PNET_BUFFER_LIST next = NET_BUFFER_LIST_NEXT_NBL(nbl);
+        NET_BUFFER_LIST_NEXT_NBL(nbl) = NULL;
+        NcmFreeReceive(tal, nbl);
+        nbl = next;
+    }
+}
+
+static PNET_BUFFER_LIST NcmDetachReceiveLocked(NcmTal *tal)
+{
+    PNET_BUFFER_LIST nbl = tal->receivePending;
+    tal->receivePending = NULL;
+    tal->receiveTail = NULL;
+    tal->receiveCount = 0;
+    return nbl;
+}
+
 static PNET_BUFFER_LIST NcmTakeReceive(NcmTal *tal, BOOLEAN flushing)
 {
     PNET_BUFFER_LIST nbl = NULL;
     KIRQL irql;
     KeAcquireSpinLock(&tal->receiveLock, &irql);
-    if (flushing || !tal->receiveStopped) {
-        nbl = tal->receivePending;
-        tal->receivePending = NULL;
-    }
+    if (flushing || !tal->receiveStopped)
+        nbl = NcmDetachReceiveLocked(tal);
     KeReleaseSpinLock(&tal->receiveLock, irql);
     return nbl;
 }
@@ -59,7 +77,7 @@ static VOID NcmReturnStationTxCredit(NcmTal *tal)
             WDI_PEER_ANY, UINT32_MAX, WDI_TX_PAUSE_REASON_CREDIT);
 }
 
-NDIS_STATUS NcmTalStationReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes)
+NDIS_STATUS NcmTalQueueStationReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes)
 {
     PNET_BUFFER_LIST nbl;
     PMDL mdl;
@@ -67,7 +85,6 @@ NDIS_STATUS NcmTalStationReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes)
     PUCHAR data;
     NDIS_STATUS status = NDIS_STATUS_RESOURCES;
     KIRQL irql;
-    ULONG resumes;
 
     if (!frame || bytes < 24 || bytes > NcmTalReceiveBytes)
         return NDIS_STATUS_INVALID_PARAMETER;
@@ -97,32 +114,23 @@ NDIS_STATUS NcmTalStationReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes)
     metadata->pNBL = nbl;
     metadata->u.rxMetaData.PayloadType = WDI_FRAME_MSDU;
     KeAcquireSpinLock(&tal->receiveLock, &irql);
-    if (tal->receiveStopped || tal->receivePaused || tal->receivePending ||
-        InterlockedCompareExchange(&tal->removed, 0, 0)) {
+    if (tal->receiveStopped || tal->receivePaused ||
+        tal->receiveCount >= NcmTalReceiveLimit ||
+        InterlockedCompareExchange(&tal->removed, 0, 0) ||
+        InterlockedCompareExchange(&tal->receivePeerState, 0, 0) != NcmTalPeerActive) {
         KeReleaseSpinLock(&tal->receiveLock, irql);
         NcmFreeReceive(tal, nbl);
         return NDIS_STATUS_ADAPTER_NOT_READY;
     }
-    tal->receivePending = nbl;
-    resumes = tal->receiveResumes;
+    NET_BUFFER_LIST_NEXT_NBL(nbl) = NULL;
+    if (tal->receiveTail)
+        NET_BUFFER_LIST_NEXT_NBL(tal->receiveTail) = nbl;
+    else
+        tal->receivePending = nbl;
+    tal->receiveTail = nbl;
+    ++tal->receiveCount;
     KeReleaseSpinLock(&tal->receiveLock, irql);
-
-    status = NDIS_STATUS_NOT_ACCEPTED;
-    tal->api->RxInorderDataIndication(tal->dataPathHandle,
-        WDI_RX_INDICATION_PASSIVE_WITH_LOW_RESOURCES, NcmTalStationPeer,
-        WDI_EXT_TID_UNKNOWN, NULL, &status);
-    KeAcquireSpinLock(&tal->receiveLock, &irql);
-    if (status == NDIS_STATUS_PAUSED && resumes == tal->receiveResumes)
-        tal->receivePaused = TRUE;
-    nbl = tal->receivePending;
-    tal->receivePending = NULL;
-    KeReleaseSpinLock(&tal->receiveLock, irql);
-    if (nbl) {
-        NcmFreeReceive(tal, nbl);
-        if (status == NDIS_STATUS_SUCCESS)
-            status = NDIS_STATUS_NOT_ACCEPTED;
-    }
-    return status;
+    return NDIS_STATUS_SUCCESS;
 freeNbl:
     NdisFreeNetBufferList(nbl);
 freeMdl:
@@ -132,6 +140,53 @@ freeData:
 releaseAccess:
     ExReleaseRundownProtection(&tal->receiveAccess);
     return status;
+}
+
+NDIS_STATUS NcmTalIndicateStationReceive(NcmTal *tal, ULONG *accepted)
+{
+    PNET_BUFFER_LIST pending;
+    NDIS_STATUS status = NDIS_STATUS_NOT_ACCEPTED;
+    ULONG resumes, count;
+    KIRQL irql;
+    if (accepted)
+        *accepted = 0;
+    KeAcquireSpinLock(&tal->receiveLock, &irql);
+    if (!tal->receivePending) {
+        KeReleaseSpinLock(&tal->receiveLock, irql);
+        return status;
+    }
+    if (tal->receiveStopped || tal->receivePaused ||
+        InterlockedCompareExchange(&tal->removed, 0, 0) ||
+        InterlockedCompareExchange(&tal->receivePeerState, 0, 0) != NcmTalPeerActive) {
+        pending = NcmDetachReceiveLocked(tal);
+        KeReleaseSpinLock(&tal->receiveLock, irql);
+        NcmFreeReceiveChain(tal, pending);
+        return NDIS_STATUS_ADAPTER_NOT_READY;
+    }
+    resumes = tal->receiveResumes;
+    count = tal->receiveCount;
+    KeReleaseSpinLock(&tal->receiveLock, irql);
+
+    tal->api->RxInorderDataIndication(tal->dataPathHandle,
+        WDI_RX_INDICATION_PASSIVE_WITH_LOW_RESOURCES, NcmTalStationPeer,
+        WDI_EXT_TID_UNKNOWN, NULL, &status);
+    KeAcquireSpinLock(&tal->receiveLock, &irql);
+    if (status == NDIS_STATUS_PAUSED && resumes == tal->receiveResumes)
+        tal->receivePaused = TRUE;
+    pending = NcmDetachReceiveLocked(tal);
+    KeReleaseSpinLock(&tal->receiveLock, irql);
+    if (pending && status == NDIS_STATUS_SUCCESS)
+        status = NDIS_STATUS_NOT_ACCEPTED;
+    if (accepted && status == NDIS_STATUS_SUCCESS)
+        *accepted = count;
+    NcmFreeReceiveChain(tal, pending);
+    return status;
+}
+
+NDIS_STATUS NcmTalStationReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes)
+{
+    NDIS_STATUS status = NcmTalQueueStationReceive(tal, frame, bytes);
+    return status == NDIS_STATUS_SUCCESS ? NcmTalIndicateStationReceive(tal, NULL) : status;
 }
 
 NDIS_STATUS NcmTalStartStation(NcmTal *tal, const UCHAR bssid[6])
@@ -222,6 +277,7 @@ NDIS_STATUS NcmTalStopStation(NcmTal *tal)
                                     NcmTalPeerActive) != NcmTalPeerActive)
         return NDIS_STATUS_ADAPTER_NOT_READY;
     NcmTalServiceStationTx(tal, NULL, NULL);
+    NcmFreeReceiveChain(tal, NcmTakeReceive(tal, TRUE));
     tal->api->PeerDeleteIndication(tal->dataPathHandle, NcmTalStationPort, NcmTalStationPeer, &deleted);
     if (deleted == NDIS_STATUS_SUCCESS)
         InterlockedCompareExchange(&tal->receivePeerState, NcmTalPeerIdle, NcmTalPeerDeleting);
@@ -441,8 +497,7 @@ static VOID NcmRxFlush(TAL_TXRX_HANDLE ctx, WDI_PORT_ID port)
     PNET_BUFFER_LIST pending = NcmTakeReceive(tal, TRUE);
     UNREFERENCED_PARAMETER(port);
     InterlockedIncrement(&tal->rxFlushCalls);
-    if (pending)
-        NcmFreeReceive(tal, pending);
+    NcmFreeReceiveChain(tal, pending);
     tal->api->RxFlushConfirm(tal->dataPathHandle);
 }
 
@@ -466,12 +521,7 @@ static VOID NcmRxGetMpdus(TAL_TXRX_HANDLE ctx, WDI_PEER_ID peer,
 
 static VOID NcmRxReturnFrames(TAL_TXRX_HANDLE ctx, PNET_BUFFER_LIST nbl)
 {
-    while (nbl) {
-        PNET_BUFFER_LIST next = NET_BUFFER_LIST_NEXT_NBL(nbl);
-        NET_BUFFER_LIST_NEXT_NBL(nbl) = NULL;
-        NcmFreeReceive(ctx, nbl);
-        nbl = next;
-    }
+    NcmFreeReceiveChain(ctx, nbl);
 }
 
 static VOID NcmRxResume(TAL_TXRX_HANDLE ctx)
@@ -647,8 +697,13 @@ VOID
 NcmTalDeinitialize(TAL_TXRX_HANDLE tal)
 {
     NcmTal *data = (NcmTal *)tal;
+    KIRQL irql;
     if (!data)
         return;
+    KeAcquireSpinLock(&data->receiveLock, &irql);
+    data->receiveStopped = TRUE;
+    KeReleaseSpinLock(&data->receiveLock, irql);
+    NcmFreeReceiveChain(data, NcmTakeReceive(data, TRUE));
     ExWaitForRundownProtectionRelease(&data->receiveAccess);
     NdisFreeNetBufferListPool(data->receivePool);
     NdisFreeMemory(data, sizeof(*data), 0);

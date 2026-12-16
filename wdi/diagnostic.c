@@ -1348,19 +1348,39 @@ static NDIS_STATUS NcmWdiStationDatapathReceive(PVOID context, const UCHAR *fram
     tal = NcmReferenceStationTal(adapter, FALSE);
     if (!tal)
         return NDIS_STATUS_ADAPTER_NOT_READY;
-    status = NcmTalStationReceive(tal, frame, bytes);
-    if (status == NDIS_STATUS_SUCCESS) {
+    if (frame[1] & 0x40)
+        status = NcmTalQueueStationReceive(tal, frame, bytes);
+    else
+        status = NcmTalStationReceive(tal, frame, bytes);
+    if (status == NDIS_STATUS_SUCCESS && !(frame[1] & 0x40)) {
         KIRQL irql;
         KeAcquireSpinLock(&adapter->portLock, &irql);
         if (adapter->stationStatisticsActive) {
             ++adapter->stationStatistics.received;
-            if (frame[1] & 0x40)
-                ++adapter->stationStatistics.decrypted;
         }
         KeReleaseSpinLock(&adapter->portLock, irql);
     }
     ExReleaseRundownProtection(&tal->receiveAccess);
     return status;
+}
+
+static VOID NcmWdiStationDatapathFlushReceive(PVOID context)
+{
+    NcmAdapter *adapter = context;
+    NcmTal *tal = NcmReferenceStationTal(adapter, FALSE);
+    ULONG accepted;
+    KIRQL irql;
+    if (!tal)
+        return;
+    if (NcmTalIndicateStationReceive(tal, &accepted) == NDIS_STATUS_SUCCESS) {
+        KeAcquireSpinLock(&adapter->portLock, &irql);
+        if (adapter->stationStatisticsActive) {
+            adapter->stationStatistics.received += accepted;
+            adapter->stationStatistics.decrypted += accepted;
+        }
+        KeReleaseSpinLock(&adapter->portLock, irql);
+    }
+    ExReleaseRundownProtection(&tal->receiveAccess);
 }
 
 static VOID NcmWdiStationDatapathServiceTx(PVOID context, NcmWmiStationSend send, PVOID sendContext)
@@ -1449,7 +1469,7 @@ static VOID NcmWdiStationDisassociated(PVOID context, const UCHAR bssid[6], ULON
 }
 
 static const NcmWmiStationDatapath NcmWdiStationDatapath = {
-    NcmWdiStationDatapathStart, NcmWdiStationDatapathReceive,
+    NcmWdiStationDatapathStart, NcmWdiStationDatapathReceive, NcmWdiStationDatapathFlushReceive,
     NcmWdiStationDatapathReceiveBeacons,
     NcmWdiStationDatapathServiceTx, NcmWdiStationDatapathAuthorize, NcmWdiStationDatapathRecord,
     NcmWdiStationDatapathStop, NcmWdiStationDisassociated

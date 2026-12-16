@@ -5777,8 +5777,10 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker)
         }
     }
     if (sampled) {
-        if (link->authorized)
+        if (link->authorized) {
+            link->datapath->flushReceive(link->context);
             worker->datapathActiveUntil = KeQueryInterruptTime() + 20ULL * 10000;
+        }
         NcmTraceWdi(NcmTraceReoReceive, valid, sampled);
         NcmTraceWdi(NcmTraceReoEapol, eapol, valid);
         NcmTraceWdi(NcmTraceWdiEapol, copied, eapol);

@@ -676,6 +676,7 @@ typedef enum { NcmStationTxCompleted, NcmStationRxReplay } NcmStationStatistic;
 typedef struct {
     NDIS_STATUS (*start)(PVOID context, const UCHAR bssid[6], const NcmWdiAssocFrames *frames);
     NDIS_STATUS (*receive)(PVOID context, const UCHAR *frame, ULONG bytes);
+    VOID (*flushReceive)(PVOID context);
     BOOLEAN (*receiveBeacons)(PVOID context);
     VOID (*serviceTx)(PVOID context, NcmWmiStationSend send, PVOID sendContext);
     VOID (*authorize)(PVOID context);

@@ -17,6 +17,8 @@ typedef struct NcmTal {
     NDIS_HANDLE receivePool;
     KSPIN_LOCK receiveLock;
     PNET_BUFFER_LIST receivePending;
+    PNET_BUFFER_LIST receiveTail;
+    ULONG receiveCount;
     BOOLEAN receiveStopped;
     BOOLEAN receivePaused;
     ULONG receiveResumes;
@@ -59,6 +61,8 @@ typedef NDIS_STATUS (*NcmTalStationSend)(PVOID context, const UCHAR *frame, ULON
 /* The station worker owns the peer lifetime and holds receiveAccess during callbacks. */
 NDIS_STATUS NcmTalStartStation(NcmTal *tal, const UCHAR bssid[6]);
 NDIS_STATUS NcmTalStationReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes);
+NDIS_STATUS NcmTalQueueStationReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes);
+NDIS_STATUS NcmTalIndicateStationReceive(NcmTal *tal, ULONG *accepted);
 VOID NcmTalServiceStationTx(NcmTal *tal, NcmTalStationSend send, PVOID sendContext);
 NDIS_STATUS NcmTalStopStation(NcmTal *tal);
 VOID NcmTalAuthorizeStation(NcmTal *tal);
