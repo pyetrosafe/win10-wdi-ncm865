@@ -6208,6 +6208,8 @@ VOID NcmIpcrWorkerCancelKeys(NcmIpcrDiagnosticWorker *worker)
 
 static NTSTATUS NcmAssociateStation(NcmIpcrDiagnosticWorker *worker)
 {
+    // WMI_VDEV_SET_PARAM_CMD for vdev 0: TX_ENCAP_TYPE = NATIVE_WIFI.
+    const uint32_t nativeTx[] = {0x005f000c, 0, 0x30, 1};
     NcmBootResources *resources = worker->resources;
     NcmQmiWireEvidence *wire = worker->wire;
     NcmStationAttempt *attempt = worker->stationAttempt;
@@ -6242,6 +6244,11 @@ static NTSTATUS NcmAssociateStation(NcmIpcrDiagnosticWorker *worker)
     createReply.peerWatch = &map;
     startReply.match = NcmMatchVdevStart;
     startReply.context = &startStatus;
+
+    status = NcmWmiRuntimeCommand(resources, worker->stopFlag, worker, worker->dump,
+                                   wire, 0x5008, nativeTx, RTL_NUMBER_OF(nativeTx), NULL);
+    if (status != STATUS_SUCCESS)
+        goto failedTransport;
 
     status = NcmConfigureStationRxFilter(worker);
     if (status != STATUS_SUCCESS)
