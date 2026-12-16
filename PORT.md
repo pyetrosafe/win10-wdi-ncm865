@@ -1,8 +1,10 @@
 ## Estado Executivo Atual (Handoff)
 
+- **Concluído no Windows 10 Pro, build 19045:** o reinício de controle sem corte de energia voltou com PnP 0 e a mesma v0.100.133. O hash do miniport em execução corresponde ao do pacote assinado para teste. Varredura, WPA2-CCMP, IPv4, gateway e duas sondas HTTPS pela própria NCM865 passaram novamente. Os 29 testes automatizados passaram e os dois PLAN.md estão completos.
+
 - **v0.100.133 validada em hardware:** Windows 10 detectou a NCM865 com PnP 0, encontrou a rede e concluiu WPA2-CCMP. A interface obteve IPv4 e gateway e passou em duas consultas DNS via HTTPS vinculadas à própria NCM865. A suíte completa de 29 testes voltou a passar. Os cinco itens dos dois PLAN.md estão verificados.
 
-- **Próximo boot com a mesma v0.100.133:** verificar e testar o driver pós-reinício antes de qualquer troca. Confirmar reenumeração PCIe, versão carregada, WPA2 e duas sondas HTTPS pela NCM865 no reinício de controle. Este ciclo verifica o relato anterior de detecção intermitente.
+- **Reinício de controle com a v0.100.133:** detecção PCIe e conexão verificadas sem corte de energia e sem reinstalação. A validação comprova os reinícios observados nesta máquina. A causa da ausência PCIe observada nas versões anteriores permanece indeterminada.
 
 - **v0.100.133 selecionada:** após o reinício, verificar e testar o driver carregado antes de qualquer troca. Confirmar presença PCIe, varredura, WPA2 estável e HTTPS pela NCM865. A associação informa ao firmware que o WPA2 ainda está pendente. Build WDK, assinatura, catálogo e 29 testes passaram.
 
@@ -2247,3 +2249,5 @@ nem testado em hardware.
 **v0.100.133 — autorização inicial do peer:** a v0.100.132 confirmou que o firmware classificou a primeira resposta final publicada pelo driver como duplicada. O ath12k mantém o requisito de WPA2 e suprime WMI_PEER_AUTH na associação com criptografia de hardware. O port agora faz o mesmo, exigindo confirmação da resposta final e das duas classes de chave antes de solicitar autorização. A relação com a classificação de duplicidade permanece hipótese até o teste em hardware. Build WDK, assinatura, catálogo e 29 testes passaram. O Windows confirmou a seleção diferida. Após o reinício, verificar e testar o driver carregado antes de nova instalação. [Flags da associação no ath12k](https://github.com/torvalds/linux/blob/afb923b8198aa71e5b8e65268e598026faf43f12/drivers/net/wireless/ath/ath12k/wmi.c#L2062-L2072)
 
 **v0.100.133 — conexão e internet validadas:** reinício normal com PnP 0 e versão 0.100.133.0. Varredura concluída e rede alvo encontrada. O firmware confirmou o último envio WPA2 e as duas instalações CCMP, e a autorização retornou sucesso. Após obter IPv4 e gateway, as duas sondas HTTPS com socket e origem vinculados à interface retornaram sucesso e confirmaram WPA2-CCMP após cada amostra. Os 29 testes passaram novamente. Os planos foram marcados. Verificar e testar esta mesma versão após o reinício de controle antes de declarar o encerramento.
+
+**Encerramento da v0.100.133:** em 16/12/2026, a mesma versão reenumerou após um reinício normal de controle, com PnP 0 e miniport em execução correspondente ao binário do pacote assinado para teste. A rede foi encontrada e a autorização WPA2-CCMP voltou a concluir. A interface obteve IPv4 e gateway. Duas consultas DNS via HTTPS, com índice e IP de origem da NCM865, retornaram sucesso e o Windows confirmou WPA2-CCMP após cada consulta. Suíte integral repetida com 29 testes passando, e os cinco itens estão marcados nas duas cópias do plano.
