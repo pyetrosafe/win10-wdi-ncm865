@@ -40,6 +40,26 @@ int main(void)
         assert(NcmHttBuildMacRxFilter(filter, NcmHttRxFilterWords, 1, 400) != 0);
         assert(NcmHttBuildMacRxFilter(filter, NcmHttRxFilterWords - 1, 1, 2048) != 0);
     }
-    puts("HTT RX setup serialization tests passed");
+    {
+        uint64_t cookie = UINT64_C(0x123456789abcdef0);
+        uint32_t request[NcmHttTxStatsWords];
+        uint32_t response[31] = {0x00740002, 0, 0x1c, 0x9abcdef0, 0x12345678,
+                                  0x00640808, 0x00010011, 0, 0, 0, 4, 0x0004c012};
+        NcmHttTxStats stats = {0};
+        response[17] = 6;
+        response[20] = 9;
+        response[30] = 19;
+        assert(!NcmHttBuildTxStats(request, 1, cookie));
+        assert(request[0] == 0x80210 && !request[5] &&
+               request[6] == 0x9abcdef0 && request[7] == 0x12345678);
+        assert(NcmHttReadTxStats(&stats, (const uint8_t *)response, sizeof(response), 2, cookie + 1) == 1);
+        assert(NcmHttReadTxStats(&stats, (const uint8_t *)response, sizeof(response) - 1, 2, cookie) < 0);
+        assert(!stats.done && !stats.present);
+        assert(!NcmHttReadTxStats(&stats, (const uint8_t *)response, sizeof(response), 2, cookie));
+        assert(stats.done && stats.present == 15);
+        assert(stats.counters[NcmHttStatsM4] == 4 && stats.counters[NcmHttStatsInvalidAst] == 6 &&
+               stats.counters[NcmHttStatsEapolLookup] == 9 && stats.counters[NcmHttStatsDuplicateM4] == 19);
+    }
+    puts("HTT RX setup and TX diagnostics tests passed");
     return 0;
 }

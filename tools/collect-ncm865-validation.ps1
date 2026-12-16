@@ -81,7 +81,7 @@ try {
         Record "target-visible=$visible"
         if ($visible) {
             & $ReaderPath --connect-wpp $guid $Profile | Where-Object {
-                $_ -match '^(WlanConnect|connect-complete|htt-peer-event|station-key|station-authorize|tal-peer-stop|station-link-closed|station-peer-lost|station-tx-completed|station-tx-release|station-tx-prepare|station-tx-bank|tal-send)\b'
+                $_ -match '^(WlanConnect|connect-complete|htt-peer-event|station-key|station-authorize|tal-peer-stop|station-link-closed|station-peer-lost|station-tx-completed|station-tx-release|station-tx-prepare|station-tx-bank|station-tx-stats|tal-send)\b'
             } | ForEach-Object { Record $_ }
             $state = & $ReaderPath --connected $guid $Profile
             $connected = $LASTEXITCODE -eq 0

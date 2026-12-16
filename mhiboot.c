@@ -4525,6 +4525,11 @@ struct NcmBootResources {
     BOOLEAN ce2ServiceReady;
     BOOLEAN quickWmiStartup;
     BOOLEAN httMacFilterTransferred;
+    ULONG httStatsTail;
+    uint64_t httStatsSequence;
+    uint64_t httStatsCookie;
+    NcmHttTxStats httTxStats;
+    BOOLEAN httStatsInvalid;
     ULONG wmiRuntimeTail;
     NcmScanChannel scanChannels[NcmScanMaxChannels];
     ULONG scanChannelCount;
@@ -4967,6 +4972,10 @@ static NTSTATUS NcmBootResourcesServiceCe1(NcmBootResources *resources,
             }
         }
         (void)NcmHttObserveStationUnmap(&resources->stationPeer, frame, bytes, (UCHAR)endpoint);
+        if (resources->httStatsCookie && !resources->httTxStats.done &&
+            NcmHttReadTxStats(&resources->httTxStats, frame, bytes, (UCHAR)endpoint,
+                               resources->httStatsCookie) < 0)
+            resources->httStatsInvalid = TRUE;
         if (bytes >= 12 && frame[0] == endpoint) {
             ULONG payload = NcmReadLe32(frame) >> 16;
             ULONG trailer = (frame[1] & 2) ? frame[4] : 0;
@@ -5434,12 +5443,84 @@ static NTSTATUS NcmConfigureStationRxFilter(NcmIpcrDiagnosticWorker *worker)
             return status;
         KeMemoryBarrier();
         if (*consumer == NextTail) {
+            resources->httStatsTail = NextTail;
             resources->httMacFilterTransferred = TRUE;
             return STATUS_SUCCESS;
         }
         NcmDelayMs(1);
     } while (KeQueryInterruptTime() < deadline);
     return STATUS_IO_TIMEOUT;
+}
+
+static VOID NcmCollectStationTxStats(NcmIpcrDiagnosticWorker *worker, ULONG phase)
+{
+    enum { SourceRing = 0x104000, ConsumerOffset = 0x10c000,
+           StatsOffset = 0x10d200, RingWords = 2048 * 4 };
+    NcmBootResources *resources = worker->resources;
+    NcmMhiContexts *contexts = &resources->contexts;
+    const ULONG endpoint = (NcmReadLe32(worker->wire->htcConnectResponse + 12) >> 8) & 0xff;
+    uint32_t message[NcmHttTxStatsWords + 2] = {0};
+    ULONG tail = resources->httStatsTail, next = (tail + 4) % RingWords, i;
+    const volatile ULONG *consumer;
+    ULONG *descriptor;
+    ULONGLONG dma, deadline;
+    NTSTATUS status = STATUS_DEVICE_NOT_READY;
+
+    if (!endpoint || !resources->httMacFilterTransferred || !resources->ce1ServiceReady ||
+        !contexts->dpExtraArena || contexts->dpExtraBytes < StatsOffset + sizeof(message) ||
+        !resources->window.map || resources->window.mapped < 0x918)
+        goto report;
+    consumer = (const volatile ULONG *)(contexts->dpExtraArena + ConsumerOffset);
+    KeMemoryBarrier();
+    if (*consumer != tail || KeReadStateEvent(&worker->stopEvent) ||
+        InterlockedCompareExchange(resources->removed, 0, 0))
+        goto report;
+    dma = contexts->dpExtraDevice + StatsOffset;
+    if ((dma >> 40) ||
+        NcmHttBuildTxStats(message + 2, worker->wire->vdevPdevId, ++resources->httStatsSequence))
+        goto report;
+
+    RtlZeroMemory(&resources->httTxStats, sizeof(resources->httTxStats));
+    resources->httStatsInvalid = FALSE;
+    resources->httStatsCookie = resources->httStatsSequence;
+    message[0] = ((sizeof(message) - 8) << 16) | endpoint;
+    message[1] = ((tail / 4) & 0xff) << 8;
+    RtlCopyMemory(contexts->dpExtraArena + StatsOffset, message, sizeof(message));
+    descriptor = (ULONG *)(contexts->dpExtraArena + SourceRing) + tail;
+    descriptor[0] = (ULONG)dma;
+    descriptor[1] = (ULONG)(dma >> 32) | ((ULONG)sizeof(message) << 16);
+    descriptor[2] = endpoint;
+    descriptor[3] = 0;
+    resources->httStatsTail = next;
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)(resources->window.map + 0x914), next);
+
+    deadline = KeQueryInterruptTime() + 250ULL * 10000;
+    do {
+        if (KeReadStateEvent(&worker->stopEvent)) {
+            status = STATUS_CANCELLED;
+            break;
+        }
+        status = NcmBootResourcesServiceCe1(resources, worker->stopFlag, worker->wire, NULL);
+        if (status != STATUS_SUCCESS)
+            break;
+        if (resources->httStatsInvalid) {
+            status = STATUS_DEVICE_DATA_ERROR;
+            break;
+        }
+        if (*consumer == next && resources->httTxStats.done) {
+            for (i = 0; i < NcmHttStatsCount; ++i)
+                if (resources->httTxStats.present & (1u << i))
+                    NcmTraceWdi(NcmTraceStationTxStats, resources->httTxStats.counters[i],
+                                (phase << 8) | (i + 1));
+            break;
+        }
+        status = STATUS_IO_TIMEOUT;
+        NcmDelayMs(1);
+    } while (KeQueryInterruptTime() < deadline);
+    resources->httStatsCookie = 0;
+report:
+    NcmTraceWdi(NcmTraceStationTxStats, (ULONG)status, phase << 8);
 }
 
 static NTSTATUS NcmConfirmStationPeer(NcmIpcrDiagnosticWorker *worker,
@@ -6035,8 +6116,10 @@ static NTSTATUS NcmMaintainStationLink(NcmIpcrDiagnosticWorker *worker)
     }
     // A matching completion reclaimed the DMA buffer. The final response
     // was discarded, so the controlled port cannot open for this attempt.
-    if (tx.finalDiscarded)
+    if (tx.finalDiscarded) {
+        NcmCollectStationTxStats(worker, 1);
         return NcmCloseStationLink(worker, NcmStationDisassociatedUnableToMaintain, TRUE);
+    }
     if (!link->authorized && link->finalResponseSent &&
         (link->installedKeys & 1u) && (link->installedKeys & 0x1eu)) {
         status = NcmAuthorizeStationPeer(worker);
@@ -6253,6 +6336,7 @@ static NTSTATUS NcmAssociateStation(NcmIpcrDiagnosticWorker *worker)
     status = NcmConfigureStationRxFilter(worker);
     if (status != STATUS_SUCCESS)
         goto failedTransport;
+    NcmCollectStationTxStats(worker, 0);
 
     for (ring = 0; ring < NcmReoDestinationRings; ++ring) {
         NcmReoSnapshot snapshot;

@@ -1,5 +1,73 @@
 #include "httplan.h"
 
+static uint32_t NcmHttLe32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+int NcmHttBuildTxStats(uint32_t out[NcmHttTxStatsWords], uint32_t pdev, uint64_t cookie)
+{
+    uint32_t i;
+    if (!out || pdev > 2 || !cookie)
+        return -1;
+    for (i = 0; i < NcmHttTxStatsWords; ++i)
+        out[i] = 0;
+    out[0] = 0x00080010u | (1u << (8 + pdev)); /* TX_DE_INFO */
+    out[6] = (uint32_t)cookie;
+    out[7] = (uint32_t)(cookie >> 32);
+    return 0;
+}
+
+int NcmHttReadTxStats(NcmHttTxStats *stats, const uint8_t *frame, uint32_t bytes,
+                       uint8_t endpoint, uint64_t cookie)
+{
+    NcmHttTxStats next;
+    uint32_t payload, trailer, info, offset, end;
+    if (!stats || !frame || !cookie)
+        return -1;
+    if (bytes < 24 || frame[0] != endpoint || frame[8] != 0x1c ||
+        NcmHttLe32(frame + 12) != (uint32_t)cookie ||
+        NcmHttLe32(frame + 16) != (uint32_t)(cookie >> 32))
+        return 1;
+    payload = NcmHttLe32(frame) >> 16;
+    trailer = (frame[1] & 2) ? frame[4] : 0;
+    info = NcmHttLe32(frame + 20);
+    if (payload < 16 || payload > bytes - 8 || trailer > payload - 16 ||
+        (info & 0xff) != 8 || ((info >> 8) & 7) > 1 ||
+        (info >> 16) > payload - trailer - 16)
+        return -1;
+    next = *stats;
+    end = 24 + (info >> 16);
+    for (offset = 24; offset < end;) {
+        uint32_t tlv, length, tag;
+        if (end - offset < 4)
+            return -1;
+        tlv = NcmHttLe32(frame + offset);
+        offset += 4;
+        length = (tlv >> 12) & 0xfff;
+        tag = tlv & 0xfff;
+        if (length > end - offset)
+            return -1;
+        if (tag == 17 && length >= 16) {
+            next.counters[NcmHttStatsM4] = NcmHttLe32(frame + offset + 12);
+            next.present |= 1u << NcmHttStatsM4;
+        } else if (tag == 18 && length >= 36) {
+            next.counters[NcmHttStatsInvalidAst] = NcmHttLe32(frame + offset + 20);
+            next.counters[NcmHttStatsEapolLookup] = NcmHttLe32(frame + offset + 32);
+            next.present |= (1u << NcmHttStatsInvalidAst) | (1u << NcmHttStatsEapolLookup);
+            if (length >= 76) {
+                next.counters[NcmHttStatsDuplicateM4] = NcmHttLe32(frame + offset + 72);
+                next.present |= 1u << NcmHttStatsDuplicateM4;
+            }
+        }
+        offset += length;
+    }
+    next.done = (info >> 11) & 1;
+    *stats = next;
+    return 0;
+}
+
 int NcmHttBuildRxSetup(uint32_t *out, uint32_t words, uint64_t ring,
                        uint64_t head, uint64_t tail, uint32_t entries)
 {

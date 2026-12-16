@@ -20,4 +20,17 @@ int NcmHttBuildRxError(uint32_t *out, uint32_t words, uint64_t ring,
 int NcmHttBuildMacRxFilter(uint32_t *out, uint32_t words, uint32_t pdev,
                            uint32_t bufferBytes);
 
+enum { NcmHttTxStatsWords = 8 };
+enum { NcmHttStatsM4, NcmHttStatsInvalidAst, NcmHttStatsEapolLookup,
+       NcmHttStatsDuplicateM4, NcmHttStatsCount };
+typedef struct {
+    uint32_t counters[NcmHttStatsCount];
+    uint32_t present;
+    uint32_t done;
+} NcmHttTxStats;
+int NcmHttBuildTxStats(uint32_t out[NcmHttTxStatsWords], uint32_t pdev, uint64_t cookie);
+/* Returns 0 for a matching valid fragment, 1 for unrelated traffic, -1 on error. */
+int NcmHttReadTxStats(NcmHttTxStats *stats, const uint8_t *frame, uint32_t bytes,
+                       uint8_t endpoint, uint64_t cookie);
+
 #endif
