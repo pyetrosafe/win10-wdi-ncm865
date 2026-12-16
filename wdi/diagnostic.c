@@ -39,6 +39,33 @@ typedef struct {
 } NCM865_CLOSE_METRICS;
 
 typedef struct {
+    ULONGLONG startedUtc;
+    ULONG revision;
+    ULONG phase;
+    ULONG status;
+    ULONG reserved;
+} NCM865_CLOSE_RECORD;
+
+enum {
+    NcmCloseStarted = 1,
+    NcmCloseResetStarted,
+    NcmCloseResetFinished,
+    NcmCloseHostOwned,
+    NcmCloseJoinFailed
+};
+
+static VOID NcmRecordClose(HANDLE key, NCM865_CLOSE_RECORD *record,
+                           ULONG phase, NTSTATUS status)
+{
+    UNICODE_STRING name = RTL_CONSTANT_STRING(L"Ncm865CloseRecord");
+    if (!key)
+        return;
+    record->phase = phase;
+    record->status = (ULONG)status;
+    (void)ZwSetValueKey(key, &name, 0, REG_BINARY, record, sizeof(*record));
+}
+
+typedef struct {
     ULONG revision;
     ULONG stage;
     ULONG status;
@@ -740,16 +767,29 @@ static NTSTATUS NcmCloseSession(NcmAdapter *adapter)
         return STATUS_SUCCESS;
     {
         NCM865_CLOSE_METRICS closeMetrics;
+        NCM865_CLOSE_RECORD closeRecord = {0};
+        LARGE_INTEGER now;
         NTSTATUS workerStatus = STATUS_DEVICE_NOT_READY;
         NTSTATUS join = STATUS_SUCCESS, release;
         NcmIpcrWorkerStats stats = {0};
+        KeQuerySystemTime(&now);
+        closeRecord.startedUtc = (ULONGLONG)now.QuadPart;
+        closeRecord.revision = 1;
+        NcmRecordClose(session->metricsKey, &closeRecord, NcmCloseStarted, STATUS_PENDING);
         if (session->worker)
             join = NcmIpcrWorkerStopAndJoin(&session->worker, &workerStatus, &stats);
         release = STATUS_DEVICE_NOT_READY;
         if (join == STATUS_SUCCESS) {
             release = NcmBootResourcesReleaseHostOwned(&session->boot);
-            if (release != STATUS_SUCCESS)
+            if (release != STATUS_SUCCESS) {
+                NcmRecordClose(session->metricsKey, &closeRecord, NcmCloseResetStarted, STATUS_PENDING);
                 release = NcmBootResourcesShutdown(&session->boot, 1);
+                NcmRecordClose(session->metricsKey, &closeRecord, NcmCloseResetFinished, release);
+            } else {
+                NcmRecordClose(session->metricsKey, &closeRecord, NcmCloseHostOwned, release);
+            }
+        } else {
+            NcmRecordClose(session->metricsKey, &closeRecord, NcmCloseJoinFailed, join);
         }
         status = join == STATUS_SUCCESS ? release : join;
         RtlZeroMemory(&closeMetrics, sizeof(closeMetrics));

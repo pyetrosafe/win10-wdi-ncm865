@@ -46,6 +46,18 @@ try {
         }
     }
     Record "ready=$([bool]$adapter) present=$([bool]$device) pnp=$($device.Problem) version=$version historical-pnp=$($historical.Problem) selected-version=$selectedVersion"
+    $key = "HKLM:\SYSTEM\CurrentControlSet\Enum\$DeviceInstanceId\Device Parameters"
+    $close = Get-ItemPropertyValue -LiteralPath $key -Name 'Ncm865CloseRecord' -ErrorAction SilentlyContinue
+    if ($close -is [byte[]] -and $close.Length -eq 24 -and [BitConverter]::ToUInt32($close, 8) -eq 1) {
+        $time = [BitConverter]::ToInt64($close, 0)
+        if ($time -gt 0 -and $time -le [DateTime]::MaxValue.ToFileTimeUtc()) {
+            $started = [DateTime]::FromFileTimeUtc($time)
+            $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime()
+            $phase = [BitConverter]::ToUInt32($close, 12)
+            $status = [BitConverter]::ToUInt32($close, 16)
+            Record ('close-start={0:o} boot={1:o} phase={2} status=0x{3:x8}' -f $started, $boot, $phase, $status)
+        }
+    }
     if (!$adapter) { exit 0 }
 
     $guid = ([guid]$adapter.InterfaceGuid).ToString('B')
