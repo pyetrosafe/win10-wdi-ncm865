@@ -75,6 +75,16 @@ int NcmDpBuildIdleEntries(NcmDpLinkAddress *entries, uint32_t ringEntries,
 enum { NcmDpTxWords = 8, NcmDpTxReturnManager = 5, NcmDpStationTxBanks = 7,
        NcmDpStationTxMaxBytes = 2304, NcmDpStationTxExtBytes = 104 };
 enum { NcmHttTclMetadataV2Option = (2u << 16) | (4u << 8) | 5u };
+enum { NcmDpStationTxSlots = 8, NcmDpStationTxRingEntries = 16 };
+typedef struct {
+    const uint8_t *frame;
+    uint32_t bytes;
+    uint32_t exemption;
+    int32_t status;
+} NcmDpStationTxFrame;
+
+/* Returns the number of complete entries published between two ring cursors. */
+int NcmDpStationTxDistance(uint32_t previous, uint32_t current, uint32_t limit);
 
 int NcmDpBuildStationTx(uint32_t out[NcmDpTxWords], uint64_t address, uint32_t cookie,
                          uint32_t bytes, uint32_t pdev, uint32_t bank, uint32_t tid,

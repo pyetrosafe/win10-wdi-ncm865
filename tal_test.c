@@ -19,7 +19,7 @@ static PNDIS_MINIPORT_WDI_DATA_HANDLERS currentHandlers;
 static BOOLEAN withholdReceive;
 static BOOLEAN peerActive, peerReady, pendingPeerDelete, confirmPeerInline;
 static BOOLEAN submitTx, abortWhileCopy;
-static BOOLEAN burstTx, burstCancel;
+static BOOLEAN burstTx, burstCancel, burstDmaError;
 static ULONG burstSent;
 static NET_BUFFER_LIST txNbl;
 static NET_BUFFER txNb;
@@ -177,7 +177,8 @@ static VOID TestSendComplete(NDIS_HANDLE path, WDI_TX_FRAME_STATUS status, UINT1
 {
     if (burstTx) {
         assert(path == expectedPath && frames == 1 && ids[0] == 100 + burstSent && !details);
-        assert(status == (burstCancel ? WDI_TxFrameStatus_SendCancelled : WDI_TxFrameStatus_Ok));
+        assert(status == (burstCancel || (burstDmaError && burstSent == 2)
+                         ? WDI_TxFrameStatus_SendCancelled : WDI_TxFrameStatus_Ok));
         ++burstSent;
         return;
     }
@@ -236,6 +237,18 @@ static NDIS_STATUS TestBurstSend(PVOID context, const UCHAR *frame, ULONG bytes,
     assert(context == &storage && bytes == sizeof(txPacket) &&
            exemption == WDI_EXEMPT_NO_EXEMPTION && !memcmp(frame, txPacket, bytes));
     return NDIS_STATUS_SUCCESS;
+}
+
+static VOID TestBurstDma(PVOID context, NcmDpStationTxFrame *frames, ULONG count)
+{
+    ULONG i;
+    assert(context == &storage && count == NcmTalStationTxSlots);
+    for (i = 0; i < count; ++i) {
+        assert(frames[i].bytes == sizeof(txPacket) && !memcmp(frames[i].frame, txPacket, sizeof(txPacket)));
+        assert(frames[i].exemption == WDI_EXEMPT_NO_EXEMPTION);
+        assert(!i || frames[i - 1].frame != frames[i].frame);
+        frames[i].status = i == 2 ? NDIS_STATUS_FAILURE : NDIS_STATUS_SUCCESS;
+    }
 }
 
 static VOID TestPeerCreate(NDIS_HANDLE path, WDI_PORT_ID port, WDI_PEER_ID peer, WDI_MAC_ADDRESS address)
@@ -427,7 +440,9 @@ int main(void)
                                NcmTalStationTxSlots + 1, 0, FALSE);
     assert(storage.stationTxCount == NcmTalStationTxSlots && txMetadata.FrameID == 108);
     assert(creditPauses == creditRestarts + 1);
-    NcmTalServiceStationTx(tal, TestBurstSend, &storage);
+    burstDmaError = TRUE;
+    assert(NcmTalServiceStationTxBatch(tal, TestBurstDma, &storage));
+    burstDmaError = FALSE;
     assert(!storage.stationTxCount && burstSent == NcmTalStationTxSlots &&
            creditPauses == creditRestarts);
     handlers.TxDataSendHandler(tal, 0, 1, WDI_EXT_TID_UNKNOWN, 2, 0, FALSE);

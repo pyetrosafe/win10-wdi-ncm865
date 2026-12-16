@@ -1392,6 +1392,18 @@ static VOID NcmWdiStationDatapathServiceTx(PVOID context, NcmWmiStationSend send
     }
 }
 
+static BOOLEAN NcmWdiStationDatapathServiceTxBatch(PVOID context, NcmWmiStationBatchSend send,
+                                                    PVOID sendContext)
+{
+    NcmTal *tal = NcmReferenceStationTal(context, FALSE);
+    BOOLEAN handled;
+    if (!tal)
+        return FALSE;
+    handled = NcmTalServiceStationTxBatch(tal, send, sendContext);
+    ExReleaseRundownProtection(&tal->receiveAccess);
+    return handled;
+}
+
 static BOOLEAN NcmWdiStationDatapathReceiveBeacons(PVOID context)
 {
     NcmAdapter *adapter = context;
@@ -1471,7 +1483,8 @@ static VOID NcmWdiStationDisassociated(PVOID context, const UCHAR bssid[6], ULON
 static const NcmWmiStationDatapath NcmWdiStationDatapath = {
     NcmWdiStationDatapathStart, NcmWdiStationDatapathReceive, NcmWdiStationDatapathFlushReceive,
     NcmWdiStationDatapathReceiveBeacons,
-    NcmWdiStationDatapathServiceTx, NcmWdiStationDatapathAuthorize, NcmWdiStationDatapathRecord,
+    NcmWdiStationDatapathServiceTx, NcmWdiStationDatapathServiceTxBatch,
+    NcmWdiStationDatapathAuthorize, NcmWdiStationDatapathRecord,
     NcmWdiStationDatapathStop, NcmWdiStationDisassociated
 };
 

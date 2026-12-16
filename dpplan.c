@@ -234,6 +234,17 @@ int NcmDpBuildStationTxExtData(uint32_t out[NcmDpStationTxExtBytes / 4],
     return 0;
 }
 
+int NcmDpStationTxDistance(uint32_t previous, uint32_t current, uint32_t limit)
+{
+    enum { RingWords = NcmDpStationTxRingEntries * NcmDpTxWords };
+    uint32_t distance;
+    if (previous >= RingWords || current >= RingWords ||
+        previous % NcmDpTxWords || current % NcmDpTxWords)
+        return -1;
+    distance = ((current + RingWords - previous) % RingWords) / NcmDpTxWords;
+    return distance <= limit ? (int)distance : -1;
+}
+
 int NcmDpReadStationTxCompletion(const uint32_t in[NcmDpTxWords], uint32_t cookie,
                                   uint64_t token, uint32_t *source, uint32_t *reason,
                                   uint32_t *peer)

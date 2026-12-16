@@ -6004,6 +6004,211 @@ restore:
     return status;
 }
 
+enum { NcmTxBatchOffset = 0x121000, NcmTxBatchStride = 0x1000,
+       NcmTxBatchArenaBytes = NcmTxBatchOffset + NcmDpStationTxSlots * NcmTxBatchStride };
+
+typedef struct {
+    uint32_t descriptor[NcmDpTxWords];
+    uint64_t token;
+    ULONG cookie, bytes, request;
+} NcmTxBatchEntry;
+
+static VOID NcmSendProtectedBatch(PVOID context, NcmDpStationTxFrame *frames, ULONG count)
+{
+    enum { TclOffset = 0x58000, TclRemote = 0x59000, WbmRemote = 0x1000,
+           RingWords = NcmDpStationTxRingEntries * NcmDpTxWords,
+           BankBase = 0x80000 + (0x00a4408c & 0x7ffff), OpenBank = 7 << 3,
+           NativeCcmpStation = (1 << 1) | (6 << 3) | (1 << 11) | (1 << 14) };
+    NcmStationEapolTx *tx = context;
+    NcmIpcrDiagnosticWorker *worker = tx->worker;
+    NcmBootResources *resources = worker->resources;
+    NcmMhiContexts *contexts = &resources->contexts;
+    NcmTxBatchEntry entries[NcmDpStationTxSlots] = {0};
+    NcmDpRingLocation tcl, wbm;
+    PUCHAR mmio = resources->window.map, batch;
+    const volatile ULONG *tail, *head;
+    uint64_t *spt, sptOffset, deadline;
+    ULONG original, selected, bank = NcmDpStationTxBanks, i, n = 0, remaining;
+    ULONG producer = resources->stationTxProducer, consumer = resources->stationTxConsumer;
+    ULONG config = NativeCcmpStation | (resources->stationPeer.hasAst ? 1u << 9 : 0);
+    NTSTATUS status = STATUS_DEVICE_CONFIGURATION_ERROR;
+
+    C_ASSERT(NcmDpStationTxMaxBytes <= NcmTxBatchStride);
+    C_ASSERT(NcmDpStationTxSlots < NcmDpStationTxRingEntries);
+    if (!worker->link.authorized || !(worker->link.installedKeys & 1) ||
+        resources->stationPeer.unmapped || count < 2 || count > NcmDpStationTxSlots ||
+        !contexts->arena || !contexts->dpArena || !contexts->dpExtraArena ||
+        contexts->dpExtraBytes < NcmTxBatchArenaBytes ||
+        worker->wire->cmemSptAddressLow < contexts->dpDevice ||
+        !mmio || resources->window.mapped < NcmBarMapLimit ||
+        InterlockedCompareExchange(resources->removed, 0, 0) ||
+        KeReadStateEvent(&worker->stopEvent) ||
+        NcmDpLocateRing(&tcl, NcmDpTclData, 0) || NcmDpLocateRing(&wbm, NcmDpTxCompletion, 0))
+        return;
+    sptOffset = worker->wire->cmemSptAddressLow - contexts->dpDevice;
+    if (sptOffset > contexts->dpBytes || contexts->dpBytes - sptOffset < 4096 ||
+        resources->stationTxSequence > UINT64_C(0xffffffffff) - count)
+        return;
+    spt = (uint64_t *)(contexts->dpArena + (SIZE_T)sptOffset);
+    tail = (const volatile ULONG *)(contexts->arena + TclRemote);
+    head = (const volatile ULONG *)(contexts->dpArena + WbmRemote);
+    if (NcmDpStationTxDistance(producer, *tail, 0) ||
+        NcmDpStationTxDistance(consumer, *head, 0))
+        return;
+
+    original = READ_REGISTER_ULONG((PULONG)(mmio + 0x310c));
+    if (original == MAXULONG)
+        return;
+    selected = (original & ~0x3fu) | 0x40000014u;
+    WRITE_REGISTER_ULONG((PULONG)(mmio + 0x310c), selected);
+    if (READ_REGISTER_ULONG((PULONG)(mmio + 0x310c)) != selected)
+        goto restore;
+    for (i = 0; i < NcmDpStationTxBanks; ++i) {
+        ULONG value = READ_REGISTER_ULONG((PULONG)(mmio + BankBase + 4 * i));
+        if (value == config) {
+            bank = i;
+            break;
+        }
+        if ((!value || value == OpenBank) && bank == NcmDpStationTxBanks)
+            bank = i;
+    }
+    if (bank == NcmDpStationTxBanks)
+        goto restore;
+    WRITE_REGISTER_ULONG((PULONG)(mmio + BankBase + 4 * bank), config);
+    if (READ_REGISTER_ULONG((PULONG)(mmio + BankBase + 4 * bank)) != config)
+        goto restore;
+
+    batch = contexts->dpExtraArena + NcmTxBatchOffset;
+    for (i = 0; i < count; ++i) {
+        const UCHAR *packet = frames[i].frame;
+        ULONG bytes = frames[i].bytes;
+        int tid;
+        ULONGLONG sequence = resources->stationTxSequence + n;
+        NcmTxBatchEntry *entry = &entries[n];
+        PUCHAR frame = batch + n * NcmTxBatchStride;
+        if (frames[i].exemption != WDI_EXEMPT_NO_EXEMPTION || bytes > NcmDpStationTxMaxBytes)
+            continue;
+        tid = NcmDot11StationDataTid(packet, bytes, worker->link.bssid, worker->stationMac);
+        if (tid < 0)
+            continue;
+        entry->cookie = (ULONG)(sequence % 511) + 1;
+        entry->token = UINT64_C(0x4e434d0000000000) | (sequence + 1);
+        entry->bytes = packet[0] == 0x88 ? bytes - 2 : bytes;
+        entry->request = i;
+        if (spt[entry->cookie] ||
+            NcmDpBuildStationTx(entry->descriptor, contexts->dpExtraDevice +
+                                NcmTxBatchOffset + n * NcmTxBatchStride, entry->cookie,
+                                entry->bytes, worker->wire->vdevPdevId, bank, (ULONG)tid,
+                                resources->stationPeer.astIndex, resources->stationPeer.astHash))
+            goto cancelUnpublished;
+        if (entry->bytes != bytes) {
+            RtlCopyMemory(frame, packet, 24);
+            RtlCopyMemory(frame + 24, packet + 26, bytes - 26);
+            frame[0] = 0x08;
+        } else {
+            RtlCopyMemory(frame, packet, bytes);
+        }
+        frame[1] |= 0x40;
+        ++n;
+    }
+    if (!n)
+        goto restore;
+    if (InterlockedCompareExchange(resources->removed, 0, 0) ||
+        KeReadStateEvent(&worker->stopEvent) ||
+        (worker->stopFlag && InterlockedCompareExchange(worker->stopFlag, 0, 0)))
+        goto cancelUnpublished;
+    for (i = 0; i < n; ++i) {
+        spt[entries[i].cookie] = entries[i].token;
+        RtlCopyMemory(contexts->arena + TclOffset + producer * sizeof(ULONG),
+                      entries[i].descriptor, sizeof(entries[i].descriptor));
+        producer = (producer + NcmDpTxWords) % RingWords;
+    }
+    resources->stationTxSequence += n;
+    KeMemoryBarrier();
+    tx->inFlight = TRUE;
+    WRITE_REGISTER_ULONG((PULONG)(mmio + 0x80000 + (tcl.r2 & 0x7ffff)), producer);
+    remaining = n;
+    deadline = KeQueryInterruptTime() + 500ULL * 10000;
+    do {
+        ULONG source = *tail, destination = *head;
+        int available;
+        KeMemoryBarrier();
+        if (InterlockedCompareExchange(resources->removed, 0, 0) ||
+            KeReadStateEvent(&worker->stopEvent) ||
+            (worker->stopFlag && InterlockedCompareExchange(worker->stopFlag, 0, 0))) {
+            status = STATUS_CANCELLED;
+            break;
+        }
+        available = NcmDpStationTxDistance(consumer, destination, remaining);
+        if (available < 0 || NcmDpStationTxDistance(resources->stationTxProducer, source, n) < 0) {
+            status = STATUS_DEVICE_DATA_ERROR;
+            break;
+        }
+        // Ensure TCL has consumed this batch before allowing any slot reuse.
+        if (source == producer) {
+            while (available-- > 0) {
+                const volatile ULONG *completion = (const volatile ULONG *)contexts->dpArena + consumer;
+                uint32_t result[NcmDpTxWords], kind = 0, reason = 0, peer = 0;
+                ULONG word;
+                for (word = 0; word < NcmDpTxWords; ++word)
+                    result[word] = completion[word];
+                for (i = 0; i < n; ++i)
+                    if (entries[i].bytes &&
+                        !NcmDpReadStationTxCompletion(result, entries[i].cookie, entries[i].token,
+                                                       &kind, &reason, &peer))
+                        break;
+                if (i == n) {
+                    status = STATUS_DEVICE_DATA_ERROR;
+                    goto restore;
+                }
+                frames[entries[i].request].status = reason == 0 && (kind == 3 || peer == tx->peerId)
+                    ? NDIS_STATUS_SUCCESS : NDIS_STATUS_FAILURE;
+                RtlSecureZeroMemory(batch + i * NcmTxBatchStride, entries[i].bytes);
+                spt[entries[i].cookie] = 0;
+                entries[i].bytes = 0;
+                --remaining;
+                consumer = (consumer + NcmDpTxWords) % RingWords;
+                WRITE_REGISTER_ULONG((PULONG)(mmio + 0x80000 + (wbm.r2 & 0x7ffff) + 4), consumer);
+            }
+        }
+        if (!remaining) {
+            resources->stationTxProducer = producer;
+            resources->stationTxConsumer = consumer;
+            tx->inFlight = FALSE;
+            status = STATUS_SUCCESS;
+            break;
+        }
+        status = NcmBootResourcesServiceCe1(resources, worker->stopFlag, worker->wire, NULL);
+        if (status == STATUS_SUCCESS)
+            status = NcmServiceStationReceive(worker, NULL);
+        if (status != STATUS_SUCCESS)
+            break;
+        status = STATUS_IO_TIMEOUT;
+        if (NcmWaitStationDatapath(worker, -1000, FALSE) == STATUS_SUCCESS) {
+            status = STATUS_CANCELLED;
+            break;
+        }
+    } while (KeQueryInterruptTime() < deadline);
+    for (i = 0; i < count; ++i)
+        if (frames[i].status == NDIS_STATUS_SUCCESS)
+            worker->link.datapath->record(worker->link.context, NcmStationTxCompleted);
+    worker->datapathActiveUntil = KeQueryInterruptTime() + 20ULL * 10000;
+    goto restore;
+
+cancelUnpublished:
+    for (i = 0; i < n; ++i)
+        RtlSecureZeroMemory(batch + i * NcmTxBatchStride, entries[i].bytes);
+restore:
+    if (!InterlockedCompareExchange(resources->removed, 0, 0)) {
+        WRITE_REGISTER_ULONG((PULONG)(mmio + 0x310c), original);
+        if (READ_REGISTER_ULONG((PULONG)(mmio + 0x310c)) != original) {
+            tx->inFlight = TRUE; // Stop the worker even if only BAR state is uncertain.
+            status = STATUS_DEVICE_CONFIGURATION_ERROR;
+        }
+    }
+    tx->status = status;
+}
+
 static BOOLEAN NcmMatchRuntimeEcho(PVOID context, const UCHAR *frame, ULONG bytes, UCHAR endpoint)
 {
     return NcmWmiMatchEcho(frame, bytes, endpoint, *(const uint32_t *)context) == 0;
@@ -6153,7 +6358,8 @@ static NTSTATUS NcmMaintainStationLink(NcmIpcrDiagnosticWorker *worker)
         return NcmCloseStationLink(worker, NcmStationDisassociatedUnableToMaintain, TRUE);
     tx.worker = worker;
     tx.peerId = link->peerId;
-    link->datapath->serviceTx(link->context, NcmSendHostStationFrame, &tx);
+    if (!link->authorized || !link->datapath->serviceTxBatch(link->context, NcmSendProtectedBatch, &tx))
+        link->datapath->serviceTx(link->context, NcmSendHostStationFrame, &tx);
     if (tx.inFlight) {
         (void)NcmCloseStationLink(worker, NcmStationDisassociatedUnableToMaintain, FALSE);
         return tx.status;
@@ -7080,7 +7286,7 @@ NTSTATUS NcmBootResourcesProbeWmi(NcmBootResources *resources,
     NCM_WMI_DIAG_STEP(wbmDstProbeStatus, NcmProbeDpDestinationEmpty(adapter, contexts, wire, 0));
     NCM_WMI_DIAG_STEP(idleProbeStatus, NcmProbeIdleLinks(adapter, contexts, wire));
     NCM_WMI_DIAG_STEP(reoStatusProbeStatus, NcmProbeDpDestinationEmpty(adapter, contexts, wire, 1));
-    NCM_WMI_DIAG_STEP(dpExtraStatus, NcmMhiDpExtraAllocate(contexts, 0x121000));
+    NCM_WMI_DIAG_STEP(dpExtraStatus, NcmMhiDpExtraAllocate(contexts, NcmTxBatchArenaBytes));
     wire->dpExtraDeviceLow = (ULONG)contexts->dpExtraDevice;
     wire->dpExtraBytes = contexts->dpExtraBytes;
     for (i = 0; i < RTL_NUMBER_OF(wire->commonRingStatus); ++i) {
@@ -7291,7 +7497,7 @@ NTSTATUS NcmRunBootProbe(NDIS_HANDLE adapter, PDEVICE_OBJECT pdo,
                         if (wire->idleProbeStatus == STATUS_SUCCESS &&
                             wire->reoStatusProbeStatus == STATUS_SUCCESS) {
                             ULONG ringIndex;
-                            wire->dpExtraStatus = (ULONG)NcmMhiDpExtraAllocate(contexts, 0x121000);
+                            wire->dpExtraStatus = (ULONG)NcmMhiDpExtraAllocate(contexts, NcmTxBatchArenaBytes);
                             if (wire->dpExtraStatus == STATUS_SUCCESS) {
                                 wire->dpExtraDeviceLow = (ULONG)contexts->dpExtraDevice;
                                 wire->dpExtraBytes = contexts->dpExtraBytes;

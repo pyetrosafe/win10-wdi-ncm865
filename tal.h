@@ -6,7 +6,7 @@
 #include <dot11wdi.h>
 #include "dpplan.h"
 
-enum { NcmTalStationTxSlots = 8 };
+enum { NcmTalStationTxSlots = NcmDpStationTxSlots };
 typedef struct {
     WDI_FRAME_ID id;
     ULONG bytes;
@@ -65,12 +65,14 @@ VOID
 NcmTalDeinitialize(TAL_TXRX_HANDLE tal);
 
 typedef NDIS_STATUS (*NcmTalStationSend)(PVOID context, const UCHAR *frame, ULONG bytes, ULONG exemption);
+typedef VOID (*NcmTalStationBatchSend)(PVOID context, NcmDpStationTxFrame *frames, ULONG count);
 /* The station worker owns the peer lifetime and holds receiveAccess during callbacks. */
 NDIS_STATUS NcmTalStartStation(NcmTal *tal, const UCHAR bssid[6]);
 NDIS_STATUS NcmTalStationReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes);
 NDIS_STATUS NcmTalQueueStationReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes);
 NDIS_STATUS NcmTalIndicateStationReceive(NcmTal *tal, ULONG *accepted);
 VOID NcmTalServiceStationTx(NcmTal *tal, NcmTalStationSend send, PVOID sendContext);
+BOOLEAN NcmTalServiceStationTxBatch(NcmTal *tal, NcmTalStationBatchSend send, PVOID sendContext);
 NDIS_STATUS NcmTalStopStation(NcmTal *tal);
 VOID NcmTalAuthorizeStation(NcmTal *tal);
 

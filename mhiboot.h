@@ -2,6 +2,7 @@
 #include "wdiconnect.h"
 #include "pci.h"
 #include "mhictx.h"
+#include "dpplan.h"
 #include <ntstatus.h>
 
 typedef struct NcmBootResources NcmBootResources;
@@ -672,6 +673,7 @@ NTSTATUS NcmIpcrWorkerStart(NcmBootResources *resources, volatile LONG *stopFlag
                             NcmIpcrDiagnosticWorker **result);
 typedef VOID (*NcmWmiStationComplete)(PVOID context, NTSTATUS status);
 typedef NDIS_STATUS (*NcmWmiStationSend)(PVOID context, const UCHAR *frame, ULONG bytes, ULONG exemption);
+typedef VOID (*NcmWmiStationBatchSend)(PVOID context, NcmDpStationTxFrame *frames, ULONG count);
 typedef enum { NcmStationTxCompleted, NcmStationRxReplay } NcmStationStatistic;
 typedef struct {
     NDIS_STATUS (*start)(PVOID context, const UCHAR bssid[6], const NcmWdiAssocFrames *frames);
@@ -679,6 +681,7 @@ typedef struct {
     VOID (*flushReceive)(PVOID context);
     BOOLEAN (*receiveBeacons)(PVOID context);
     VOID (*serviceTx)(PVOID context, NcmWmiStationSend send, PVOID sendContext);
+    BOOLEAN (*serviceTxBatch)(PVOID context, NcmWmiStationBatchSend send, PVOID sendContext);
     VOID (*authorize)(PVOID context);
     VOID (*record)(PVOID context, NcmStationStatistic statistic);
     NDIS_STATUS (*stop)(PVOID context);
