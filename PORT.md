@@ -1,5 +1,7 @@
 ## Estado Executivo Atual (Handoff)
 
+- **v0.100.145 em hardware:** o boot manteve o endpoint visível, mas abriu com Código 10. Um reinício do dispositivo recuperou PnP 0. Varredura, WPA2-CCMP em 802.11n no canal 8 e duas sondas HTTPS passaram. A varredura confirmou primária 5640 MHz e centro 5610 MHz, classe regulatória restrita. Os 29 testes passaram. A versão segue ativa.
+
 - **v0.100.145 selecionada para reinício:** verificar e testar o driver efetivamente carregado após o reinício, antes de qualquer instalação. Capturar `scan-vht80` para primária 5640 MHz e centro 5610 MHz e verificar a classificação regulatória. Confirmar PnP, varredura, WPA2 e HTTPS. Build WDK, catálogo assinado e 29 testes passaram.
 
 - **v0.100.144 em hardware:** Código 10 (`0xC0000001`) após o boot, com PCIe presente. Um reinício do dispositivo recuperou PnP 0. Varredura, WPA2 e duas consultas HTTPS passaram. O ponto de acesso de 5 GHz anuncia 160 MHz, o que explica a ausência do evento de 80 MHz no parser anterior.
@@ -72,11 +74,11 @@
 
 - **v0.100.131 selecionada:** após o reinício, verificar e testar a versão carregada antes de qualquer troca. Confirmar presença PCIe, varredura, WPA2 estável e HTTPS pela NCM865. A versão configura explicitamente Native Wi-Fi para TX no vdev antes da associação. Build, assinatura, catálogo e 29 testes passaram.
 
+## Handoff anterior
+
 - **v0.100.130 em hardware:** o reinício normal preservou PnP 0. A varredura e a associação passaram. A resposta final foi apresentada ao firmware com zero classes de chave instaladas e voltou a receber HTT DROP. A interface permaneceu desconectada.
 
 - **v0.100.130 selecionada:** após o reinício, verificar e testar a versão carregada antes de qualquer troca. Confirmar presença PCIe, varredura, WPA2 estável e HTTPS pela NCM865. Conferir no evento de preparação quais classes de chave estavam instaladas ao enviar a resposta final. Build, assinatura, catálogo e 29 testes passaram.
-
-## Handoff anterior
 
 - **v0.100.129 em hardware:** reinício normal com PnP 0, varredura e associação confirmadas. O firmware enviou Peer Map 2 e o perfil de transmissão confirmou busca ativa pelo índice. O primeiro envio foi aceito e as duas chaves foram confirmadas. A resposta final recebeu HTT DROP e o Windows permaneceu desconectado.
 
@@ -2341,3 +2343,5 @@ nem testado em hardware.
 O Windows confirmou a seleção diferida da v0.100.144. Após o reinício, verificar e testar o driver efetivamente carregado antes de qualquer troca. Capturar a varredura e validar WPA2 e Internet pela NCM865.
 
 **v0.100.144 e v0.100.145 — evidência em hardware e ajuste do parser:** no boot da v0.100.144, o endpoint PCIe permaneceu visível, mas o miniport retornou Código 10 (`0xC0000001`). Um único reinício do dispositivo recuperou PnP 0, seguido de varredura, WPA2-CCMP e duas consultas HTTPS vinculadas. A varredura percorreu 38 canais. A lista BSS do Windows mostrou o ponto alvo com primária de 5640 MHz e operação VHT codificada como largura 1, segmento 0 no canal 122 e segmento 1 no canal 114. Essa combinação anuncia 160 MHz contíguos, com bloco primário de 80 MHz centrado em 5610 MHz. A v0.100.145 extrai somente esse bloco primário e mantém a classificação pelas regras do firmware. O teste de regressão reproduz os centros observados. Build WDK, assinatura, catálogo e 29 testes passaram. O Windows confirmou a seleção diferida. Após o reinício, verificar e testar o driver carregado antes de qualquer troca de pacote. [API de lista BSS](https://learn.microsoft.com/en-us/windows/win32/api/wlanapi/nf-wlanapi-wlangetnetworkbsslist) · [Codificação VHT no mac80211](https://code.googlesource.com/linux/torvalds/linux/+/a35747c3107ebb8ef2749d4dabaf71c205e0d0fe/net/mac80211/util.c)
+
+**v0.100.145 — validação da política em hardware:** após reiniciar o Windows, a NCM865 estava presente com Código 10, `ProblemStatus=0xC0000001`. A métrica do miniport registra falha na abertura etapa 3, `IPCR=0xC0000185`, com QMI na etapa 4 e três respostas. A reinicialização única do dispositivo concluiu com PnP 0 e abertura etapa 6, QMI etapa 11 e 28 respostas. A varredura ETW retornou sucesso e registrou `scan-vht80 status=0x00001608 detail=0x000215ea`, que representa 5640 MHz de primária, 5610 MHz de centro e classe 2 (restrita). O formato atual do evento não discrimina radar, No-IR e uso interno. A recepção passiva do anúncio não autoriza a transmissão nessa faixa. A conexão em 2,4 GHz no canal 8 recuperou WPA2-CCMP e passou em duas consultas HTTPS pela NCM865. Os 29 testes passaram e a v0.100.145 permanece ativa. A validação de 5 GHz precisa respeitar a política de estação para canais restritos. [Processamento de regras regulatórias no Linux Wireless](https://wireless.docs.kernel.org/en/latest/en/developers/regulatory/processing_rules.html)
