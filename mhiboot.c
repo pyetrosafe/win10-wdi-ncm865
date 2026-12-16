@@ -25,7 +25,7 @@
 #include "peerassoc.h"
 #include "wmiconn.h"
 
-#define NcmBarMapLimit (64 * 1024)
+#define NcmBarMapLimit (1024 * 1024)
 #define NcmProbeWaitMs 500
 #define NcmTransferTimeoutMs 6000
 #define NcmSblTimeoutMs 6000
@@ -5623,21 +5623,15 @@ static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, U
 static NTSTATUS NcmReleaseReoEntries(NcmBootResources *resources, ULONG tailRegister,
                                      ULONG previous, ULONG cursor)
 {
-    enum { MapBytes = 0x100000 };
-    PHYSICAL_ADDRESS bar;
-    ULONGLONG length;
-    PUCHAR map;
+    PUCHAR map = resources->window.map;
     ULONG window, selected;
-    NTSTATUS status = NcmLocateBar0(resources->adapter, &bar, &length);
-    if (status != STATUS_SUCCESS)
-        return status;
-    if (length < MapBytes)
+    NTSTATUS status = STATUS_DEVICE_NOT_CONNECTED;
+    if (!map || resources->window.mapped < NcmBarMapLimit ||
+        (ULONGLONG)tailRegister + sizeof(ULONG) > resources->window.mapped)
         return STATUS_BUFFER_TOO_SMALL;
-    map = MmMapIoSpaceEx(bar, MapBytes, PAGE_READWRITE | PAGE_NOCACHE);
-    if (!map)
-        return STATUS_INSUFFICIENT_RESOURCES;
+    if (InterlockedCompareExchange(resources->removed, 0, 0))
+        return STATUS_DEVICE_REMOVED;
     window = READ_REGISTER_ULONG((PULONG)(map + 0x310c));
-    status = STATUS_DEVICE_NOT_CONNECTED;
     if (window != MAXULONG) {
         selected = (window & ~0x3fu) | 0x40000014u;
         WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), selected);
@@ -5652,7 +5646,6 @@ static NTSTATUS NcmReleaseReoEntries(NcmBootResources *resources, ULONG tailRegi
         if (!InterlockedCompareExchange(resources->removed, 0, 0))
             WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), window);
     }
-    MmUnmapIoSpace(map, MapBytes);
     return status;
 }
 
@@ -5800,14 +5793,13 @@ static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerI
            BankRegister = 0x00a4408c, BankOpenCipher = 7 << 3,
            BankCcmpCipher = 6 << 3, BankNative = 1 << 1, BankEthernet = 2 << 1,
            BankIndexLookup = 1 << 9,
-           BankStation = (1 << 11) | (1 << 14), MapBytes = 0x100000 };
+           BankStation = (1 << 11) | (1 << 14) };
     NcmBootResources *resources = worker->resources;
     NcmMhiContexts *contexts = &resources->contexts;
     NcmDpRingLocation tcl, wbm;
     const volatile ULONG *sourceTail, *destinationHead, *completion;
-    PUCHAR mmio, frame;
-    PHYSICAL_ADDRESS bar;
-    ULONGLONG length, sptOffset, token, started;
+    PUCHAR mmio = resources->window.map, frame;
+    ULONGLONG sptOffset, token, started;
     uint64_t *spt;
     uint32_t descriptor[NcmDpTxWords], result[NcmDpTxWords], kind, reason, completedPeer;
     ULONG oldWindow, window, bank, bankId = NcmDpStationTxBanks, value;
@@ -5849,18 +5841,11 @@ static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerI
     sourceTail = (const volatile ULONG *)(contexts->arena + TclRemote);
     destinationHead = (const volatile ULONG *)(contexts->dpArena + WbmRemote);
     completion = (const volatile ULONG *)(contexts->dpArena + WbmOffset) + resources->stationTxConsumer;
-    status = NcmLocateBar0(resources->adapter, &bar, &length);
-    if (status != STATUS_SUCCESS)
-        return status;
-    if (length < MapBytes)
+    if (!mmio || resources->window.mapped < NcmBarMapLimit)
         return STATUS_BUFFER_TOO_SMALL;
-    mmio = MmMapIoSpaceEx(bar, MapBytes, PAGE_READWRITE | PAGE_NOCACHE);
-    if (!mmio)
-        return STATUS_INSUFFICIENT_RESOURCES;
     oldWindow = READ_REGISTER_ULONG((PULONG)(mmio + 0x310c));
-    status = STATUS_DEVICE_NOT_CONNECTED;
     if (oldWindow == MAXULONG)
-        goto unmap;
+        return STATUS_DEVICE_NOT_CONNECTED;
     window = (oldWindow & ~0x3fu) | 0x40000014u;
     WRITE_REGISTER_ULONG((PULONG)(mmio + 0x310c), window);
     status = STATUS_DEVICE_CONFIGURATION_ERROR;
@@ -5999,8 +5984,6 @@ restore:
         if (READ_REGISTER_ULONG((PULONG)(mmio + 0x310c)) != oldWindow)
             status = STATUS_DEVICE_CONFIGURATION_ERROR;
     }
-unmap:
-    MmUnmapIoSpace(mmio, MapBytes);
     return status;
 }
 

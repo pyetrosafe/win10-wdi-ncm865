@@ -3,7 +3,7 @@ Signature   = "$Windows NT$"
 Class       = Net
 ClassGuid   = {4d36e972-e325-11ce-bfc1-08002be10318}
 Provider    = %Provider%
-DriverVer   = 12/16/2026,0.100.138.0
+DriverVer   = 12/16/2026,0.100.139.0
 CatalogFile = ncm865-diag.cat
 PnpLockdown = 1
 
