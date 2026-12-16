@@ -5505,6 +5505,7 @@ typedef struct {
     BOOLEAN inFlight;
     BOOLEAN fatal;
     BOOLEAN firmwareDiscard;
+    BOOLEAN finalDiscarded;
 } NcmStationEapolTx;
 
 static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, ULONG bytes);
@@ -5893,8 +5894,10 @@ static NTSTATUS NcmAuthorizeStationPeer(NcmIpcrDiagnosticWorker *worker)
         return STATUS_INVALID_PARAMETER;
     status = NcmWmiRuntimeCommand(worker->resources, worker->stopFlag, worker, worker->dump,
                                    worker->wire, 0x6004, command, RTL_NUMBER_OF(command), NULL);
-    if (status != STATUS_SUCCESS || worker->resources->stationPeer.unmapped)
+    if (status != STATUS_SUCCESS)
         return status;
+    if (worker->resources->stationPeer.unmapped)
+        return STATUS_NETWORK_UNREACHABLE;
     // CE consumption releases the staging memory. An echo on this endpoint
     // additionally verifies that the firmware WMI handler is responding.
     NcmWmiBuildEcho(echo, token);
@@ -5931,12 +5934,16 @@ static NDIS_STATUS NcmSendHostStationFrame(PVOID context, const UCHAR *packet, U
     sendStatus = NcmSendStationFrame(worker, tx->peerId, packet, bytes, protectedFrame,
                                       FALSE, final, (ULONG)tid, tx);
     tx->status = sendStatus;
+    tx->finalDiscarded = final && sendStatus == STATUS_NETWORK_UNREACHABLE &&
+                         tx->firmwareDiscard;
     NcmTraceWdi(NcmTraceTalSend, (ULONG)sendStatus, bytes);
     if (sendStatus == STATUS_SUCCESS)
         worker->link.datapath->record(worker->link.context, NcmStationTxCompleted);
     if (sendStatus == STATUS_SUCCESS && final && !worker->link.authorized) {
         tx->status = NcmAuthorizeStationPeer(worker);
-        worker->link.authorized = tx->status == STATUS_SUCCESS && !worker->resources->stationPeer.unmapped;
+        if (tx->status == STATUS_SUCCESS && worker->resources->stationPeer.unmapped)
+            tx->status = STATUS_NETWORK_UNREACHABLE;
+        worker->link.authorized = tx->status == STATUS_SUCCESS;
         tx->fatal = tx->status != STATUS_SUCCESS;
         if (worker->link.authorized)
             worker->link.datapath->authorize(worker->link.context);
@@ -6026,6 +6033,10 @@ static NTSTATUS NcmMaintainStationLink(NcmIpcrDiagnosticWorker *worker)
         (void)NcmCloseStationLink(worker, NcmStationDisassociatedUnableToMaintain, FALSE);
         return tx.status;
     }
+    // A matching completion reclaimed the DMA buffer. The final response
+    // was discarded, so the controlled port cannot open for this attempt.
+    if (tx.finalDiscarded)
+        return NcmCloseStationLink(worker, NcmStationDisassociatedUnableToMaintain, TRUE);
     return STATUS_SUCCESS;
 }
 
