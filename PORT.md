@@ -1,5 +1,7 @@
 ## Estado Executivo Atual (Handoff)
 
+- **v0.100.144 selecionada para reinício:** após o reinício, verificar e testar o driver carregado antes de qualquer instalação. Confirmar detecção, varredura, WPA2 e HTTPS. Capturar o evento `scan-vht80` e conferir as frequências e a classe regulatória reportada para o canal de 5 GHz.
+
 - **v0.100.144 compilada e assinada:** a varredura classifica cada bloco anunciado de 80 MHz em 5 GHz conforme os limites e as restrições informadas pelo firmware. Build WDK, catálogo e 29 testes passaram. O pacote está pronto para validar a classificação em hardware.
 
 - **v0.100.143 compilada e assinada:** a varredura agora reconhece anúncios VHT de 80 MHz em 5 GHz e registra as frequências primária e central. Build WDK, leitor ETW, catálogo e 29 testes passaram. A v0.100.142 permanece ativa. A associação de 5 GHz ainda depende da configuração do rádio e da validação da política de canal.
@@ -72,9 +74,9 @@
 
 - **v0.100.129 em hardware:** reinício normal com PnP 0, varredura e associação confirmadas. O firmware enviou Peer Map 2 e o perfil de transmissão confirmou busca ativa pelo índice. O primeiro envio foi aceito e as duas chaves foram confirmadas. A resposta final recebeu HTT DROP e o Windows permaneceu desconectado.
 
-- **v0.100.129 selecionada:** após o reinício, verificar e testar a versão carregada antes de qualquer troca. Confirmar presença PCIe, varredura, WPA2 estável e HTTPS pela NCM865. O perfil de transmissão agora habilita a busca pelo índice quando o mapa do firmware fornece o AST. Build, assinatura, catálogo e 29 testes passaram.
-
 ## Handoff anterior
+
+- **v0.100.129 selecionada:** após o reinício, verificar e testar a versão carregada antes de qualquer troca. Confirmar presença PCIe, varredura, WPA2 estável e HTTPS pela NCM865. O perfil de transmissão agora habilita a busca pelo índice quando o mapa do firmware fornece o AST. Build, assinatura, catálogo e 29 testes passaram.
 
 - **v0.100.128 em hardware:** o reinício normal preservou PnP 0. A versão encontrou a rede, associou e confirmou a instalação das duas chaves. O firmware ainda descartou a resposta final do WPA2, encerrou-se a tentativa e não houve internet verificada pela placa.
 
@@ -2331,3 +2333,5 @@ nem testado em hardware.
 **v0.100.143 — identificação de VHT80 na varredura:** o parser cruza a frequência primária reportada pelo firmware com o bloco anunciado pelo ponto de acesso e coleta os mapas de MCS de transmissão e recepção. Dados VHT ausentes, duplicados ou inconsistentes deixam o BSS visível sem classificá-lo como VHT80. O evento ETW `scan-vht80` registra apenas as frequências primária e central. Esta etapa não habilita transmissão em 5 GHz nem altera as regras de DFS. Os testes cobrem VHT80, segundo segmento, primária fora do bloco, frequência divergente, primeiro fluxo indisponível e elementos duplicados. Build WDK, leitor ETW, catálogo assinado e 29 testes passaram. O pacote de teste `build/test-0.100.143` ficou disponível localmente, com a v0.100.142 ativa. [Estruturas VHT do Linux](https://kernel.googlesource.com/pub/scm/linux/kernel/git/shuah/linux-kselftest/+/master/include/linux/ieee80211-vht.h)
 
 **v0.100.144 — política de canal para VHT80:** o diagnóstico exige uma regra do firmware que cubra os 80 MHz completos, verifica os limites da banda de 5 GHz e considera restrições nas regras sobrepostas. O evento `scan-vht80` conserva a frequência primária no primeiro campo. No segundo, os 16 bits baixos representam a frequência central em MHz e os altos identificam a classificação: 0 indisponível, 1 candidato, 2 restrito por DFS, No-IR ou uso interno. A classificação apenas orienta a avaliação do canal. As regras de transmissão e associação continuam aplicadas pelo caminho existente. Os testes cobrem limites de largura e frequência, radar, No-IR e restrições sobrepostas. Build WDK, assinatura, catálogo e os 29 testes passaram. [Formato da lista regulatória](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/ath/ath11k/wmi.h) · [Flags regulatórias do firmware](https://kernel.googlesource.com/pub/scm/linux/kernel/git/ath/ath/+/dbd94b9831bc52a1efb7ff3de841ffc3457428ce/drivers/net/wireless/ath/ath12k/wmi.h)
+
+O Windows confirmou a seleção diferida da v0.100.144. Após o reinício, verificar e testar o driver efetivamente carregado antes de qualquer troca. Capturar a varredura e validar WPA2 e Internet pela NCM865.
