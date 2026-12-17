@@ -83,7 +83,9 @@ try {
     $state = & $ReaderPath --connected $guid $Profile
     $connected = $LASTEXITCODE -eq 0
     if (!$connected) {
-        & $ReaderPath --host-wpp $guid | Where-Object { $_ -match '^(scan-result|scan-rejected)\b' } |
+        & $ReaderPath --host-wpp $guid | Where-Object {
+            $_ -match '^(scan-result|scan-rejected|scan-vht80|scan-vht80-restriction)\s'
+        } |
             ForEach-Object { Record $_ }
         $visible = @(netsh wlan show networks "interface=$($adapter.Name)" | ForEach-Object {
             if ($_ -match '^\s*SSID\s+\d+\s*:\s*(.*)$') { $Matches[1] -ieq $Profile }
