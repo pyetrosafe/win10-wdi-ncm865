@@ -80,15 +80,24 @@ int NcmParseVht80Ies(const uint8_t *ies, uint32_t bytes, uint32_t primary,
         }
         pos += n;
     }
-    if (!cap || !op || op[0] != 1)
-        return -1;
-    /* Revised contiguous 160 MHz encoding keeps the primary 80 MHz
-       center in segment 0. Only extract that block, never the wider one. */
-    if (op[2] &&
-        !((op[2] == 50 && (op[1] == 42 || op[1] == 58)) ||
-          (op[2] == 114 && (op[1] == 106 || op[1] == 122))))
+    if (!cap || !op)
         return -1;
     center = 5000 + 5u * op[1];
+    if (op[0] == 2) {
+        /* Original contiguous 160 MHz encoding gives the full-width center.
+           Select only the 80 MHz half containing the primary channel. */
+        if (op[2] || (op[1] != 50 && op[1] != 114))
+            return -1;
+        center = primary < center ? center - 40 : center + 40;
+    } else if (op[0] == 1) {
+        /* Revised contiguous 160 MHz encoding gives the primary 80 MHz center. */
+        if (op[2] &&
+            !((op[2] == 50 && (op[1] == 42 || op[1] == 58)) ||
+              (op[2] == 114 && (op[1] == 106 || op[1] == 122))))
+            return -1;
+    } else {
+        return -1;
+    }
     if (!NcmWifiVht80Primary(primary, center))
         return -1;
     rxMap = (uint16_t)(cap[4] | (cap[5] << 8));

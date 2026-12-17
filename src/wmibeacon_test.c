@@ -89,6 +89,21 @@ int main(void)
         assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && b.vht80.centerMhz == 5610);
         wide[146] = 130; /* Invalid contiguous center for this primary block. */
         assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && !b.vht80.centerMhz);
+        wide[144] = 2; /* Original contiguous 160 MHz encoding. */
+        wide[145] = 114;
+        wide[146] = 0;
+        assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && b.vht80.centerMhz == 5610);
+        put32(wide + 16, 100);
+        put32(wide + 80, 5500);
+        assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && b.vht80.centerMhz == 5530);
+        put32(wide + 16, 140);
+        put32(wide + 80, 5700);
+        assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && !b.vht80.centerMhz);
+        put32(wide + 16, 128);
+        put32(wide + 80, 5640);
+        wide[146] = 122; /* There is no second segment in this encoding. */
+        assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && !b.vht80.centerMhz);
+        wide[144] = 1;
         wide[146] = 0;
         wide[145] = 138; /* Primary does not belong to this block. */
         assert(NcmWmiParseBeacon(wide, sizeof(wide), &b) == 0 && !b.vht80.centerMhz);
