@@ -261,7 +261,7 @@ static NTSTATUS NcmProbeDpSourceEmpty(NDIS_HANDLE adapter, NcmMhiContexts *conte
     ULONG original, selected, i, ringOffset, pointerOffset, ringBytes, entryWords, *readback;
     NTSTATUS status;
 
-    C_ASSERT(TclRing + 16 * 32 <= TclPointer);
+    C_ASSERT(TclRing + NcmDpStationTxRingEntries * NcmDpTxWords * sizeof(ULONG) <= TclPointer);
     C_ASSERT(TclPointer + sizeof(ULONG) <= WbmRing);
     C_ASSERT(WbmRing + 16 * 32 <= WbmPointer);
     C_ASSERT(WbmPointer + sizeof(ULONG) <= ReoRing);
@@ -273,7 +273,7 @@ static NTSTATUS NcmProbeDpSourceEmpty(NDIS_HANDLE adapter, NcmMhiContexts *conte
     pointerOffset = which == 2 ? ReoPointer : which == 1 ? WbmPointer : TclPointer;
     readback = which == 2 ? wire->reoCmdReadback : which == 1 ? wire->wbmReadback : wire->tclReadback;
     entryWords = which == 2 ? 12 : 8;
-    ringBytes = 16 * entryWords * sizeof(ULONG);
+    ringBytes = (which == 0 ? NcmDpStationTxRingEntries : 16) * entryWords * sizeof(ULONG);
     ring = contexts->device + ringOffset;
     pointer = contexts->device + pointerOffset;
     if ((ring & 7) || (pointer & 3) || (ring >> 40) || (pointer >> 40))
@@ -368,7 +368,7 @@ static NTSTATUS NcmProbeDpDestinationEmpty(NDIS_HANDLE adapter,
     ringOffset = which ? 0x6000 : 0;
     pointerOffset = which ? 0x6800 : 0x1000;
     entryWords = which ? 28 : 8;
-    ringBytes = 16 * entryWords * sizeof(ULONG);
+    ringBytes = (which ? 16 : NcmDpStationTxRingEntries) * entryWords * sizeof(ULONG);
     ringId = which ? 21 : 128;
     readback = which ? wire->reoStatusReadback : wire->wbmDstReadback;
     if (ringOffset + ringBytes > pointerOffset ||
@@ -5894,7 +5894,7 @@ static NTSTATUS NcmSendStationFrame(NcmIpcrDiagnosticWorker *worker, ULONG peerI
                                     BOOLEAN ethernet, BOOLEAN rawExtended, ULONG tid,
                                     NcmStationEapolTx *tx)
 {
-    enum { Entries = 16, RingWords = Entries * NcmDpTxWords, FrameOffset = 0x10e000,
+    enum { RingWords = NcmDpStationTxRingEntries * NcmDpTxWords, FrameOffset = 0x10e000,
            ExtOffset = 0x10f000, TclOffset = 0x58000, TclRemote = 0x59000,
            WbmOffset = 0, WbmRemote = 0x1000,
            BankRegister = 0x00a4408c, BankOpenCipher = 7 << 3,
