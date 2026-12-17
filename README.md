@@ -71,6 +71,8 @@ try {
 
 A suíte cobre, entre outros pontos, serialização WDI/WMI, associação e RSN, descritores DMA, recuperação e remoção de dados sensíveis dos diagnósticos. A validação física confere detecção, varredura, WPA2, acesso à internet pela própria placa e desempenho.
 
+[`measure-ncm865-speedtest.ps1`](src/tools/measure-ncm865-speedtest.ps1) usa o Speedtest CLI da Ookla para medir download, upload e latência ociosa, sob download e sob upload. Informe `-ServerId` para fixar o servidor. Com `-ReferenceInterfaceIndex`, o script mede primeiro o adaptador de referência e depois a NCM865 no mesmo servidor. Cada resultado informa o índice do adaptador. O script confere o IPv4 de origem e só publica o par depois que as duas medições passam nas verificações. Use `Get-NetAdapter` para identificar o índice do tethering USB e `-SpeedtestPath` quando o executável estiver fora do `PATH`.
+
 ### Empacotamento de teste
 
 [`src/package.cmd`](src/package.cmd) reúne o binário, o INF, o firmware WLAN, os dados da placa, o microcódigo PHY e a base regulatória PCI. O modo `test` usa um certificado de desenvolvimento e escreve por padrão em `src/build/current-test/`.
