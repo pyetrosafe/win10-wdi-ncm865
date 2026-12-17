@@ -214,18 +214,19 @@ int NcmDot11BuildAssocRequest(uint8_t *out, uint32_t bytes,
                               const uint8_t bssid[6], const uint8_t sa[6],
                               uint16_t seq, uint16_t listenInterval,
                               const uint8_t *ssid, uint32_t ssidBytes,
-                              int privacy, NcmDot11AssocPhy phy, uint8_t vhtAmpduExponent)
+                              int privacy, NcmDot11AssocPhy phy, uint32_t vhtRxCapabilities)
 {
     static const uint8_t htCaps[28] = {45, 26, 0x0c, 0, 0, 0xff, 0xff};
     static const uint8_t wmmInfo[] = {221, 7, 0, 0x50, 0xf2, 2, 0, 1, 0};
     static const uint8_t ofdm[] = {0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c};
-    /* 80 MHz, long GI and MCS 0-7 on two spatial streams. */
+    /* 80 MHz and MCS 0-7 on two spatial streams. */
     static const uint8_t vhtCaps[] = {191, 12, 0, 0, 0, 0, 0xf0, 0xff, 0, 0, 0xf0, 0xff, 0, 0};
     uint32_t need, pos = NcmAssocFixedBytes, i;
 
     if (!out || !ValidUnicast(bssid) || !ValidUnicast(sa) || !ssid ||
         !ssidBytes || ssidBytes > NcmSsidMaxBytes ||
-        vhtAmpduExponent > NcmDot11VhtRxAmpduMaxExponent ||
+        (vhtRxCapabilities & ~(NcmDot11VhtSgi80 | (7u << NcmDot11VhtAmpduShift))) ||
+        (vhtRxCapabilities >> NcmDot11VhtAmpduShift) > NcmDot11VhtRxAmpduMaxExponent ||
         (phy != NcmDot11AssocErp && phy != NcmDot11AssocHt20 &&
          phy != NcmDot11AssocHt20Sgi && phy != NcmDot11AssocVht80))
         return -1;
@@ -267,10 +268,12 @@ int NcmDot11BuildAssocRequest(uint8_t *out, uint32_t bytes,
         if (phy == NcmDot11AssocHt20Sgi)
             out[htStart + 2] |= 0x20; /* IEEE HT Capabilities: short GI on 20 MHz. */
         if (phy == NcmDot11AssocVht80) {
+            uint32_t vhtStart = pos;
             out[htStart + 2] |= 2; /* allow 20/40 MHz HT within the VHT channel */
             for (i = 0; i < sizeof(vhtCaps); ++i) out[pos++] = vhtCaps[i];
-            out[pos - sizeof(vhtCaps) + 4] = (uint8_t)(vhtAmpduExponent << 7);
-            out[pos - sizeof(vhtCaps) + 5] = vhtAmpduExponent >> 1;
+            out[vhtStart + 2] = (uint8_t)vhtRxCapabilities;
+            out[vhtStart + 4] = (uint8_t)(vhtRxCapabilities >> 16);
+            out[vhtStart + 5] = (uint8_t)(vhtRxCapabilities >> 24);
         }
         for (i = 0; i < sizeof(wmmInfo); ++i) out[pos++] = wmmInfo[i];
     }

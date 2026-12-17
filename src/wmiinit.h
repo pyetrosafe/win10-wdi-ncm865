@@ -11,7 +11,7 @@ int NcmWmiBuildInit(uint32_t *out, uint32_t capacityWords,
 
 /* Checks the 802.11d offload bit in a complete WMI SERVICE_READY event. */
 int NcmWmiSupports11d(const uint8_t *frame, uint32_t bytes);
-uint8_t NcmWmiBaseVhtAmpduExponent(const uint8_t *frame, uint32_t bytes);
+uint32_t NcmWmiBaseVhtCapabilities(const uint8_t *frame, uint32_t bytes);
 
 /* Explicit status and acknowledgement checks for the diagnostic cycle. */
 enum { NcmWmiProbeStatusCount = 8, NcmWmiProbeAckCount = 4 };

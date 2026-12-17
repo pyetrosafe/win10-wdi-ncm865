@@ -5413,7 +5413,7 @@ static NTSTATUS NcmExchangeManagement(NcmIpcrDiagnosticWorker *worker, BOOLEAN a
     int length;
     NTSTATUS status;
     NcmDot11AssocPhy phy = worker->stationHt20 ? NcmDot11AssocHt20 : NcmDot11AssocErp;
-    UCHAR vhtAmpduExponent = 0;
+    ULONG vhtRxCapabilities = 0;
     if (worker->stationHt20Sgi)
         phy = NcmDot11AssocHt20Sgi;
 
@@ -5422,9 +5422,12 @@ static NTSTATUS NcmExchangeManagement(NcmIpcrDiagnosticWorker *worker, BOOLEAN a
     if (exchange.target->vht80.centerMhz)
         phy = NcmDot11AssocVht80;
     if (association && phy == NcmDot11AssocVht80) {
-        UCHAR advertised = NcmWmiBaseVhtAmpduExponent(worker->wire->wmiEvents[1],
-                                                     worker->wire->wmiEventLengths[1]);
-        vhtAmpduExponent = min(advertised, NcmDot11VhtRxAmpduMaxExponent);
+        ULONG local = NcmWmiBaseVhtCapabilities(worker->wire->wmiEvents[1],
+                                                worker->wire->wmiEventLengths[1]);
+        ULONG advertised = (local >> NcmDot11VhtAmpduShift) & 7u;
+        ULONG vhtAmpduExponent = min(advertised, NcmDot11VhtRxAmpduMaxExponent);
+        vhtRxCapabilities = (vhtAmpduExponent << NcmDot11VhtAmpduShift) |
+                            (local & NcmDot11VhtSgi80);
         NcmTraceWdi(NcmTraceStationVhtAmpdu, advertised, vhtAmpduExponent);
     }
     exchange.mac = worker->stationMac;
@@ -5439,7 +5442,7 @@ static NTSTATUS NcmExchangeManagement(NcmIpcrDiagnosticWorker *worker, BOOLEAN a
     length = association
         ? NcmDot11BuildAssocRequest(frame, FrameCapacity, exchange.target->bssid,
                                    exchange.mac, sequence, NcmStationListenInterval, exchange.target->ssid,
-                                   exchange.target->ssidBytes, 1, phy, vhtAmpduExponent)
+                                   exchange.target->ssidBytes, 1, phy, vhtRxCapabilities)
         : NcmDot11BuildAuthOpen(frame, FrameCapacity, exchange.target->bssid,
                                exchange.mac, sequence);
     if (length < 0 ||
@@ -5667,12 +5670,19 @@ static NTSTATUS NcmConfirmStationPeer(NcmIpcrDiagnosticWorker *worker,
         peer.ht20Sgi = worker->stationHt20Sgi && rates->ht20Sgi;
     }
     if (worker->stationTarget.vht80.centerMhz) {
+        ULONG local = NcmWmiBaseVhtCapabilities(worker->wire->wmiEvents[1],
+                                                worker->wire->wmiEventLengths[1]);
         if (!rates->vhtPresent)
             return STATUS_NOT_SUPPORTED;
         peer.vht80 = TRUE;
         peer.vhtRxMcsMap = rates->vhtRxMcsMap;
         peer.vhtTxMcsMap = rates->vhtTxMcsMap;
         peer.vhtCapabilities = rates->vhtCapabilities;
+        if (!(local & NcmDot11VhtSgi80))
+            peer.vhtCapabilities &= ~NcmDot11VhtSgi80;
+        NcmTraceWdi(NcmTraceStationVhtSgi80, (local & NcmDot11VhtSgi80 ? 1u : 0u) |
+                    (rates->vhtCapabilities & NcmDot11VhtSgi80 ? 2u : 0u),
+                    !!(peer.vhtCapabilities & NcmDot11VhtSgi80));
     }
     RtlCopyMemory(peer.rates, rates->rates, sizeof(rates->rates));
     if (NcmWmiBuildPeerAssoc(command, RTL_NUMBER_OF(command), &words, &peer))

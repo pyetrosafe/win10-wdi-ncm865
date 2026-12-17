@@ -6,7 +6,7 @@ static uint32_t NcmInitLe32(const uint8_t *p)
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-uint8_t NcmWmiBaseVhtAmpduExponent(const uint8_t *frame, uint32_t bytes)
+uint32_t NcmWmiBaseVhtCapabilities(const uint8_t *frame, uint32_t bytes)
 {
     enum { ReadyTlv = 0x00200080, ReadyTlvEnd = 144, VhtCapsOffset = 60 };
     uint32_t payload, trailer;
@@ -19,7 +19,7 @@ uint8_t NcmWmiBaseVhtAmpduExponent(const uint8_t *frame, uint32_t bytes)
     trailer = (frame[1] & 2) ? frame[4] : 0;
     if (payload > bytes - 8 || payload < ReadyTlvEnd - 8 + trailer)
         return 0;
-    return (uint8_t)((NcmInitLe32(frame + VhtCapsOffset) >> 23) & 7);
+    return NcmInitLe32(frame + VhtCapsOffset);
 }
 
 int NcmWmiSupports11d(const uint8_t *frame, uint32_t bytes)
