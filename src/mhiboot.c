@@ -5136,7 +5136,6 @@ struct NcmIpcrDiagnosticWorker {
     PKEVENT stationTxReady;  // Borrowed synchronization event owned by the adapter.
     PEX_TIMER datapathTimer;
     ULONGLONG datapathActiveUntil;
-    ULONGLONG stationTxNotBefore;
     KEVENT resourcesReleased;
     HANDLE thread;
     NTSTATUS status;
@@ -6167,7 +6166,7 @@ static VOID NcmSendProtectedBatch(PVOID context, NcmDpStationTxFrame *frames, UL
     PUCHAR mmio = resources->window.map, batch;
     const volatile ULONG *tail, *head;
     uint64_t *spt, sptOffset, deadline;
-    ULONG original, selected, bank = NcmDpStationTxBanks, i, n = 0, remaining, publishedBytes = 0;
+    ULONG original, selected, bank = NcmDpStationTxBanks, i, n = 0, remaining;
     ULONG producer = resources->stationTxProducer, consumer = resources->stationTxConsumer;
     ULONG config = NativeCcmpStation | (resources->stationPeer.hasAst ? 1u << 9 : 0);
     NTSTATUS status = STATUS_DEVICE_CONFIGURATION_ERROR;
@@ -6248,7 +6247,6 @@ static VOID NcmSendProtectedBatch(PVOID context, NcmDpStationTxFrame *frames, UL
             RtlCopyMemory(frame, packet, bytes);
         }
         frame[1] |= 0x40;
-        publishedBytes += entry->bytes;
         ++n;
     }
     if (!n)
@@ -6266,12 +6264,6 @@ static VOID NcmSendProtectedBatch(PVOID context, NcmDpStationTxFrame *frames, UL
     resources->stationTxSequence += n;
     KeMemoryBarrier();
     tx->inFlight = TRUE;
-    {
-        ULONGLONG qpc;
-        // Diagnostic cap: 160 Mbit/s is two bytes per 100 ns.
-        worker->stationTxNotBefore = KeQueryInterruptTimePrecise(&qpc) +
-                                     (publishedBytes + 1u) / 2u;
-    }
     WRITE_REGISTER_ULONG((PULONG)(mmio + 0x80000 + (tcl.r2 & 0x7ffff)), producer);
     remaining = n;
     deadline = KeQueryInterruptTime() + 500ULL * 10000;
@@ -6511,11 +6503,8 @@ static NTSTATUS NcmMaintainStationLink(NcmIpcrDiagnosticWorker *worker)
         return NcmCloseStationLink(worker, NcmStationDisassociatedUnableToMaintain, TRUE);
     tx.worker = worker;
     tx.peerId = link->peerId;
-    if (link->authorized) {
+    if (link->authorized)
         started = KeQueryInterruptTimePrecise(&qpc);
-        if (started < worker->stationTxNotBefore)
-            return STATUS_SUCCESS;
-    }
     if (!link->authorized || !link->datapath->serviceTxBatch(link->context, NcmSendProtectedBatch, &tx))
         link->datapath->serviceTx(link->context, NcmSendHostStationFrame, &tx);
     if (link->authorized && worker->resources->stationTxSequence != sequence) {
@@ -7187,7 +7176,6 @@ static VOID NcmIpcrDiagnosticThread(PVOID context)
     interval.QuadPart = -10000; // 1 ms, or sooner when stopEvent is signaled.
     for (;;) {
         ULONG received;
-        ULONGLONG now, qpc;
         if (KeReadStateEvent(&worker->stopEvent)) {
             status = STATUS_SUCCESS;
             break;
@@ -7230,12 +7218,7 @@ static VOID NcmIpcrDiagnosticThread(PVOID context)
         // rings immediately, after giving control work and TX their turn.
         if (worker->link.authorized && received == NcmStationRxBatch)
             continue;
-        now = worker->link.authorized ? KeQueryInterruptTimePrecise(&qpc) : 0;
-        if (worker->link.authorized && now < worker->stationTxNotBefore) {
-            // Keep servicing RX while a pending TX notification waits its turn.
-            const LONGLONG dueTime = -(LONGLONG)min(worker->stationTxNotBefore - now, 2000ULL);
-            status = NcmWaitStationDatapath(worker, dueTime, FALSE);
-        } else if (worker->link.authorized && now < worker->datapathActiveUntil) {
+        if (worker->link.authorized && KeQueryInterruptTime() < worker->datapathActiveUntil) {
             // Poll after 200 us when this pass received data, and back off
             // to 500 us when an active pass finds the rings empty.
             const LONGLONG dueTime = received ? -2000 : -5000;
