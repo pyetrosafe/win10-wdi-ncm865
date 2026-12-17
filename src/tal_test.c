@@ -122,17 +122,22 @@ static VOID TestFreeMetadata(NDIS_HANDLE path, PWDI_FRAME_METADATA metadata)
         assert(receiveBuffer[i] == 0);
 }
 
+static BOOLEAN deferReceiveReturn;
+
 static VOID TestIndicate(NDIS_HANDLE path, WDI_RX_INDICATION_LEVEL level, WDI_PEER_ID peer,
                          WDI_EXTENDED_TID tid, PNDIS_RECEIVE_THROTTLE_PARAMETERS throttle,
                          NDIS_STATUS *status)
 {
     PNET_BUFFER_LIST nbl;
-    assert(path == expectedPath && level == WDI_RX_INDICATION_PASSIVE_WITH_LOW_RESOURCES);
+    assert(path == expectedPath);
+    assert(level == (deferReceiveReturn ? WDI_RX_INDICATION_PASSIVE :
+                    WDI_RX_INDICATION_PASSIVE_WITH_LOW_RESOURCES));
     assert(peerActive && peerReady && peer == 1 && tid == WDI_EXT_TID_UNKNOWN && !throttle);
     if (!withholdReceive) {
         currentHandlers->RxGetMpdusHandler(&storage, peer, tid, &nbl);
         assert(nbl == &receiveNbl && receiveBuffer[0] == 0x08 && receiveBuffer[1] == 0x02);
-        currentHandlers->RxReturnFramesHandler(&storage, nbl);
+        if (!deferReceiveReturn)
+            currentHandlers->RxReturnFramesHandler(&storage, nbl);
     }
     if (submitTx) {
         NDIS_STATUS admit;
@@ -473,8 +478,13 @@ int main(void)
         TestPeerReady(&storage, testPeer);
         assert(NcmTalQueueStationReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_SUCCESS);
         assert(receiveAllocated && storage.receiveTail == &receiveNbl && storage.receiveCount == 1);
+        deferReceiveReturn = TRUE;
         assert(NcmTalIndicateStationReceive(tal, &accepted) == NDIS_STATUS_SUCCESS);
-        assert(accepted == 1 && !receiveAllocated && !storage.receiveTail && !storage.receiveCount);
+        deferReceiveReturn = FALSE;
+        assert(accepted == 1 && receiveAllocated && rundownReferences == 1 &&
+               !storage.receiveTail && !storage.receiveCount);
+        handlers.RxReturnFramesHandler(tal, &receiveNbl);
+        assert(!receiveAllocated && !rundownReferences);
         assert(NcmTalQueueStationReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_SUCCESS);
     }
     assert(NcmTalStopStation(tal) == NDIS_STATUS_SUCCESS);

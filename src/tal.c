@@ -148,7 +148,8 @@ releaseAccess:
     return status;
 }
 
-NDIS_STATUS NcmTalIndicateStationReceive(NcmTal *tal, ULONG *accepted)
+static NDIS_STATUS NcmIndicateStationReceive(NcmTal *tal, WDI_RX_INDICATION_LEVEL level,
+                                            ULONG *accepted)
 {
     PNET_BUFFER_LIST pending;
     NDIS_STATUS status = NDIS_STATUS_NOT_ACCEPTED;
@@ -174,8 +175,7 @@ NDIS_STATUS NcmTalIndicateStationReceive(NcmTal *tal, ULONG *accepted)
     KeReleaseSpinLock(&tal->receiveLock, irql);
 
     tal->api->RxInorderDataIndication(tal->dataPathHandle,
-        WDI_RX_INDICATION_PASSIVE_WITH_LOW_RESOURCES, NcmTalStationPeer,
-        WDI_EXT_TID_UNKNOWN, NULL, &status);
+        level, NcmTalStationPeer, WDI_EXT_TID_UNKNOWN, NULL, &status);
     KeAcquireSpinLock(&tal->receiveLock, &irql);
     if (status == NDIS_STATUS_PAUSED && resumes == tal->receiveResumes)
         tal->receivePaused = TRUE;
@@ -189,10 +189,17 @@ NDIS_STATUS NcmTalIndicateStationReceive(NcmTal *tal, ULONG *accepted)
     return status;
 }
 
+NDIS_STATUS NcmTalIndicateStationReceive(NcmTal *tal, ULONG *accepted)
+{
+    return NcmIndicateStationReceive(tal, WDI_RX_INDICATION_PASSIVE, accepted);
+}
+
 NDIS_STATUS NcmTalStationReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes)
 {
     NDIS_STATUS status = NcmTalQueueStationReceive(tal, frame, bytes);
-    return status == NDIS_STATUS_SUCCESS ? NcmTalIndicateStationReceive(tal, NULL) : status;
+    if (status != NDIS_STATUS_SUCCESS)
+        return status;
+    return NcmIndicateStationReceive(tal, WDI_RX_INDICATION_PASSIVE_WITH_LOW_RESOURCES, NULL);
 }
 
 NDIS_STATUS NcmTalStartStation(NcmTal *tal, const UCHAR bssid[6])
