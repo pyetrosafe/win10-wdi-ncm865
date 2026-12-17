@@ -34,6 +34,17 @@ static int NcmWmiIsAlpha2(uint32_t code)
     return first >= 'A' && first <= 'Z' && second >= 'A' && second <= 'Z';
 }
 
+int NcmWmiBuildCurrentCountry(uint32_t out[NcmWmiCurrentCountryWords],
+                               uint32_t pdev, uint32_t country)
+{
+    if (!out || pdev > 0xffff || !NcmWmiIsAlpha2(country))
+        return -1;
+    out[0] = 0x025f0008;
+    out[1] = pdev;
+    out[2] = country;
+    return 0;
+}
+
 uint32_t NcmWmi11dCountry(const uint8_t *frame, uint32_t bytes, uint8_t endpoint)
 {
     uint32_t payload, trailer, code;
@@ -163,6 +174,15 @@ int NcmWmiRegAllows(const uint8_t *frame, uint32_t bytes, uint32_t freq,
                     uint32_t *power)
 {
     return NcmWmiFindRegRule(frame, bytes, freq, 20, NcmRegDisabled, power, 0, 0);
+}
+
+int NcmWmiMatchesRegionalRules(const uint8_t *frame, uint32_t bytes, uint32_t country)
+{
+    uint32_t power, flags;
+    /* A matching header alone is insufficient: require a complete TLV walk
+       and a rule covering the first 2.4 GHz channel of a station domain. */
+    return NcmWmiIsAlpha2(country) && NcmWmiRegDomain(frame, bytes) == country &&
+        NcmWmiFindRegRule(frame, bytes, 2412, 20, 0, &power, 0, &flags) == 0;
 }
 
 int NcmWmiRegAllowsStaTx(const uint8_t *frame, uint32_t bytes, uint32_t freq,

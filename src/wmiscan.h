@@ -14,9 +14,12 @@ typedef struct {
     uint32_t radar;
 } NcmScanChannel;
 enum { NcmScanStarted = 1, NcmScanCompleted = 2, NcmScanStartFailed = 0x40 };
-enum { NcmWmi11dStartCmd = 0x3a002, NcmWmi11dStopCmd = 0x3a003,
+enum { NcmWmiCurrentCountryCmd = 0x3a001, NcmWmiCurrentCountryWords = 3,
+       NcmWmi11dStartCmd = 0x3a002, NcmWmi11dStopCmd = 0x3a003,
        NcmWmi11dStartWords = 4, NcmWmi11dStopWords = 2 };
 
+int NcmWmiBuildCurrentCountry(uint32_t out[NcmWmiCurrentCountryWords],
+                               uint32_t pdev, uint32_t country);
 void NcmWmiBuild11dStart(uint32_t out[NcmWmi11dStartWords], uint32_t vdev);
 void NcmWmiBuild11dStop(uint32_t out[NcmWmi11dStopWords], uint32_t vdev);
 /* Reports an uppercase alpha-2 discovery result, or zero for other events. */
@@ -37,6 +40,7 @@ int NcmWmiRegAllowsStaTx(const uint8_t *frame, uint32_t bytes, uint32_t freq,
                          uint32_t *power);
 /* Returns only the two-letter regulatory domain or the firmware's world code. */
 uint32_t NcmWmiRegDomain(const uint8_t *frame, uint32_t bytes);
+int NcmWmiMatchesRegionalRules(const uint8_t *frame, uint32_t bytes, uint32_t country);
 typedef enum {
     NcmVht80Unavailable, NcmVht80Candidate, NcmVht80Restricted
 } NcmVht80Policy;

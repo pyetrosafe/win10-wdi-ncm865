@@ -84,7 +84,7 @@ try {
     $connected = $LASTEXITCODE -eq 0
     if (!$connected) {
         & $ReaderPath --host-wpp $guid | Where-Object {
-            $_ -match '^(scan-result|scan-rejected|scan-reg-domain|scan-vht80|scan-vht80-restriction|scan-vht80-policy|scan-11d-probe|scan-11d-stop|scan-11d-last)\s'
+            $_ -match '^(scan-result|scan-rejected|scan-reg-domain|scan-vht80|scan-vht80-restriction|scan-vht80-policy|scan-11d-probe|scan-11d-stop|scan-11d-last|scan-region-reply|scan-region-country|scan-region-vht80)\s'
         } |
             ForEach-Object { Record $_ }
         $visible = @(netsh wlan show networks "interface=$($adapter.Name)" | ForEach-Object {

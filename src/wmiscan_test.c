@@ -5,12 +5,17 @@
 static void Test11dDiscovery(void)
 {
     uint32_t start[NcmWmi11dStartWords], stop[NcmWmi11dStopWords];
+    uint32_t current[NcmWmiCurrentCountryWords];
     uint32_t country[] = {0x000c0002, 0, 0x3a002, 0x02640004, 0x5242, 0};
     const uint8_t *bytes = (const uint8_t *)country;
     NcmWmiBuild11dStart(start, 7);
     NcmWmiBuild11dStop(stop, 7);
     assert(start[0] == 0x0262000c && start[1] == 7 && start[2] == 600000 && !start[3]);
     assert(stop[0] == 0x02630004 && stop[1] == 7);
+    assert(NcmWmiBuildCurrentCountry(current, 1, 0x5242) == 0);
+    assert(current[0] == 0x025f0008 && current[1] == 1 && current[2] == 0x5242);
+    assert(NcmWmiBuildCurrentCountry(current, 1, 0x3030) != 0);
+    assert(NcmWmiBuildCurrentCountry(current, 1, 0x524232) != 0);
     assert(NcmWmi11dCountry(bytes, 20, 2) == 0x5242);
     assert(!NcmWmi11dCountry(bytes, 19, 2));
     assert(!NcmWmi11dCountry(bytes, 20, 1));
@@ -67,6 +72,12 @@ static void TestVht80Policy(void)
     assert(!NcmWmiRegDomain(bytes, sizeof(event)));
     event[6] = 0x5242;
     assert(NcmWmiRegDomain(bytes, sizeof(event)) == 0x5242);
+    assert(!NcmWmiMatchesRegionalRules(bytes, sizeof(event), 0x5242));
+    event[20] = (2482u << 16) | 2402;
+    assert(NcmWmiMatchesRegionalRules(bytes, sizeof(event), 0x5242));
+    assert(!NcmWmiMatchesRegionalRules(bytes, sizeof(event) - 1, 0x5242));
+    assert(!NcmWmiMatchesRegionalRules(bytes, sizeof(event), 0x5355));
+    event[20] = (5250u << 16) | 5170;
     event[6] = 0x3030;
     assert(NcmWmiVht80Policy(bytes, sizeof(event), 5180, 5210, &power, &restrictions) == NcmVht80Candidate);
     assert(power == 20);

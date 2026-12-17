@@ -5136,6 +5136,12 @@ struct NcmIpcrDiagnosticWorker {
     BOOLEAN station11dAttempted;
     ULONG station11dStatus;
     uint32_t station11dCountry;
+    ULONG stationRegionalStatus;
+    ULONG stationRegionalEvent;
+    ULONG stationRegionalTag;
+    BOOLEAN stationRegionalAttempted;
+    BOOLEAN stationRegionalReceived;
+    uint32_t stationRegionalPolicies[NcmWifiVht80CenterCount];
     uint32_t stationHt20Sgi;
     NcmWmiStationComplete stationComplete;
     const NcmWmiStationDatapath *stationDatapath;
@@ -5205,7 +5211,7 @@ static NTSTATUS NcmWmiRuntimeCommand(NcmBootResources *resources,
     BOOLEAN bufferInFlight = FALSE;
     ULONGLONG countryDeadline = 0;
 
-    if (vdevStart || peerDelete)
+    if (vdevStart || peerDelete || command == NcmWmiCurrentCountryCmd)
         timeoutMs = 3000;
     deadline = KeQueryInterruptTime() + (ULONGLONG)timeoutMs * 10000;
     if (!endpoint || !resources->contexts.arena ||
@@ -6855,6 +6861,63 @@ static NTSTATUS NcmStopStation11d(NcmIpcrDiagnosticWorker *worker)
     return status;
 }
 
+static BOOLEAN NcmMatchStationRegionalRules(PVOID context, const UCHAR *frame,
+                                             ULONG bytes, UCHAR endpoint)
+{
+    NcmIpcrDiagnosticWorker *worker = context;
+    uint32_t event = NcmReadLe32(frame + 8) & 0xffffffu, i;
+    UNREFERENCED_PARAMETER(endpoint);
+    if (event != 0x3a001 && event != 0x3a003)
+        return FALSE;
+    worker->stationRegionalEvent = event;
+    worker->stationRegionalTag = NcmReadLe32(frame + 12);
+    if (!NcmWmiMatchesRegionalRules(frame, bytes, worker->station11dCountry))
+        return FALSE;
+    for (i = 0; i < NcmWifiVht80CenterCount; ++i) {
+        uint32_t center = NcmWifiVht80Center(i), flags;
+        NcmVht80Policy policy = NcmWmiVht80Policy(frame, bytes, center - 30,
+                                                 center, NULL, &flags);
+        worker->stationRegionalPolicies[i] = ((ULONG)policy << 16) | flags;
+    }
+    worker->stationRegionalReceived = TRUE;
+    return TRUE;
+}
+
+static VOID NcmTraceStationRegionalRules(const NcmIpcrDiagnosticWorker *worker)
+{
+    uint32_t i;
+    if (worker->stationRegionalEvent)
+        NcmTraceWdi(NcmTraceScanRegionalReply, worker->stationRegionalEvent,
+                    worker->stationRegionalTag);
+    NcmTraceWdi(NcmTraceScanRegionalCountry, worker->stationRegionalStatus,
+                worker->stationRegionalReceived ? worker->station11dCountry : 0);
+    if (worker->stationRegionalReceived)
+        for (i = 0; i < NcmWifiVht80CenterCount; ++i)
+            NcmTraceWdi(NcmTraceScanRegionalVht80, NcmWifiVht80Center(i),
+                       worker->stationRegionalPolicies[i]);
+}
+
+static NTSTATUS NcmProbeStationRegionalRules(NcmIpcrDiagnosticWorker *worker)
+{
+    uint32_t command[NcmWmiCurrentCountryWords];
+    NcmWmiRuntimeReply reply = {0};
+    NTSTATUS status;
+    if (worker->stationRegionalAttempted ||
+        InterlockedCompareExchange(&worker->scanCancelRequested, 0, 0) ||
+        NcmWmiBuildCurrentCountry(command, worker->wire->vdevPdevId, worker->station11dCountry))
+        return STATUS_SUCCESS;
+
+    worker->stationRegionalAttempted = TRUE;
+    reply.match = NcmMatchStationRegionalRules;
+    reply.context = worker;
+    status = NcmWmiRuntimeCommand(worker->resources, worker->stopFlag, worker, worker->dump,
+                                  worker->wire, NcmWmiCurrentCountryCmd, command,
+                                  RTL_NUMBER_OF(command), &reply);
+    worker->stationRegionalStatus = (ULONG)status;
+    NcmTraceStationRegionalRules(worker);
+    return status == STATUS_IO_TIMEOUT && reply.transferComplete ? STATUS_SUCCESS : status;
+}
+
 static NTSTATUS NcmConfigureRuntimeScan(NcmIpcrDiagnosticWorker *worker)
 {
     NcmBootResources *resources = worker->resources;
@@ -6945,6 +7008,8 @@ static NTSTATUS NcmIpcrWorkerServiceStation(NcmIpcrDiagnosticWorker *worker)
         NcmTraceWdi(NcmTraceScanRegDomain, domain, (ULONG)supports11d);
         if (worker->station11dAttempted)
             NcmTraceWdi(NcmTraceScan11dLast, worker->station11dStatus, worker->station11dCountry);
+        if (worker->stationRegionalAttempted)
+            NcmTraceStationRegionalRules(worker);
         for (i = 0; i < NcmWifiVht80CenterCount; ++i) {
             uint32_t center = NcmWifiVht80Center(i), flags;
             NcmVht80Policy policy = NcmWmiVht80Policy(rules, rulesBytes, center - 30,
@@ -6981,6 +7046,13 @@ static NTSTATUS NcmIpcrWorkerServiceStation(NcmIpcrDiagnosticWorker *worker)
                     NcmIpcrWorkerCompleteStation(worker, stopStatus, TRUE);
                     return stopStatus;
                 }
+            }
+        }
+        if (status == STATUS_SUCCESS || status == STATUS_UNSUCCESSFUL) {
+            NTSTATUS regionalStatus = NcmProbeStationRegionalRules(worker);
+            if (regionalStatus != STATUS_SUCCESS) {
+                NcmIpcrWorkerCompleteStation(worker, regionalStatus, TRUE);
+                return regionalStatus;
             }
         }
     } else {
