@@ -142,7 +142,9 @@ static int NcmWmiFindRegRule(const uint8_t *frame, uint32_t bytes, uint32_t freq
                     if (overlapFlags && freq - half < (range >> 16) &&
                         freq + half > (range & 0xffff)) {
                         uint32_t rulePower = (bw >> 16) & 0xff;
-                        overlap |= flags | ((bw & 0xffff) < width ? NcmRegNo80Mhz : 0);
+                        overlap |= flags;
+                        if ((bw & 0xffff) < width)
+                            overlap |= width == 20 ? NcmRegNo20Mhz : NcmRegNo80Mhz;
                         if (rulePower < limit)
                             limit = rulePower;
                     }
@@ -188,11 +190,14 @@ int NcmWmiMatchesRegionalRules(const uint8_t *frame, uint32_t bytes, uint32_t co
 int NcmWmiRegAllowsStaTx(const uint8_t *frame, uint32_t bytes, uint32_t freq,
                          uint32_t *power)
 {
-    if (freq < 2412 || freq > 2462 || (freq - 2412) % 5)
+    uint32_t flags, limit;
+    if (!power || freq < 2412 || freq > 2462 || (freq - 2412) % 5 ||
+        NcmWmiFindRegRule(frame, bytes, freq, 20, 0, &limit, 0, &flags) ||
+        (flags & (NcmRegDisabled | NcmRegNoIr | NcmRegRadar | NcmRegNoOfdm |
+                  NcmRegIndoorOnly | NcmRegNo20Mhz)))
         return -1;
-    return NcmWmiFindRegRule(frame, bytes, freq, 20,
-                             NcmRegDisabled | NcmRegNoIr | NcmRegRadar | NcmRegNoOfdm |
-                             NcmRegIndoorOnly | NcmRegNo20Mhz, power, 0, 0);
+    *power = limit;
+    return 0;
 }
 
 NcmVht80Policy NcmWmiVht80Policy(const uint8_t *frame, uint32_t bytes,

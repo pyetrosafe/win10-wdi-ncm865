@@ -4533,6 +4533,8 @@ struct NcmBootResources {
     BOOLEAN httStatsInvalid;
     ULONG wmiRuntimeTail;
     NcmScanChannel scanChannels[NcmScanMaxChannels];
+    ULONG stationRulesBytes;
+    UCHAR stationRules[sizeof(((NcmQmiWireEvidence *)0)->postInitEvents[2])];
     ULONG scanChannelCount;
     ULONG stationTxProducer;
     ULONG stationTxConsumer;
@@ -4544,6 +4546,17 @@ struct NcmBootResources {
     ULONG rxConsumer[NcmReoDestinationRings];
     UCHAR stationRxFrame[NcmRxBufferBytes + 18]; // 802.3 to three-address 802.11 + SNAP
 };
+
+static const UCHAR *NcmStationRules(const NcmBootResources *resources,
+                                    const NcmQmiWireEvidence *wire, ULONG *bytes)
+{
+    if (resources->stationRulesBytes) {
+        *bytes = resources->stationRulesBytes;
+        return resources->stationRules;
+    }
+    *bytes = wire->postInitEventLengths[2];
+    return wire->postInitEvents[2];
+}
 
 static ULONG NcmCe2HoldMs(const NcmBootResources *resources)
 {
@@ -5075,8 +5088,10 @@ static NTSTATUS NcmBootResourcesServiceCe2(NcmBootResources *resources,
             if (!NcmWmiParseBeacon(frame, bytes, &beacon)) {
                 if (beacon.vht80.centerMhz) {
                     uint32_t restrictions;
-                    NcmVht80Policy policy = NcmWmiVht80Policy(wire->postInitEvents[2],
-                        wire->postInitEventLengths[2], beacon.frequency,
+                    ULONG rulesBytes;
+                    const UCHAR *rules = NcmStationRules(resources, wire, &rulesBytes);
+                    NcmVht80Policy policy = NcmWmiVht80Policy(rules,
+                        rulesBytes, beacon.frequency,
                         beacon.vht80.centerMhz, NULL, &restrictions);
                     NcmTraceWdi(NcmTraceScanVht80, beacon.frequency,
                                 ((ULONG)policy << 16) | beacon.vht80.centerMhz);
@@ -5141,6 +5156,7 @@ struct NcmIpcrDiagnosticWorker {
     ULONG stationRegionalTag;
     BOOLEAN stationRegionalAttempted;
     BOOLEAN stationRegionalReceived;
+    ULONG stationRegionalBytes;
     uint32_t stationRegionalPolicies[NcmWifiVht80CenterCount];
     uint32_t stationHt20Sgi;
     NcmWmiStationComplete stationComplete;
@@ -5163,6 +5179,24 @@ struct NcmIpcrDiagnosticWorker {
     NcmWdiStationTarget stationTarget;
     NcmStationAttempt *stationAttempt;
 };
+
+ULONG NcmIpcrWorkerCopyStationRules(NcmIpcrDiagnosticWorker *worker, UCHAR *buffer,
+                                    ULONG capacity)
+{
+    ULONG bytes;
+    KIRQL irql;
+    const UCHAR *rules;
+    if (!worker || !buffer)
+        return 0;
+    KeAcquireSpinLock(&worker->stationLock, &irql);
+    rules = NcmStationRules(worker->resources, worker->wire, &bytes);
+    if (bytes > capacity || bytes > sizeof(worker->resources->stationRules))
+        bytes = 0;
+    if (bytes)
+        RtlCopyMemory(buffer, rules, bytes);
+    KeReleaseSpinLock(&worker->stationLock, irql);
+    return bytes;
+}
 
 // The worker owns this timer and uses it only for authorized traffic.
 // Ordinary relative waits can round a short delay up to a system clock tick.
@@ -6625,7 +6659,8 @@ static NTSTATUS NcmAssociateStation(NcmIpcrDiagnosticWorker *worker)
     NcmWmiRuntimeReply createReply = {0};
     NcmWmiRuntimeReply startReply = {0};
     NcmDot11AssocRates rates = {0};
-    ULONG initialRx[NcmReoDestinationRings], ring;
+    ULONG initialRx[NcmReoDestinationRings], ring, rulesBytes;
+    const UCHAR *rules = NcmStationRules(resources, wire, &rulesBytes);
     NTSTATUS status;
 
     attempt->stage = 1;
@@ -6634,7 +6669,7 @@ static NTSTATUS NcmAssociateStation(NcmIpcrDiagnosticWorker *worker)
     RtlZeroMemory(&resources->stationPeer, sizeof(resources->stationPeer));
     if (!resources->ce1ServiceReady ||
         NcmWmiBuildStaVdevStart(start, NcmWmiVdevStartWords,
-                                 wire->postInitEvents[2], wire->postInitEventLengths[2],
+                                 rules, rulesBytes,
                                  target->frequency, target->vht80.centerMhz,
                                  target->beaconInterval, 1, 2) ||
         NcmWmiBuildPeerCreate(create, RTL_NUMBER_OF(create), target->bssid)) {
@@ -6871,7 +6906,8 @@ static BOOLEAN NcmMatchStationRegionalRules(PVOID context, const UCHAR *frame,
         return FALSE;
     worker->stationRegionalEvent = event;
     worker->stationRegionalTag = NcmReadLe32(frame + 12);
-    if (!NcmWmiMatchesRegionalRules(frame, bytes, worker->station11dCountry))
+    if (worker->stationRegionalReceived || bytes > sizeof(worker->resources->stationRules) ||
+        !NcmWmiMatchesRegionalRules(frame, bytes, worker->station11dCountry))
         return FALSE;
     for (i = 0; i < NcmWifiVht80CenterCount; ++i) {
         uint32_t center = NcmWifiVht80Center(i), flags;
@@ -6879,6 +6915,8 @@ static BOOLEAN NcmMatchStationRegionalRules(PVOID context, const UCHAR *frame,
                                                  center, NULL, &flags);
         worker->stationRegionalPolicies[i] = ((ULONG)policy << 16) | flags;
     }
+    RtlCopyMemory(worker->resources->stationRules, frame, bytes);
+    worker->stationRegionalBytes = bytes;
     worker->stationRegionalReceived = TRUE;
     return TRUE;
 }
@@ -6914,6 +6952,13 @@ static NTSTATUS NcmProbeStationRegionalRules(NcmIpcrDiagnosticWorker *worker)
                                   worker->wire, NcmWmiCurrentCountryCmd, command,
                                   RTL_NUMBER_OF(command), &reply);
     worker->stationRegionalStatus = (ULONG)status;
+    if (status == STATUS_SUCCESS && worker->stationRegionalReceived) {
+        KIRQL irql;
+        KeAcquireSpinLock(&worker->stationLock, &irql);
+        worker->resources->stationRulesBytes = worker->stationRegionalBytes;
+        KeReleaseSpinLock(&worker->stationLock, irql);
+        worker->resources->scanChannelCount = 0;
+    }
     NcmTraceStationRegionalRules(worker);
     return status == STATUS_IO_TIMEOUT && reply.transferComplete ? STATUS_SUCCESS : status;
 }
@@ -6923,10 +6968,11 @@ static NTSTATUS NcmConfigureRuntimeScan(NcmIpcrDiagnosticWorker *worker)
     NcmBootResources *resources = worker->resources;
     NcmQmiWireEvidence *wire = worker->wire;
     uint32_t batch[NcmScanListBatchWords], count, offset;
+    ULONG rulesBytes;
+    const UCHAR *rules = NcmStationRules(resources, wire, &rulesBytes);
     if (resources->scanChannelCount)
         return STATUS_SUCCESS;
-    count = NcmWmiSelectScanChannels(wire->postInitEvents[2], wire->postInitEventLengths[2],
-                                     resources->scanChannels);
+    count = NcmWmiSelectScanChannels(rules, rulesBytes, resources->scanChannels);
     if (!count)
         return STATUS_DEVICE_NOT_READY;
     for (offset = 0; offset < count; offset += NcmScanListBatchChannels) {
@@ -6998,8 +7044,8 @@ static NTSTATUS NcmIpcrWorkerServiceStation(NcmIpcrDiagnosticWorker *worker)
         }
     } else if (task == NcmStationScan) {
         uint32_t scan[NcmScanFullStartWords], words, i;
-        const uint8_t *rules = worker->wire->postInitEvents[2];
-        const uint32_t rulesBytes = worker->wire->postInitEventLengths[2];
+        ULONG rulesBytes;
+        const UCHAR *rules = NcmStationRules(resources, worker->wire, &rulesBytes);
         const uint32_t domain = NcmWmiRegDomain(rules, rulesBytes);
         const int supports11d = NcmWmiSupports11d(worker->wire->wmiEvents[1],
                                                   worker->wire->wmiEventLengths[1]);

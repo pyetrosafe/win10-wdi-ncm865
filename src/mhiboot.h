@@ -727,6 +727,9 @@ NTSTATUS NcmIpcrWorkerQueueStation(NcmIpcrDiagnosticWorker *worker,
                                   NcmWmiStationComplete complete, PVOID context);
 _IRQL_requires_max_(DISPATCH_LEVEL)
 VOID NcmIpcrWorkerAbortScan(NcmIpcrDiagnosticWorker *worker);
+/* Caller holds the published worker alive across this synchronized copy. */
+ULONG NcmIpcrWorkerCopyStationRules(NcmIpcrDiagnosticWorker *worker, UCHAR *buffer,
+                                    ULONG capacity);
 NTSTATUS NcmIpcrWorkerQueueKeys(NcmIpcrDiagnosticWorker *worker, const NcmWdiCcmpKeys *keys,
                                NcmWmiStationComplete complete, PVOID context);
 VOID NcmIpcrWorkerCancelKeys(NcmIpcrDiagnosticWorker *worker);

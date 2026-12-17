@@ -77,7 +77,17 @@ static void TestVht80Policy(void)
     assert(NcmWmiMatchesRegionalRules(bytes, sizeof(event), 0x5242));
     assert(!NcmWmiMatchesRegionalRules(bytes, sizeof(event) - 1, 0x5242));
     assert(!NcmWmiMatchesRegionalRules(bytes, sizeof(event), 0x5355));
+    event[24] = (2452u << 16) | 2437;
+    assert(NcmWmiRegAllowsStaTx(bytes, sizeof(event), 2447, &power) != 0);
+    event[26] = 0;
+    event[25] = (12u << 16) | 20;
+    assert(NcmWmiRegAllowsStaTx(bytes, sizeof(event), 2447, &power) == 0 && power == 12);
+    event[25] = (12u << 16) | 10;
+    assert(NcmWmiRegAllowsStaTx(bytes, sizeof(event), 2447, &power) != 0);
     event[20] = (5250u << 16) | 5170;
+    event[24] = (5650u << 16) | 5570;
+    event[25] = (20u << 16) | 80;
+    event[26] = 1u << 3;
     event[6] = 0x3030;
     assert(NcmWmiVht80Policy(bytes, sizeof(event), 5180, 5210, &power, &restrictions) == NcmVht80Candidate);
     assert(power == 20);

@@ -1891,13 +1891,8 @@ static NDIS_STATUS NcmWdiProbeConnect(NcmAdapter *adapter, PNDIS_OID_REQUEST req
     // Close unpublishes the session under this lock. Consume a copy outside
     // the lock; the worker checks its own rules again before channel setup.
     KeAcquireSpinLock(&adapter->portLock, &irql);
-    if (!adapter->portClosing && adapter->session && adapter->session->wire) {
-        const NcmQmiWireEvidence *wire = adapter->session->wire;
-        if (wire->postInitEventLengths[2] <= sizeof(rules)) {
-            rulesBytes = wire->postInitEventLengths[2];
-            RtlCopyMemory(rules, wire->postInitEvents[2], rulesBytes);
-        }
-    }
+    if (!adapter->portClosing && adapter->session && adapter->session->worker)
+        rulesBytes = NcmIpcrWorkerCopyStationRules(adapter->session->worker, rules, sizeof(rules));
     KeReleaseSpinLock(&adapter->portLock, irql);
     selection = NcmWdiSelectPskCcmp(buffer + sizeof(header), input - sizeof(header),
                                     rulesBytes ? rules : NULL, rulesBytes, &target);
