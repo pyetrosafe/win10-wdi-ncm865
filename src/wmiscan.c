@@ -124,15 +124,23 @@ int NcmWmiRegAllowsStaTx(const uint8_t *frame, uint32_t bytes, uint32_t freq,
 }
 
 NcmVht80Policy NcmWmiVht80Policy(const uint8_t *frame, uint32_t bytes,
-                                 uint32_t primary, uint32_t center, uint32_t *power)
+                                 uint32_t primary, uint32_t center, uint32_t *power,
+                                 uint32_t *restrictionFlags)
 {
     uint32_t limit, flags;
+    if (restrictionFlags)
+        *restrictionFlags = 0;
     if (!NcmWifiVht80Primary(primary, center) || !frame || bytes < 76 ||
         NcmScanLe32(frame + 56) > 80 || NcmScanLe32(frame + 60) < 80 ||
-        NcmWmiFindRegRule(frame, bytes, center, 80, 0, &limit, 0, &flags) ||
-        (flags & (NcmRegDisabled | NcmRegNoOfdm | NcmRegNo20Mhz | NcmRegNo80Mhz)))
+        NcmWmiFindRegRule(frame, bytes, center, 80, 0, &limit, 0, &flags))
         return NcmVht80Unavailable;
-    if (flags & (NcmRegNoIr | NcmRegRadar | NcmRegIndoorOnly))
+    flags &= NcmRegDisabled | NcmRegNoOfdm | NcmRegNo20Mhz | NcmRegNo80Mhz |
+             NcmRegNoIr | NcmRegRadar | NcmRegIndoorOnly;
+    if (restrictionFlags)
+        *restrictionFlags = flags;
+    if (flags & (NcmRegDisabled | NcmRegNoOfdm | NcmRegNo20Mhz | NcmRegNo80Mhz))
+        return NcmVht80Unavailable;
+    if (flags)
         return NcmVht80Restricted;
     if (power)
         *power = limit;

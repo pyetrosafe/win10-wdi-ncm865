@@ -5068,10 +5068,14 @@ static NTSTATUS NcmBootResourcesServiceCe2(NcmBootResources *resources,
             NcmBeacon beacon;
             if (!NcmWmiParseBeacon(frame, bytes, &beacon)) {
                 if (beacon.vht80.centerMhz) {
+                    uint32_t restrictions;
                     NcmVht80Policy policy = NcmWmiVht80Policy(wire->postInitEvents[2],
-                        wire->postInitEventLengths[2], beacon.frequency, beacon.vht80.centerMhz, NULL);
+                        wire->postInitEventLengths[2], beacon.frequency,
+                        beacon.vht80.centerMhz, NULL, &restrictions);
                     NcmTraceWdi(NcmTraceScanVht80, beacon.frequency,
                                 ((ULONG)policy << 16) | beacon.vht80.centerMhz);
+                    if (restrictions)
+                        NcmTraceWdi(NcmTraceScanVht80Restriction, beacon.frequency, restrictions);
                 }
                 beaconSink(sinkContext, frame, bytes);
             }

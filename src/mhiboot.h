@@ -50,7 +50,8 @@ typedef enum {
     NcmTraceStationPeerLost,
     NcmTraceStationTxCompleted,
     NcmTraceStationTxStats,
-    NcmTraceScanVht80
+    NcmTraceScanVht80,
+    NcmTraceScanVht80Restriction
 } NcmWdiTraceEvent;
 
 // Scalar diagnostics only. Never pass an SSID, MAC, or packet buffer.

@@ -240,7 +240,7 @@ static int CheckPskCcmp(const uint8_t *parameters, uint32_t bytes,
         if (NcmParseVht80Ies(frame + BeaconFixedBytes, frameBytes - BeaconFixedBytes,
                              frequency, &vht80) ||
             NcmWmiVht80Policy(vhtRules, vhtRulesBytes, frequency,
-                              vht80.centerMhz, 0) != NcmVht80Candidate)
+                              vht80.centerMhz, 0, 0) != NcmVht80Candidate)
             return ConnectUnsupportedChannel;
     } else if (!NcmDot11Ht20Mcs(frame + BeaconFixedBytes, frameBytes - BeaconFixedBytes, &htAmpdu)) {
         allowedPhy &= NcmWdiAllowErp;

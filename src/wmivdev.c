@@ -48,7 +48,7 @@ int NcmWmiBuildStaVdevStart(uint32_t *out, uint32_t words,
 {
     uint32_t power, mode = 1; /* MODE_11G */
     if (center) {
-        if (NcmWmiVht80Policy(rules, rulesBytes, frequency, center, &power) != NcmVht80Candidate)
+        if (NcmWmiVht80Policy(rules, rulesBytes, frequency, center, &power, 0) != NcmVht80Candidate)
             return -1;
         mode = 10u | (1u << 11) | (1u << 12); /* VHT80, HT and VHT */
     } else if (NcmWmiRegAllowsStaTx(rules, rulesBytes, frequency, &power)) {
