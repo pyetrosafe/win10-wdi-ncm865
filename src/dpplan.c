@@ -245,6 +245,29 @@ int NcmDpStationTxDistance(uint32_t previous, uint32_t current, uint32_t limit)
     return distance <= limit ? (int)distance : -1;
 }
 
+static uint32_t NcmDpStationTxCompletionCookie(const uint32_t in[NcmDpTxWords])
+{
+    return ((in[7] >> 20) & 0xff) << 12 | ((in[2] >> 18) & 0xfff);
+}
+
+int NcmDpStationTxBatchIndex(const uint32_t in[NcmDpTxWords], uint32_t firstCookie,
+                             uint64_t firstToken, uint32_t count)
+{
+    uint64_t index;
+    if (in[2] & (1u << 30)) {
+        const uint64_t token = (uint64_t)in[1] << 32 | in[0];
+        if (token < firstToken)
+            return -1;
+        index = token - firstToken;
+    } else {
+        const uint32_t cookie = NcmDpStationTxCompletionCookie(in);
+        if (!cookie || cookie > NcmDpStationTxCookieCount)
+            return -1;
+        index = cookie + (cookie < firstCookie ? NcmDpStationTxCookieCount : 0) - firstCookie;
+    }
+    return index < count ? (int)index : -1;
+}
+
 int NcmDpReadStationTxCompletion(const uint32_t in[NcmDpTxWords], uint32_t cookie,
                                   uint64_t token, uint32_t *source, uint32_t *reason,
                                   uint32_t *peer)
@@ -259,7 +282,7 @@ int NcmDpReadStationTxCompletion(const uint32_t in[NcmDpTxWords], uint32_t cooki
     if (info & (1u << 30)) {
         if (((uint64_t)in[1] << 32 | in[0]) != token)
             return -1;
-    } else if ((((in[7] >> 20) & 0xff) << 12 | ((info >> 18) & 0xfff)) != cookie) {
+    } else if (NcmDpStationTxCompletionCookie(in) != cookie) {
         return -1;
     }
     *source = kind;

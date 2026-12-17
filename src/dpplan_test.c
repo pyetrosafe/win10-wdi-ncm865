@@ -117,6 +117,20 @@ int main(void)
         assert(NcmDpReadStationTxCompletion(reply, 0x42, token, &source, &reason, &peer));
     }
     assert(NcmDpStationTxDistance(504, 8, 2) == 2);
+    {
+        uint32_t reply[NcmDpTxWords] = {103, 0, 1u << 30};
+        assert(NcmDpStationTxBatchIndex(reply, 510, 100, 4) == 3);
+        assert(NcmDpStationTxBatchIndex(reply, 510, 100, 3) < 0);
+        assert(NcmDpStationTxBatchIndex(reply, 510, 104, 4) < 0);
+        reply[2] = 1u << 18;
+        assert(NcmDpStationTxBatchIndex(reply, 510, 100, 4) == 2);
+        reply[2] = 511u << 18;
+        assert(NcmDpStationTxBatchIndex(reply, 510, 100, 4) == 1);
+        reply[2] = 0;
+        assert(NcmDpStationTxBatchIndex(reply, 510, 100, 4) < 0);
+        reply[2] = 512u << 18;
+        assert(NcmDpStationTxBatchIndex(reply, 510, 100, 4) < 0);
+    }
     assert(NcmDpStationTxDistance(504, 8, 1) < 0);
     assert(NcmDpStationTxDistance(504, 312, NcmDpStationTxSlots) == 40);
     assert(NcmDpStationTxDistance(504, 320, NcmDpStationTxSlots) < 0);

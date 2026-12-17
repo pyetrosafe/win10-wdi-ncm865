@@ -6194,6 +6194,7 @@ static VOID NcmSendProtectedBatch(PVOID context, NcmDpStationTxFrame *frames, UL
 
     C_ASSERT(NcmDpStationTxMaxBytes <= NcmTxBatchStride);
     C_ASSERT(NcmDpStationTxSlots < NcmDpStationTxRingEntries);
+    C_ASSERT(NcmDpStationTxSlots < NcmDpStationTxCookieCount);
     if (!worker->link.authorized || !(worker->link.installedKeys & 1) ||
         resources->stationPeer.unmapped || count < 2 || count > NcmDpStationTxSlots ||
         !contexts->arena || !contexts->dpArena || !contexts->dpExtraArena ||
@@ -6250,7 +6251,7 @@ static VOID NcmSendProtectedBatch(PVOID context, NcmDpStationTxFrame *frames, UL
         tid = NcmDot11StationDataTid(packet, bytes, worker->link.bssid, worker->stationMac);
         if (tid < 0)
             continue;
-        entry->cookie = (ULONG)(sequence % 511) + 1;
+        entry->cookie = (ULONG)(sequence % NcmDpStationTxCookieCount) + 1;
         entry->token = UINT64_C(0x4e434d0000000000) | (sequence + 1);
         entry->bytes = packet[0] == 0x88 ? bytes - 2 : bytes;
         entry->request = i;
@@ -6310,17 +6311,17 @@ static VOID NcmSendProtectedBatch(PVOID context, NcmDpStationTxFrame *frames, UL
                 const volatile ULONG *completion = (const volatile ULONG *)contexts->dpArena + consumer;
                 uint32_t result[NcmDpTxWords], kind = 0, reason = 0, peer = 0;
                 ULONG word;
+                int index;
                 for (word = 0; word < NcmDpTxWords; ++word)
                     result[word] = completion[word];
-                for (i = 0; i < n; ++i)
-                    if (entries[i].bytes &&
-                        !NcmDpReadStationTxCompletion(result, entries[i].cookie, entries[i].token,
-                                                       &kind, &reason, &peer))
-                        break;
-                if (i == n) {
+                index = NcmDpStationTxBatchIndex(result, entries[0].cookie, entries[0].token, n);
+                if (index < 0 || !entries[index].bytes ||
+                    NcmDpReadStationTxCompletion(result, entries[index].cookie, entries[index].token,
+                                                 &kind, &reason, &peer)) {
                     status = STATUS_DEVICE_DATA_ERROR;
                     break;
                 }
+                i = (ULONG)index;
                 frames[entries[i].request].status = reason == 0 && (kind == 3 || peer == tx->peerId)
                     ? NDIS_STATUS_SUCCESS : NDIS_STATUS_FAILURE;
                 RtlSecureZeroMemory(batch + i * NcmTxBatchStride, entries[i].bytes);

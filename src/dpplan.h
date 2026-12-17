@@ -94,6 +94,10 @@ int NcmDpBuildStationTxExt(uint32_t out[NcmDpTxWords], uint64_t address,
                            uint32_t tid, uint16_t astIndex, uint16_t astHash);
 int NcmDpBuildStationTxExtData(uint32_t out[NcmDpStationTxExtBytes / 4],
                                uint64_t frameAddress, uint32_t frameBytes);
+enum { NcmDpStationTxCookieCount = 511 };
+/* Locate a candidate in a batch of consecutive cookies and SPT tokens. */
+int NcmDpStationTxBatchIndex(const uint32_t in[NcmDpTxWords], uint32_t firstCookie,
+                             uint64_t firstToken, uint32_t count);
 /* Resolve a WBM return against the host's cookie and opaque SPT value. */
 int NcmDpReadStationTxCompletion(const uint32_t in[NcmDpTxWords], uint32_t cookie,
                                   uint64_t token, uint32_t *source, uint32_t *reason,
