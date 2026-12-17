@@ -6284,6 +6284,7 @@ static VOID NcmSendProtectedBatch(PVOID context, NcmDpStationTxFrame *frames, UL
         }
         // Ensure TCL has consumed this batch before allowing any slot reuse.
         if (source == producer) {
+            ULONG drainedFrom = consumer;
             while (available-- > 0) {
                 const volatile ULONG *completion = (const volatile ULONG *)contexts->dpArena + consumer;
                 uint32_t result[NcmDpTxWords], kind = 0, reason = 0, peer = 0;
@@ -6297,7 +6298,7 @@ static VOID NcmSendProtectedBatch(PVOID context, NcmDpStationTxFrame *frames, UL
                         break;
                 if (i == n) {
                     status = STATUS_DEVICE_DATA_ERROR;
-                    goto restore;
+                    break;
                 }
                 frames[entries[i].request].status = reason == 0 && (kind == 3 || peer == tx->peerId)
                     ? NDIS_STATUS_SUCCESS : NDIS_STATUS_FAILURE;
@@ -6306,8 +6307,11 @@ static VOID NcmSendProtectedBatch(PVOID context, NcmDpStationTxFrame *frames, UL
                 entries[i].bytes = 0;
                 --remaining;
                 consumer = (consumer + NcmDpTxWords) % RingWords;
-                WRITE_REGISTER_ULONG((PULONG)(mmio + 0x80000 + (wbm.r2 & 0x7ffff) + 4), consumer);
             }
+            if (consumer != drainedFrom)
+                WRITE_REGISTER_ULONG((PULONG)(mmio + 0x80000 + (wbm.r2 & 0x7ffff) + 4), consumer);
+            if (status == STATUS_DEVICE_DATA_ERROR)
+                goto restore;
         }
         if (!remaining) {
             resources->stationTxProducer = producer;
