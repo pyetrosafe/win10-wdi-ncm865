@@ -224,7 +224,8 @@ int NcmDot11BuildAssocRequest(uint8_t *out, uint32_t bytes,
     uint32_t need, pos = NcmAssocFixedBytes, i;
 
     if (!out || !ValidUnicast(bssid) || !ValidUnicast(sa) || !ssid ||
-        !ssidBytes || ssidBytes > NcmSsidMaxBytes || vhtAmpduExponent > 2 ||
+        !ssidBytes || ssidBytes > NcmSsidMaxBytes ||
+        vhtAmpduExponent > NcmDot11VhtRxAmpduMaxExponent ||
         (phy != NcmDot11AssocErp && phy != NcmDot11AssocHt20 &&
          phy != NcmDot11AssocHt20Sgi && phy != NcmDot11AssocVht80))
         return -1;

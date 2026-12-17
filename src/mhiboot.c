@@ -5424,7 +5424,7 @@ static NTSTATUS NcmExchangeManagement(NcmIpcrDiagnosticWorker *worker, BOOLEAN a
     if (association && phy == NcmDot11AssocVht80) {
         UCHAR advertised = NcmWmiBaseVhtAmpduExponent(worker->wire->wmiEvents[1],
                                                      worker->wire->wmiEventLengths[1]);
-        vhtAmpduExponent = min(advertised, 2);
+        vhtAmpduExponent = min(advertised, NcmDot11VhtRxAmpduMaxExponent);
         NcmTraceWdi(NcmTraceStationVhtAmpdu, advertised, vhtAmpduExponent);
     }
     exchange.mac = worker->stationMac;
