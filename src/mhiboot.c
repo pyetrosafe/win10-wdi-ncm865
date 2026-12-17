@@ -4882,6 +4882,9 @@ typedef struct {
     PVOID context;
     BOOLEAN transferComplete;
     NcmHttPeerWatch *peerWatch;
+    BOOLEAN scan11dEnabled;
+    BOOLEAN scan11dSubmitted;
+    uint32_t scan11dCountry;
 } NcmWmiRuntimeReply;
 
 static BOOLEAN NcmWmiRuntimeReplyComplete(const NcmWmiRuntimeReply *reply)
@@ -5037,6 +5040,8 @@ static NTSTATUS NcmBootResourcesServiceCe2(NcmBootResources *resources,
             (NcmReadLe32(frame) >> 16) >= 12 &&
             (NcmReadLe32(frame) >> 16) <= bytes - 8) {
             ULONG eventId = NcmReadLe32(frame + 8) & 0xffffffu;
+            if (reply->scan11dSubmitted && !reply->scan11dCountry)
+                reply->scan11dCountry = NcmWmi11dCountry(frame, bytes, frame[0]);
             if (reply->match) {
                 if (reply->match(reply->context, frame, bytes, frame[0]))
                     reply->received = TRUE;
@@ -5129,6 +5134,8 @@ struct NcmIpcrDiagnosticWorker {
     BOOLEAN stationMacPending;
     BOOLEAN stationHt20;
     BOOLEAN station11dAttempted;
+    ULONG station11dStatus;
+    uint32_t station11dCountry;
     uint32_t stationHt20Sgi;
     NcmWmiStationComplete stationComplete;
     const NcmWmiStationDatapath *stationDatapath;
@@ -5196,8 +5203,9 @@ static NTSTATUS NcmWmiRuntimeCommand(NcmBootResources *resources,
     BOOLEAN submitted = FALSE;
     BOOLEAN cancelSent = FALSE;
     BOOLEAN bufferInFlight = FALSE;
+    ULONGLONG countryDeadline = 0;
 
-    if (vdevStart || peerDelete || command == NcmWmi11dStartCmd)
+    if (vdevStart || peerDelete)
         timeoutMs = 3000;
     deadline = KeQueryInterruptTime() + (ULONGLONG)timeoutMs * 10000;
     if (!endpoint || !resources->contexts.arena ||
@@ -5254,9 +5262,18 @@ static NTSTATUS NcmWmiRuntimeCommand(NcmBootResources *resources,
             resources->wmiRuntimeTail = next;
             if (reply)
                 reply->transferComplete = TRUE;
-            if (NcmWmiRuntimeReplyComplete(reply))
-                return cancel ? STATUS_CANCELLED :
-                    (scan && reply->scanFailed ? STATUS_UNSUCCESSFUL : STATUS_SUCCESS);
+            if (NcmWmiRuntimeReplyComplete(reply)) {
+                if (cancel)
+                    return STATUS_CANCELLED;
+                if (scan && reply->scanFailed)
+                    return STATUS_UNSUCCESSFUL;
+                if (!scan || !reply->scan11dSubmitted || reply->scan11dCountry)
+                    return STATUS_SUCCESS;
+                if (!countryDeadline)
+                    countryDeadline = min(deadline, KeQueryInterruptTime() + 1200ULL * 10000);
+                if (KeQueryInterruptTime() >= countryDeadline)
+                    return STATUS_SUCCESS;
+            }
             if (cancel && !cancelSent && wire->wmiCreditsAvailable) {
                 const uint32_t stop[] = {0x004e0014, 1, reply->value, 0, 0, wire->vdevPdevId};
                 if (NcmSendWmiProbe(&resources->contexts, wire, resources->window.map,
@@ -5267,10 +5284,24 @@ static NTSTATUS NcmWmiRuntimeCommand(NcmBootResources *resources,
                 cancelSent = TRUE;
                 bufferInFlight = TRUE;
                 deadline = min(deadline, KeQueryInterruptTime() + 500ULL * 10000);
+            } else if (scan && !cancel && reply->scan11dEnabled && !reply->scan11dSubmitted &&
+                       reply->scanStarted && !reply->received && wire->wmiCreditsAvailable) {
+                uint32_t start[NcmWmi11dStartWords];
+                NcmWmiBuild11dStart(start, 0);
+                if (NcmSendWmiProbe(&resources->contexts, wire, resources->window.map,
+                                    endpoint, next / 4, NcmWmiRuntimeBufferOffset,
+                                    NcmWmi11dStartCmd, start, RTL_NUMBER_OF(start)))
+                    return STATUS_DEVICE_DATA_ERROR;
+                next = (next + 4) % RingWords;
+                bufferInFlight = TRUE;
+                reply->scan11dSubmitted = TRUE;
             }
         }
         NcmDelayMs(1);
     } while (KeQueryInterruptTime() < deadline);
+    if (countryDeadline && !bufferInFlight)
+        return InterlockedCompareExchange(&worker->scanCancelRequested, 0, 0) ?
+            STATUS_CANCELLED : STATUS_SUCCESS;
     if (vdevStart)
         NcmTraceWdi(NcmTraceVdevStartTimeout, (ULONG)STATUS_IO_TIMEOUT,
                      !submitted ? 0 : (bufferInFlight ? 1 : 2));
@@ -6813,45 +6844,13 @@ static NTSTATUS NcmChangeFirmwareStation(NcmIpcrDiagnosticWorker *worker, BOOLEA
     return status;
 }
 
-static BOOLEAN NcmMatch11dCountry(PVOID context, const UCHAR *frame, ULONG bytes,
-                                  UCHAR endpoint)
+static NTSTATUS NcmStopStation11d(NcmIpcrDiagnosticWorker *worker)
 {
-    uint32_t *country = context;
-    uint32_t code = NcmWmi11dCountry(frame, bytes, endpoint);
-    if (!code)
-        return FALSE;
-    *country = code;
-    return TRUE;
-}
-
-static NTSTATUS NcmProbeStation11d(NcmIpcrDiagnosticWorker *worker)
-{
-    NcmQmiWireEvidence *wire = worker->wire;
-    NcmWmiRuntimeReply reply = {0};
-    uint32_t start[NcmWmi11dStartWords], stop[NcmWmi11dStopWords], country = 0;
+    uint32_t stop[NcmWmi11dStopWords];
     NTSTATUS status;
-
-    if (worker->station11dAttempted ||
-        InterlockedCompareExchange(&worker->scanCancelRequested, 0, 0) ||
-        NcmWmiRegDomain(wire->postInitEvents[2], wire->postInitEventLengths[2]) != 0x3030 ||
-        !NcmWmiSupports11d(wire->wmiEvents[1], wire->wmiEventLengths[1]))
-        return STATUS_SUCCESS;
-
-    worker->station11dAttempted = TRUE;
-    reply.match = NcmMatch11dCountry;
-    reply.context = &country;
-    NcmWmiBuild11dStart(start, 0);
-    status = NcmWmiRuntimeCommand(worker->resources, worker->stopFlag, worker, worker->dump,
-                                  wire, NcmWmi11dStartCmd, start, RTL_NUMBER_OF(start), &reply);
-    NcmTraceWdi(NcmTraceScan11dProbe, (ULONG)status, country);
-    if (!reply.transferComplete || (status != STATUS_SUCCESS && status != STATUS_IO_TIMEOUT))
-        return status;
-
-    /* A discovery result is evidence only. Keep using the boot rules until a
-       later transaction obtains and verifies a matching regulatory list. */
     NcmWmiBuild11dStop(stop, 0);
     status = NcmWmiRuntimeCommand(worker->resources, worker->stopFlag, worker, worker->dump,
-                                  wire, NcmWmi11dStopCmd, stop, RTL_NUMBER_OF(stop), NULL);
+                                  worker->wire, NcmWmi11dStopCmd, stop, RTL_NUMBER_OF(stop), NULL);
     NcmTraceWdi(NcmTraceScan11dStop, (ULONG)status, 0);
     return status;
 }
@@ -6938,10 +6937,14 @@ static NTSTATUS NcmIpcrWorkerServiceStation(NcmIpcrDiagnosticWorker *worker)
         uint32_t scan[NcmScanFullStartWords], words, i;
         const uint8_t *rules = worker->wire->postInitEvents[2];
         const uint32_t rulesBytes = worker->wire->postInitEventLengths[2];
+        const uint32_t domain = NcmWmiRegDomain(rules, rulesBytes);
+        const int supports11d = NcmWmiSupports11d(worker->wire->wmiEvents[1],
+                                                  worker->wire->wmiEventLengths[1]);
         NcmWmiRuntimeReply reply = {0x3001, 0, 0, FALSE, FALSE, FALSE};
-        NcmTraceWdi(NcmTraceScanRegDomain, NcmWmiRegDomain(rules, rulesBytes),
-                    (ULONG)NcmWmiSupports11d(worker->wire->wmiEvents[1],
-                                            worker->wire->wmiEventLengths[1]));
+        reply.scan11dEnabled = domain == 0x3030 && supports11d && !worker->station11dAttempted;
+        NcmTraceWdi(NcmTraceScanRegDomain, domain, (ULONG)supports11d);
+        if (worker->station11dAttempted)
+            NcmTraceWdi(NcmTraceScan11dLast, worker->station11dStatus, worker->station11dCountry);
         for (i = 0; i < NcmWifiVht80CenterCount; ++i) {
             uint32_t center = NcmWifiVht80Center(i), flags;
             NcmVht80Policy policy = NcmWmiVht80Policy(rules, rulesBytes, center - 30,
@@ -6965,8 +6968,21 @@ static NTSTATUS NcmIpcrWorkerServiceStation(NcmIpcrDiagnosticWorker *worker)
                                       worker->dump, worker->wire, 0x3001,
                                       scan, words, &reply);
         NcmTraceWdi(NcmTraceScanResult, (ULONG)status, (ULONG)reply.scanStarted);
-        if (status == STATUS_SUCCESS)
-            status = NcmProbeStation11d(worker);
+        if (reply.scan11dSubmitted) {
+            worker->station11dAttempted = TRUE;
+            worker->station11dStatus = (ULONG)(status == STATUS_SUCCESS && !reply.scan11dCountry ?
+                                               STATUS_IO_TIMEOUT : status);
+            worker->station11dCountry = reply.scan11dCountry;
+            NcmTraceWdi(NcmTraceScan11dProbe, worker->station11dStatus, worker->station11dCountry);
+            if ((status == STATUS_SUCCESS || status == STATUS_UNSUCCESSFUL ||
+                 status == STATUS_CANCELLED) && !KeReadStateEvent(&worker->stopEvent)) {
+                NTSTATUS stopStatus = NcmStopStation11d(worker);
+                if (stopStatus != STATUS_SUCCESS) {
+                    NcmIpcrWorkerCompleteStation(worker, stopStatus, TRUE);
+                    return stopStatus;
+                }
+            }
+        }
     } else {
         status = NcmAssociateStation(worker);
         if (status == STATUS_SUCCESS || worker->stationAttempt->cleanupStatus == STATUS_SUCCESS) {
