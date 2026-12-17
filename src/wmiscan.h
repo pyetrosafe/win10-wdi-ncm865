@@ -28,6 +28,8 @@ int NcmWmiRegAllows(const uint8_t *frame, uint32_t bytes, uint32_t freq,
                     uint32_t *power);
 int NcmWmiRegAllowsStaTx(const uint8_t *frame, uint32_t bytes, uint32_t freq,
                          uint32_t *power);
+/* Returns only the two-letter regulatory domain or the firmware's world code. */
+uint32_t NcmWmiRegDomain(const uint8_t *frame, uint32_t bytes);
 typedef enum {
     NcmVht80Unavailable, NcmVht80Candidate, NcmVht80Restricted
 } NcmVht80Policy;

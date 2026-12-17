@@ -36,6 +36,13 @@ static void TestVht80Policy(void)
                         0x0260000c, (5650u << 16) | 5570, (20u << 16) | 80, 1u << 3};
     const uint8_t *bytes = (const uint8_t *)event;
     uint32_t power = 0, restrictions = 0;
+    assert(NcmWmiRegDomain(bytes, sizeof(event)) == 0x3030);
+    assert(!NcmWmiRegDomain(bytes, 71));
+    event[6] = 0x5232;
+    assert(!NcmWmiRegDomain(bytes, sizeof(event)));
+    event[6] = 0x5242;
+    assert(NcmWmiRegDomain(bytes, sizeof(event)) == 0x5242);
+    event[6] = 0x3030;
     assert(NcmWmiVht80Policy(bytes, sizeof(event), 5180, 5210, &power, &restrictions) == NcmVht80Candidate);
     assert(power == 20);
     assert(NcmWmiVht80Policy(bytes, sizeof(event), 5640, 5610, 0, &restrictions) == NcmVht80Restricted);

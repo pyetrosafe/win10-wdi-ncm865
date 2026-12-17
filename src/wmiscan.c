@@ -38,24 +38,44 @@ int NcmWmiParseScanEvent(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
     return 0;
 }
 
+static uint32_t NcmWmiRegEventEnd(const uint8_t *frame, uint32_t bytes)
+{
+    uint32_t payload, trailer;
+    if (!frame || bytes < 72 ||
+        (NcmScanLe32(frame + 8) & 0xffffff) != 0x3a001 ||
+        NcmScanLe32(frame + 12) != 0x02610038 ||
+        NcmScanLe32(frame + 16) != 0 || NcmScanLe32(frame + 20) != 0)
+        return 0;
+    payload = NcmScanLe32(frame) >> 16;
+    if (payload < 4 || payload > bytes - 8)
+        return 0;
+    trailer = (frame[1] & 2) ? frame[4] : 0;
+    if (trailer > payload - 4 || payload - trailer < 64)
+        return 0;
+    return 8 + payload - trailer;
+}
+
+uint32_t NcmWmiRegDomain(const uint8_t *frame, uint32_t bytes)
+{
+    uint32_t code, first, second;
+    if (!NcmWmiRegEventEnd(frame, bytes))
+        return 0;
+    code = NcmScanLe32(frame + 24) & 0xffff;
+    first = code & 0xff;
+    second = code >> 8;
+    return code == 0x3030 || (first >= 'A' && first <= 'Z' && second >= 'A' && second <= 'Z')
+        ? code : 0;
+}
+
 static int NcmWmiFindRegRule(const uint8_t *frame, uint32_t bytes, uint32_t freq,
                              uint32_t width, uint32_t rejectedFlags, uint32_t *power,
                              uint32_t *radar, uint32_t *overlapFlags)
 {
-    uint32_t payload, trailer, pos, end, half = width / 2, found = 0, limit = 255, overlap = 0;
-    if (!frame || !power || bytes < 76 || freq < half || freq > 65535u - half ||
-        (NcmScanLe32(frame + 8) & 0xffffff) != 0x3a001 ||
-        NcmScanLe32(frame + 12) != 0x02610038 ||
-        NcmScanLe32(frame + 16) != 0 || NcmScanLe32(frame + 20) != 0)
-        return -1;
-    payload = NcmScanLe32(frame) >> 16;
-    if (payload < 4 || payload > bytes - 8)
-        return -1;
-    trailer = (frame[1] & 2) ? frame[4] : 0;
-    if (trailer > payload - 4)
+    uint32_t pos, end = NcmWmiRegEventEnd(frame, bytes);
+    uint32_t half = width / 2, found = 0, limit = 255, overlap = 0;
+    if (!end || !power || freq < half || freq > 65535u - half)
         return -1;
     pos = 12;
-    end = 8 + payload - trailer;
     while (pos < end) {
         uint32_t h, len, arrayEnd;
         if (end - pos < 4) return -1;

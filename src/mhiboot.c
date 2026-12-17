@@ -13,6 +13,7 @@
 #include "htccredit.h"
 #include "wmivdev.h"
 #include "wmiscan.h"
+#include "wifichannel.h"
 #include "cerxstate.h"
 #include "resetguard.h"
 #include "ipcrtx.h"
@@ -6890,8 +6891,17 @@ static NTSTATUS NcmIpcrWorkerServiceStation(NcmIpcrDiagnosticWorker *worker)
             status = NcmChangeFirmwareStation(worker, TRUE);
         }
     } else if (task == NcmStationScan) {
-        uint32_t scan[NcmScanFullStartWords], words;
+        uint32_t scan[NcmScanFullStartWords], words, i;
+        const uint8_t *rules = worker->wire->postInitEvents[2];
+        const uint32_t rulesBytes = worker->wire->postInitEventLengths[2];
         NcmWmiRuntimeReply reply = {0x3001, 0, 0, FALSE, FALSE, FALSE};
+        NcmTraceWdi(NcmTraceScanRegDomain, NcmWmiRegDomain(rules, rulesBytes), 0);
+        for (i = 0; i < NcmWifiVht80CenterCount; ++i) {
+            uint32_t center = NcmWifiVht80Center(i), flags;
+            NcmVht80Policy policy = NcmWmiVht80Policy(rules, rulesBytes, center - 30,
+                                                      center, NULL, &flags);
+            NcmTraceWdi(NcmTraceScanVht80Policy, center, ((ULONG)policy << 16) | flags);
+        }
         status = NcmConfigureRuntimeScan(worker);
         if (status != STATUS_SUCCESS) {
             NcmIpcrWorkerCompleteStation(worker, status, TRUE);
