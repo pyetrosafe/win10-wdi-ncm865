@@ -44,6 +44,10 @@ ARM64/
 *.mod.c
 *.mod.o
 *.cmd
+!/src/build.cmd
+!/src/package.cmd
+!/src/test-*.cmd
+!/src/tools/build-installer.cmd
 *.symvers
 *.order
 *.markers
@@ -109,6 +113,7 @@ desktop.ini
 *.swo
 
 # ==========================================
-# Intligência Artificial - Temporários
+# Artefatos locais dos agentes
 # ==========================================
-.scripts/agent-cooldowns.json
+/.scripts/agent-cooldowns.json
+/last-message-codex-exec.txt
