@@ -14,6 +14,41 @@ static uint32_t NcmScanLe32(const uint8_t *p)
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+void NcmWmiBuild11dStart(uint32_t out[NcmWmi11dStartWords], uint32_t vdev)
+{
+    out[0] = 0x0262000c;
+    out[1] = vdev;
+    out[2] = 600000; /* Firmware repetition interval; this probe stops after one attempt. */
+    out[3] = 0; /* Start immediately. */
+}
+
+void NcmWmiBuild11dStop(uint32_t out[NcmWmi11dStopWords], uint32_t vdev)
+{
+    out[0] = 0x02630004;
+    out[1] = vdev;
+}
+
+static int NcmWmiIsAlpha2(uint32_t code)
+{
+    uint32_t first = code & 0xff, second = code >> 8;
+    return first >= 'A' && first <= 'Z' && second >= 'A' && second <= 'Z';
+}
+
+uint32_t NcmWmi11dCountry(const uint8_t *frame, uint32_t bytes, uint8_t endpoint)
+{
+    uint32_t payload, trailer, code;
+    if (!frame || bytes < 20 || !endpoint || frame[0] != endpoint ||
+        (NcmScanLe32(frame + 8) & 0xffffff) != 0x3a002 ||
+        NcmScanLe32(frame + 12) != 0x02640004)
+        return 0;
+    payload = NcmScanLe32(frame) >> 16;
+    trailer = (frame[1] & 2) ? frame[4] : 0;
+    if (payload > bytes - 8 || payload < trailer || payload - trailer != 12)
+        return 0;
+    code = NcmScanLe32(frame + 16) & 0xffff;
+    return NcmWmiIsAlpha2(code) ? code : 0;
+}
+
 int NcmWmiParseScanEvent(const uint8_t *frame, uint32_t bytes, uint8_t endpoint,
                          uint32_t requester, uint32_t scanId, uint32_t vdev,
                          NcmWmiScanEvent *event)
@@ -57,14 +92,11 @@ static uint32_t NcmWmiRegEventEnd(const uint8_t *frame, uint32_t bytes)
 
 uint32_t NcmWmiRegDomain(const uint8_t *frame, uint32_t bytes)
 {
-    uint32_t code, first, second;
+    uint32_t code;
     if (!NcmWmiRegEventEnd(frame, bytes))
         return 0;
     code = NcmScanLe32(frame + 24) & 0xffff;
-    first = code & 0xff;
-    second = code >> 8;
-    return code == 0x3030 || (first >= 'A' && first <= 'Z' && second >= 'A' && second <= 'Z')
-        ? code : 0;
+    return code == 0x3030 || NcmWmiIsAlpha2(code) ? code : 0;
 }
 
 static int NcmWmiFindRegRule(const uint8_t *frame, uint32_t bytes, uint32_t freq,

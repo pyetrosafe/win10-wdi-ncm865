@@ -2,6 +2,31 @@
 #include <assert.h>
 #include <stdio.h>
 
+static void Test11dDiscovery(void)
+{
+    uint32_t start[NcmWmi11dStartWords], stop[NcmWmi11dStopWords];
+    uint32_t country[] = {0x000c0002, 0, 0x3a002, 0x02640004, 0x5242, 0};
+    const uint8_t *bytes = (const uint8_t *)country;
+    NcmWmiBuild11dStart(start, 7);
+    NcmWmiBuild11dStop(stop, 7);
+    assert(start[0] == 0x0262000c && start[1] == 7 && start[2] == 600000 && !start[3]);
+    assert(stop[0] == 0x02630004 && stop[1] == 7);
+    assert(NcmWmi11dCountry(bytes, 20, 2) == 0x5242);
+    assert(!NcmWmi11dCountry(bytes, 19, 2));
+    assert(!NcmWmi11dCountry(bytes, 20, 1));
+    country[2] = 0x3a001;
+    assert(!NcmWmi11dCountry(bytes, 20, 2));
+    country[2] = 0x3a002;
+    country[4] = 0x3030;
+    assert(!NcmWmi11dCountry(bytes, 20, 2));
+    country[4] = 0x5242;
+    country[0] = 0x00100202; /* Four-byte HTC trailer. */
+    country[1] = 4;
+    assert(NcmWmi11dCountry(bytes, sizeof(country), 2) == 0x5242);
+    country[1]++;
+    assert(!NcmWmi11dCountry(bytes, sizeof(country), 2));
+}
+
 static void TestScanEvent(void)
 {
     uint32_t frame[] = {0x00200002, 0, 0x3001, 0x00240018,
@@ -75,6 +100,7 @@ static void TestVht80Policy(void)
 
 int main(void)
 {
+    Test11dDiscovery();
     uint32_t list[NcmScanListWords], scan[NcmScanStartWords], power;
     uint32_t p[NcmScanChannels], i;
     uint32_t event[] = {0x00540002,0,0x3a001,0x02610038,

@@ -14,6 +14,13 @@ typedef struct {
     uint32_t radar;
 } NcmScanChannel;
 enum { NcmScanStarted = 1, NcmScanCompleted = 2, NcmScanStartFailed = 0x40 };
+enum { NcmWmi11dStartCmd = 0x3a002, NcmWmi11dStopCmd = 0x3a003,
+       NcmWmi11dStartWords = 4, NcmWmi11dStopWords = 2 };
+
+void NcmWmiBuild11dStart(uint32_t out[NcmWmi11dStartWords], uint32_t vdev);
+void NcmWmiBuild11dStop(uint32_t out[NcmWmi11dStopWords], uint32_t vdev);
+/* Reports an uppercase alpha-2 discovery result, or zero for other events. */
+uint32_t NcmWmi11dCountry(const uint8_t *frame, uint32_t bytes, uint8_t endpoint);
 
 typedef struct {
     uint32_t type;

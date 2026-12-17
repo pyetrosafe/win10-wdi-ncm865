@@ -54,7 +54,9 @@ typedef enum {
     NcmTraceScanVht80Restriction,
     NcmTraceStationHt20Sgi,
     NcmTraceScanRegDomain,
-    NcmTraceScanVht80Policy
+    NcmTraceScanVht80Policy,
+    NcmTraceScan11dProbe,
+    NcmTraceScan11dStop
 } NcmWdiTraceEvent;
 
 // Scalar diagnostics only. Never pass an SSID, MAC, or packet buffer.

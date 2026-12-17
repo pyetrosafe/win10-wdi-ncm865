@@ -129,7 +129,7 @@ static VOID WINAPI OnEvent(PEVENT_RECORD event)
         "station-link-closed", "station-oid", "station-rx-policy", "tal-tx-descriptors", "tal-tx-callbacks",
         "station-key", "station-key-request", "station-authorize", "station-peer-lost", "station-tx-completed",
         "station-tx-stats", "scan-vht80", "scan-vht80-restriction", "station-ht20-sgi",
-        "scan-reg-domain", "scan-vht80-policy"
+        "scan-reg-domain", "scan-vht80-policy", "scan-11d-probe", "scan-11d-stop"
     };
     ULONG values[2];
     USHORT id = event->EventHeader.EventDescriptor.Id;
