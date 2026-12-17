@@ -115,16 +115,14 @@ int main(void)
         received[5] = (uint32_t)spt[3];
         received[6] = (uint32_t)(spt[3] >> 32);
         received[7] = 2;
-        assert(NcmRxDescribeReo(received, records, 4, &length) == 3 && length == 100);
+        assert(NcmRxReoBuffer(received, records, 4, &length) == 3 && length == 100);
         received[7] |= 1;
-        assert(NcmRxReoBuffer(received, records, 4) < 0);
-        assert(NcmRxDescribeReo(received, records, 4, &length) < 0);
+        assert(NcmRxReoBuffer(received, records, 4, &length) < 0 && length == 0);
         received[7] = 2;
         received[4] |= 4;
-        assert(NcmRxDescribeReo(received, records, 4, &length) < 0);
-        assert(NcmRxReoBuffer(received, records, 4) == 3);
+        assert(NcmRxReoBuffer(received, records, 4, &length) == 3 && length == 0);
         received[4] = (2049u << 3) | 3u;
-        assert(NcmRxDescribeReo(received, records, 4, &length) < 0);
+        assert(NcmRxReoBuffer(received, records, 4, &length) == 3 && length == 0);
     }
     ring[3].addressInfo ^= 1u << 21; /* cookie from a different SPT */
     assert(NcmRxFindRecord(records, 4, &ring[3], 0) < 0);

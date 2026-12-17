@@ -34,11 +34,9 @@ int NcmRxPrepare(NcmDpLinkAddress *ring, uint32_t ringEntries,
 int NcmRxFindRecord(const NcmRxRecord *records, uint32_t count,
                      const NcmDpLinkAddress *address, uint64_t convertedAddress);
 
-/* Recognize a routed, single-buffer MSDU from a REO destination descriptor. */
-int NcmRxDescribeReo(const uint32_t descriptor[NcmReoDestinationWords],
-                      const NcmRxRecord *records, uint32_t count, uint32_t *bytes);
+/* Identify the owned buffer. Set bytes only for a routed, single-buffer MSDU. */
 int NcmRxReoBuffer(const uint32_t descriptor[NcmReoDestinationWords],
-                    const NcmRxRecord *records, uint32_t count);
+                    const NcmRxRecord *records, uint32_t count, uint32_t *bytes);
 
 typedef struct {
     const uint8_t *payload;

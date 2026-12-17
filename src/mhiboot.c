@@ -5809,7 +5809,7 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker, ULONG 
     NcmDpLinkAddress *refillRing;
     volatile ULONG *head, *tail;
     ULONG ring, sampled = 0, valid = 0, eapol = 0, copied = 0;
-    ULONG attempted = 0, queued = 0, refillRefreshes = 0, refillRecovered = 0;
+    ULONG eligible = 0, attempted = 0, queued = 0, refillRefreshes = 0, refillRecovered = 0;
     if (processed)
         *processed = 0;
     if (!resources->quickWmiStartup || worker->wire->httRxSetupStatus != STATUS_SUCCESS)
@@ -5834,7 +5834,7 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker, ULONG 
             BOOLEAN deliver = link->datapath && !link->rxSkipWords[ring] && !resources->stationPeer.unmapped;
             for (i = 0; i < NcmReoDestinationWords; ++i)
                 descriptor[i] = snapshot.entries[cursor + i];
-            slot = NcmRxReoBuffer(descriptor, resources->rxRecords, NcmRxBufferCount);
+            slot = NcmRxReoBuffer(descriptor, resources->rxRecords, NcmRxBufferCount, &bytes);
             if (slot >= 0) {
                 const NcmRxRecord *record = &resources->rxRecords[slot];
                 ULONGLONG offset = record->deviceAddress - contexts->dpExtraDevice;
@@ -5857,8 +5857,7 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker, ULONG 
                 }
                 buffer = contexts->dpExtraArena + (SIZE_T)offset;
                 ++valid;
-                if (deliver && NcmRxDescribeReo(descriptor, resources->rxRecords,
-                    NcmRxBufferCount, &bytes) == slot) {
+                if (deliver && bytes) {
                     ULONG frameBytes;
                     BOOLEAN handshake = !link->authorized &&
                                         NcmRxReadMsdu(buffer, record->bytes, bytes, &msdu) == 0 &&
@@ -5870,6 +5869,8 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker, ULONG 
                     } else {
                         frameBytes = NcmCopyAuthorizedStationFrame(worker, buffer, record->bytes, bytes);
                     }
+                    if (link->authorized)
+                        ++eligible;
                     if (frameBytes) {
                         NDIS_STATUS status = link->datapath->receive(link->context,
                             resources->stationRxFrame, frameBytes);
@@ -5917,6 +5918,8 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker, ULONG 
     }
     if (attempted)
         NcmTraceWdi(NcmTraceStationRxSubmit, attempted, queued);
+    if (eligible)
+        NcmTraceWdi(NcmTraceStationRxValidate, eligible, attempted);
     if (refillRefreshes)
         NcmTraceWdi(NcmTraceStationRxRefill, refillRefreshes, refillRecovered);
     if (processed)
