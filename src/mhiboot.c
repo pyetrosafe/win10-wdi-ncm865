@@ -6451,6 +6451,8 @@ static NTSTATUS NcmMaintainStationLink(NcmIpcrDiagnosticWorker *worker)
 {
     NcmStationLink *link = &worker->link;
     NcmStationEapolTx tx = {0};
+    ULONGLONG sequence = worker->resources->stationTxSequence;
+    ULONGLONG started = 0, qpc;
     NTSTATUS status;
     if (!link->datapath)
         return STATUS_SUCCESS;
@@ -6462,8 +6464,15 @@ static NTSTATUS NcmMaintainStationLink(NcmIpcrDiagnosticWorker *worker)
         return NcmCloseStationLink(worker, NcmStationDisassociatedUnableToMaintain, TRUE);
     tx.worker = worker;
     tx.peerId = link->peerId;
+    if (link->authorized)
+        started = KeQueryInterruptTimePrecise(&qpc);
     if (!link->authorized || !link->datapath->serviceTxBatch(link->context, NcmSendProtectedBatch, &tx))
         link->datapath->serviceTx(link->context, NcmSendHostStationFrame, &tx);
+    if (link->authorized && worker->resources->stationTxSequence != sequence) {
+        ULONGLONG elapsedUs = (KeQueryInterruptTimePrecise(&qpc) - started) / 10;
+        ULONG submitted = (ULONG)(worker->resources->stationTxSequence - sequence);
+        NcmTraceWdi(NcmTraceStationTxService, (ULONG)min(elapsedUs, MAXULONG), submitted);
+    }
     if (tx.inFlight) {
         (void)NcmCloseStationLink(worker, NcmStationDisassociatedUnableToMaintain, FALSE);
         return tx.status;
