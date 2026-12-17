@@ -1,4 +1,4 @@
-Verificar os arquivos da raiz do workspace que contém o driver do Qualcom NCM865 Wifi para Windows 11, utilizando sempre que necessário as ferramentas MCP para engenharia reversa, utilizar as Skills de engenharia reversa.
+Verificar os arquivos do driver Qualcomm NCM865 para Windows 11 na pasta [do pacote original](<Qualcomm NCM865 WIFI Drivers_3.1.0.1430/>). O código do port para Windows 10 fica em [`src/`](src/). Usar as ferramentas MCP e as skills de engenharia reversa quando necessário.
 
 Objetivo: Fazer a portabilidade do driver para Windows 10, totalmente funcional, listando e conectando nas redes Wi-Fi disponíveis.
 
