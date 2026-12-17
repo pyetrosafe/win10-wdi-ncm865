@@ -42,7 +42,7 @@ typedef enum {
     NcmDot11AssocErp, NcmDot11AssocHt20, NcmDot11AssocVht80, NcmDot11AssocHt20Sgi
 } NcmDot11AssocPhy;
 
-enum { NcmDot11VhtRxAmpduMaxExponent = 3, NcmDot11VhtAmpduShift = 23,
+enum { NcmDot11VhtRxAmpduMaxExponent = 4, NcmDot11VhtAmpduShift = 23,
        NcmDot11VhtSgi80 = 1u << 5 };
 
 /* Reads the two HT20 stream masks when a complete WMM parameter IE is present. */
