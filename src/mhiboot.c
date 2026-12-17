@@ -5413,6 +5413,7 @@ static NTSTATUS NcmExchangeManagement(NcmIpcrDiagnosticWorker *worker, BOOLEAN a
     int length;
     NTSTATUS status;
     NcmDot11AssocPhy phy = worker->stationHt20 ? NcmDot11AssocHt20 : NcmDot11AssocErp;
+    UCHAR vhtAmpduExponent = 0;
     if (worker->stationHt20Sgi)
         phy = NcmDot11AssocHt20Sgi;
 
@@ -5420,6 +5421,12 @@ static NTSTATUS NcmExchangeManagement(NcmIpcrDiagnosticWorker *worker, BOOLEAN a
     exchange.target = &worker->stationTarget;
     if (exchange.target->vht80.centerMhz)
         phy = NcmDot11AssocVht80;
+    if (association && phy == NcmDot11AssocVht80) {
+        UCHAR advertised = NcmWmiBaseVhtAmpduExponent(worker->wire->wmiEvents[1],
+                                                     worker->wire->wmiEventLengths[1]);
+        vhtAmpduExponent = min(advertised, 2);
+        NcmTraceWdi(NcmTraceStationVhtAmpdu, advertised, vhtAmpduExponent);
+    }
     exchange.mac = worker->stationMac;
     exchange.association = association;
     exchange.pdev = worker->wire->vdevPdevId;
@@ -5432,7 +5439,7 @@ static NTSTATUS NcmExchangeManagement(NcmIpcrDiagnosticWorker *worker, BOOLEAN a
     length = association
         ? NcmDot11BuildAssocRequest(frame, FrameCapacity, exchange.target->bssid,
                                    exchange.mac, sequence, NcmStationListenInterval, exchange.target->ssid,
-                                   exchange.target->ssidBytes, 1, phy)
+                                   exchange.target->ssidBytes, 1, phy, vhtAmpduExponent)
         : NcmDot11BuildAuthOpen(frame, FrameCapacity, exchange.target->bssid,
                                exchange.mac, sequence);
     if (length < 0 ||

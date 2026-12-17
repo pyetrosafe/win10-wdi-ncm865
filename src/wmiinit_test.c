@@ -5,11 +5,18 @@
 int main(void)
 {
     uint32_t services[37] = {0x008c0002, 0, 1, 0x00200000, 0x00100080};
+    uint32_t phy[36] = {0x00880002, 0, 1, 0x00200080};
     const uint8_t *ready = (const uint8_t *)services;
     uint32_t words[NcmWmiInitWords];
     uint32_t status[NcmWmiProbeStatusCount] = {0};
     uint32_t ack[NcmWmiProbeAckCount] = {1, 1, 1, 1};
     uint32_t i;
+    phy[15] = 5u << 23;
+    assert(NcmWmiBaseVhtAmpduExponent((const uint8_t *)phy, sizeof(phy)) == 5);
+    assert(!NcmWmiBaseVhtAmpduExponent((const uint8_t *)phy, sizeof(phy) - 1));
+    phy[0] |= 0x200;
+    phy[1] = 4;
+    assert(!NcmWmiBaseVhtAmpduExponent((const uint8_t *)phy, sizeof(phy)));
     assert(!NcmWmiSupports11d(ready, sizeof(services)));
     services[34] = 1u << 2; /* Service 118, word 29, bit 2. */
     assert(NcmWmiSupports11d(ready, sizeof(services)));

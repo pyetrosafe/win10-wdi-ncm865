@@ -99,7 +99,7 @@ int main(void)
     assert(rsn[20] == 0 && rsn[21] == 0);
 
     bytes = NcmDot11BuildAssocRequest(assoc, sizeof(assoc), ap, sta, 1, 10,
-                                      (const uint8_t *)"test", 4, 1, 0);
+                                      (const uint8_t *)"test", 4, 1, NcmDot11AssocErp, 0);
     assert(bytes == 72);
     assert(assoc[0] == 0x00 && assoc[1] == 0);
     assert(memcmp(assoc + 4, ap, 6) == 0 && memcmp(assoc + 10, sta, 6) == 0);
@@ -112,10 +112,10 @@ int main(void)
     assert(assoc[44] == 50 && assoc[45] == 4 && assoc[46] == 0x30 && assoc[49] == 0x6c);
     assert(assoc[50] == 48 && assoc[51] == 20 && assoc[52] == 1 && assoc[53] == 0);
     assert(NcmDot11BuildAssocRequest(assoc, 71, ap, sta, 1, 10,
-                                     (const uint8_t *)"test", 4, 1, 0) < 0);
+                                     (const uint8_t *)"test", 4, 1, NcmDot11AssocErp, 0) < 0);
 
     bytes = NcmDot11BuildAssocRequest(assoc, sizeof(assoc), ap, sta, 1, 10,
-                                      (const uint8_t *)"test", 4, 0, 0);
+                                      (const uint8_t *)"test", 4, 0, NcmDot11AssocErp, 0);
     assert(bytes == 50);
     assert(assoc[24] == 0x01 && assoc[25] == 0);
 
@@ -195,11 +195,11 @@ int main(void)
         assert(!NcmDot11Ht20Mcs(ies, sizeof(ies) - 1, &ampdu));
         assert(!NcmDot11Ht20Mcs(ies, 28, &ampdu));
         bytes = NcmDot11BuildAssocRequest(htAssoc, sizeof(htAssoc), ap, sta, 1, 10,
-                                          (const uint8_t *)"test", 4, 1, 1);
+                                          (const uint8_t *)"test", 4, 1, NcmDot11AssocHt20, 0);
         assert(bytes == 109 && htAssoc[72] == 45 && htAssoc[100] == 221);
         assert(!(htAssoc[74] & 0x20));
         bytes = NcmDot11BuildAssocRequest(htAssoc, sizeof(htAssoc), ap, sta, 1, 10,
-            (const uint8_t *)"test", 4, 1, NcmDot11AssocHt20Sgi);
+            (const uint8_t *)"test", 4, 1, NcmDot11AssocHt20Sgi, 0);
         assert(bytes == 109 && (htAssoc[74] & 0x22) == 0x20);
         htResponse[NcmAssocRespBytes] = 1;
         htResponse[NcmAssocRespBytes + 1] = 1;
@@ -217,13 +217,19 @@ int main(void)
                                0xfa, 0xff, 0, 0, 0xf9, 0xff, 0, 0};
         NcmDot11AssocRates rates;
         assert(NcmDot11BuildAssocRequest(wide, sizeof(wide), ap, sta, 1, 10,
-                (const uint8_t *)"test", 4, 1, NcmDot11AssocVht80) == sizeof(wide));
+                (const uint8_t *)"test", 4, 1, NcmDot11AssocVht80, 0) == sizeof(wide));
         assert(wide[34] == 1 && wide[35] == 8 && wide[36] == 0x8c && wide[43] == 0x6c);
         assert(wide[44] == 48 && wide[66] == 45 && (wide[68] & 2));
         assert(wide[94] == 191 && wide[95] == 12 && wide[100] == 0xf0 &&
                wide[101] == 0xff && wide[104] == 0xf0 && wide[108] == 221);
+        assert(wide[98] == 0 && wide[99] == 0);
+        assert(NcmDot11BuildAssocRequest(wide, sizeof(wide), ap, sta, 1, 10,
+                (const uint8_t *)"test", 4, 1, NcmDot11AssocVht80, 2) == sizeof(wide));
+        assert(wide[98] == 0 && wide[99] == 1 && wide[100] == 0xf0);
+        assert(NcmDot11BuildAssocRequest(wide, sizeof(wide), ap, sta, 1, 10,
+                (const uint8_t *)"test", 4, 1, NcmDot11AssocVht80, 3) < 0);
         assert(NcmDot11BuildAssocRequest(wide, sizeof(wide) - 1, ap, sta, 1, 10,
-                (const uint8_t *)"test", 4, 1, NcmDot11AssocVht80) < 0);
+                (const uint8_t *)"test", 4, 1, NcmDot11AssocVht80, 0) < 0);
         Put16(resp + 26, 0);
         memcpy(resp + NcmAssocRespBytes, ies, sizeof(ies));
         assert(!NcmDot11ParseAssocRates(resp, NcmAssocRespBytes + sizeof(ies), &rates));
@@ -237,7 +243,7 @@ int main(void)
     assert(NcmDot11BuildAuthOpen(auth, sizeof(auth), ap, sta, 1) < 0);
     sta[0] = 0;
     assert(NcmDot11BuildAssocRequest(assoc, sizeof(assoc), ap, sta, 1, 10,
-                                     (const uint8_t *)"test", 0, 1, 0) < 0);
+                                     (const uint8_t *)"test", 0, 1, NcmDot11AssocErp, 0) < 0);
 
     puts("802.11 authentication/association builders passed");
     return 0;

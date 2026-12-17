@@ -61,7 +61,7 @@ int NcmDot11BuildAssocRequest(uint8_t *out, uint32_t bytes,
                               const uint8_t bssid[6], const uint8_t sa[6],
                               uint16_t seq, uint16_t listenInterval,
                               const uint8_t *ssid, uint32_t ssidBytes,
-                              int privacy, NcmDot11AssocPhy phy);
+                              int privacy, NcmDot11AssocPhy phy, uint8_t vhtAmpduExponent);
 
 /* Validates an open-system sequence-2 authentication response against the
  * peer and extracts the status code (0 means success). */

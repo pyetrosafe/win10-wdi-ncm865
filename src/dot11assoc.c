@@ -214,7 +214,7 @@ int NcmDot11BuildAssocRequest(uint8_t *out, uint32_t bytes,
                               const uint8_t bssid[6], const uint8_t sa[6],
                               uint16_t seq, uint16_t listenInterval,
                               const uint8_t *ssid, uint32_t ssidBytes,
-                              int privacy, NcmDot11AssocPhy phy)
+                              int privacy, NcmDot11AssocPhy phy, uint8_t vhtAmpduExponent)
 {
     static const uint8_t htCaps[28] = {45, 26, 0x0c, 0, 0, 0xff, 0xff};
     static const uint8_t wmmInfo[] = {221, 7, 0, 0x50, 0xf2, 2, 0, 1, 0};
@@ -224,7 +224,7 @@ int NcmDot11BuildAssocRequest(uint8_t *out, uint32_t bytes,
     uint32_t need, pos = NcmAssocFixedBytes, i;
 
     if (!out || !ValidUnicast(bssid) || !ValidUnicast(sa) || !ssid ||
-        !ssidBytes || ssidBytes > NcmSsidMaxBytes ||
+        !ssidBytes || ssidBytes > NcmSsidMaxBytes || vhtAmpduExponent > 2 ||
         (phy != NcmDot11AssocErp && phy != NcmDot11AssocHt20 &&
          phy != NcmDot11AssocHt20Sgi && phy != NcmDot11AssocVht80))
         return -1;
@@ -268,6 +268,8 @@ int NcmDot11BuildAssocRequest(uint8_t *out, uint32_t bytes,
         if (phy == NcmDot11AssocVht80) {
             out[htStart + 2] |= 2; /* allow 20/40 MHz HT within the VHT channel */
             for (i = 0; i < sizeof(vhtCaps); ++i) out[pos++] = vhtCaps[i];
+            out[pos - sizeof(vhtCaps) + 4] = (uint8_t)(vhtAmpduExponent << 7);
+            out[pos - sizeof(vhtCaps) + 5] = vhtAmpduExponent >> 1;
         }
         for (i = 0; i < sizeof(wmmInfo); ++i) out[pos++] = wmmInfo[i];
     }
