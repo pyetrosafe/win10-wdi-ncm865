@@ -438,7 +438,8 @@ int main(void)
     txMetadata.u.txMetaData.ExemptionAction = WDI_EXEMPT_NO_EXEMPTION;
     handlers.TxDataSendHandler(tal, 0, 1, WDI_EXT_TID_UNKNOWN,
                                NcmTalStationTxSlots + 1, 0, FALSE);
-    assert(storage.stationTxCount == NcmTalStationTxSlots && txMetadata.FrameID == 108);
+    assert(storage.stationTxCount == NcmTalStationTxSlots &&
+           txMetadata.FrameID == 100 + NcmTalStationTxSlots);
     assert(creditPauses == creditRestarts + 1);
     burstDmaError = TRUE;
     assert(NcmTalServiceStationTxBatch(tal, TestBurstDma, &storage));
