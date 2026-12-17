@@ -132,7 +132,8 @@ static VOID WINAPI OnEvent(PEVENT_RECORD event)
         "scan-reg-domain", "scan-vht80-policy", "scan-11d-probe", "scan-11d-stop", "scan-11d-last",
         "scan-region-reply", "scan-region-country", "scan-region-vht80", "station-tx-service",
         "station-rx-submit", "station-rx-refill", "station-vht-ampdu", "station-vht-sgi80",
-        "station-tx-queue-age", "station-vht-mcs", "station-rx-validate"
+        "station-tx-queue-age", "station-vht-mcs", "station-rx-validate",
+        "station-rx-discard"
     };
     ULONG values[2];
     USHORT id = event->EventHeader.EventDescriptor.Id;

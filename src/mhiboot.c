@@ -5768,8 +5768,16 @@ static NTSTATUS NcmReleaseReoEntries(NcmBootResources *resources, ULONG tailRegi
     return status;
 }
 
+enum NcmStationRxReject {
+    NcmStationRxRejectFormat,
+    NcmStationRxRejectKey,
+    NcmStationRxRejectReplay,
+    NcmStationRxRejectCount
+};
+
 static ULONG NcmCopyAuthorizedStationFrame(NcmIpcrDiagnosticWorker *worker,
-                                           const UCHAR *buffer, ULONG capacity, ULONG reoBytes)
+                                           const UCHAR *buffer, ULONG capacity, ULONG reoBytes,
+                                           ULONG rejected[NcmStationRxRejectCount])
 {
     NcmStationLink *link = &worker->link;
     NcmBootResources *resources = worker->resources;
@@ -5780,15 +5788,19 @@ static ULONG NcmCopyAuthorizedStationFrame(NcmIpcrDiagnosticWorker *worker,
         return 0;
     bytes = NcmRxCopyStationCcmp(resources->stationRxFrame, sizeof(resources->stationRxFrame),
                                   buffer, capacity, reoBytes, worker->stationMac, link->bssid, &packet);
-    if (!bytes)
+    if (!bytes) {
+        ++rejected[NcmStationRxRejectFormat];
         return 0;
+    }
     slot = packet.group ? packet.keyIndex + 1 : 0;
     last = &link->rxPacketNumber[slot][packet.trafficClass];
     if (!(link->installedKeys & (1u << slot)) || link->keys[slot].index != packet.keyIndex) {
+        ++rejected[NcmStationRxRejectKey];
         RtlSecureZeroMemory(resources->stationRxFrame, bytes);
         return 0;
     }
     if (packet.packetNumber <= *last || packet.packetNumber <= link->keys[slot].receiveSequence) {
+        ++rejected[NcmStationRxRejectReplay];
         link->datapath->record(link->context, NcmStationRxReplay);
         RtlSecureZeroMemory(resources->stationRxFrame, bytes);
         return 0;
@@ -5808,8 +5820,9 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker, ULONG 
     NcmRxRefill *refill = &resources->rxRefill;
     NcmDpLinkAddress *refillRing;
     volatile ULONG *head, *tail;
-    ULONG ring, sampled = 0, valid = 0, eapol = 0, copied = 0;
+    ULONG ring, reason, sampled = 0, valid = 0, eapol = 0, copied = 0;
     ULONG eligible = 0, attempted = 0, queued = 0, refillRefreshes = 0, refillRecovered = 0;
+    ULONG rejected[NcmStationRxRejectCount] = {0};
     if (processed)
         *processed = 0;
     if (!resources->quickWmiStartup || worker->wire->httRxSetupStatus != STATUS_SUCCESS)
@@ -5867,7 +5880,8 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker, ULONG 
                         frameBytes = NcmRxCopyStationEapol(resources->stationRxFrame,
                             sizeof(resources->stationRxFrame), &msdu, worker->stationMac, link->bssid);
                     } else {
-                        frameBytes = NcmCopyAuthorizedStationFrame(worker, buffer, record->bytes, bytes);
+                        frameBytes = NcmCopyAuthorizedStationFrame(worker, buffer, record->bytes,
+                                                                    bytes, rejected);
                     }
                     if (link->authorized)
                         ++eligible;
@@ -5920,6 +5934,9 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker, ULONG 
         NcmTraceWdi(NcmTraceStationRxSubmit, attempted, queued);
     if (eligible)
         NcmTraceWdi(NcmTraceStationRxValidate, eligible, attempted);
+    for (reason = 0; reason < NcmStationRxRejectCount; ++reason)
+        if (rejected[reason])
+            NcmTraceWdi(NcmTraceStationRxDiscard, reason, rejected[reason]);
     if (refillRefreshes)
         NcmTraceWdi(NcmTraceStationRxRefill, refillRefreshes, refillRecovered);
     if (processed)
