@@ -17,6 +17,10 @@ if (-not (Test-Path -LiteralPath $FinishedPath -PathType Leaf)) {
     if (-not [guid]::TryParse($SessionId, [ref]$parsedSession)) {
         throw 'Informe -SessionId ou salve um ID de sessao em .scripts/codex-session.local.'
     }
+    $codexCommand = Get-Command codex.cmd, codex -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $codexCommand) {
+        throw 'Codex CLI não encontrado no PATH da conta da tarefa.'
+    }
     powercfg /change standby-timeout-ac 0
 }
 
@@ -59,14 +63,14 @@ while (-not (Test-Path -LiteralPath $FinishedPath -PathType Leaf)) {
 
     # Aguarda a rede antes de chamar o Codex
     if (-not (Wait-ForInternet -RetryIntervalSeconds 10)) {
-        return
+        exit 1
     }
 
     Write-Host "[$(Get-Date -Format 'HH:mm:ss')] Rede OK! Iniciando/retomando ciclo do Codex..." -ForegroundColor Cyan
 
     # Como você está compilando/instalando driver, note o uso de danger-full-access se o Codex precisar rodar pnputil/devcon
     # Toda saída, pensamento, comandos, etc, incluindo erro, vão para saída 2
-    codex exec --dangerously-bypass-approvals-and-sandbox resume $SessionId `
+    & $codexCommand exec --dangerously-bypass-approvals-and-sandbox resume $SessionId `
         --output-last-message last-message-codex-exec.txt ` "Continue executando as tarefas pendentes de PLAN.md conforme AGENTS.md e .codex/WORKFLOW.md."
         # 1>$null  2>output.log
 
@@ -76,16 +80,21 @@ while (-not (Test-Path -LiteralPath $FinishedPath -PathType Leaf)) {
 
         if ($errors -ge 5) {
             Write-Host "[$(Get-Date -Format 'HH:mm:ss')] Codex encerrou com erro 5x (código $LASTEXITCODE). Processo encerrado..." -ForegroundColor Yellow
-            return
+            exit $LASTEXITCODE
         }
 
         Write-Host "[$(Get-Date -Format 'HH:mm:ss')] Codex encerrou com erro (código $LASTEXITCODE). Aguardando 30s antes de retomar..." -ForegroundColor Yellow
         Start-Sleep -Seconds 30
     } else {
 
+        $errors = 0
+        if (Test-Path -LiteralPath $FinishedPath -PathType Leaf) {
+            break
+        }
+
         if ($loops -ge 10) {
             Write-Host "[$(Get-Date -Format 'HH:mm:ss')] Codex executou em loop por 10x sem conseguir terminar. Processo encerrado..." -ForegroundColor Yellow
-            return
+            exit 1
         }
 
         Start-Sleep -Seconds 10

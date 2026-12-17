@@ -8,21 +8,12 @@ $TaskName = 'CodexDriverNCM865'
 if (-not (Test-Path -LiteralPath $ScriptPath -PathType Leaf)) {
     throw "Script do Codex ausente: $ScriptPath"
 }
-$PowerShellArgs = '-NoExit -ExecutionPolicy Bypass -File "{0}"' -f $ScriptPath
-
-# Usa Windows Terminal (wt.exe) se estiver instalado; caso contrário, usa o console padrão do PowerShell 5.1
-if (Get-Command "wt.exe" -ErrorAction SilentlyContinue) {
-    $WtPath = (Get-Command "wt.exe").Source
-    $Action = New-ScheduledTaskAction `
-        -Execute "$WtPath" `
-        -Argument "powershell.exe $PowerShellArgs" `
-        -WorkingDirectory $ProjectPath
-} else {
-    $Action = New-ScheduledTaskAction `
-        -Execute "powershell.exe" `
-        -Argument $PowerShellArgs `
-        -WorkingDirectory $ProjectPath
-}
+$PowerShellArgs = '-NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $ScriptPath
+# O Agendador acompanha o processo do script e recebe seu código de saída.
+$Action = New-ScheduledTaskAction `
+    -Execute (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') `
+    -Argument $PowerShellArgs `
+    -WorkingDirectory $ProjectPath
 
 $existing = Get-ScheduledTask -TaskPath '\' -TaskName $TaskName -ErrorAction SilentlyContinue
 if ($existing) {
