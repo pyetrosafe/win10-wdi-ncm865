@@ -1397,9 +1397,12 @@ static BOOLEAN NcmWdiStationDatapathServiceTxBatch(PVOID context, NcmWmiStationB
 {
     NcmTal *tal = NcmReferenceStationTal(context, FALSE);
     BOOLEAN handled;
+    NcmTalTxQueueAge age;
     if (!tal)
         return FALSE;
-    handled = NcmTalServiceStationTxBatch(tal, send, sendContext);
+    handled = NcmTalServiceStationTxBatch(tal, send, sendContext, &age);
+    if (handled)
+        NcmTraceWdi(NcmTraceStationTxQueueAge, age.oldestUs, age.newestUs);
     ExReleaseRundownProtection(&tal->receiveAccess);
     return handled;
 }

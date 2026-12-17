@@ -310,8 +310,17 @@ static VOID TestConfirm(NDIS_HANDLE path)
     ++flushCalls;
 }
 
+static ULONGLONG TestInterruptTime(PULONGLONG qpc)
+{
+    static ULONGLONG ticks;
+    *qpc = 0;
+    ticks += 10;
+    return ticks;
+}
+
 #undef KeGetCurrentIrql
 #define KeGetCurrentIrql() currentIrql
+#define KeQueryInterruptTimePrecise TestInterruptTime
 #define NdisAllocateMemoryWithTagPriority TestAllocate
 #define NdisFreeMemory TestFree
 #define ExInitializeRundownProtection TestRundown
@@ -447,7 +456,11 @@ int main(void)
            txMetadata.FrameID == 100 + NcmTalStationTxSlots);
     assert(creditPauses == creditRestarts + 1);
     burstDmaError = TRUE;
-    assert(NcmTalServiceStationTxBatch(tal, TestBurstDma, &storage));
+    {
+        NcmTalTxQueueAge age;
+        assert(NcmTalServiceStationTxBatch(tal, TestBurstDma, &storage, &age));
+        assert(age.oldestUs == NcmTalStationTxSlots && age.newestUs == 1);
+    }
     burstDmaError = FALSE;
     assert(!storage.stationTxCount && burstSent == NcmTalStationTxSlots &&
            creditPauses == creditRestarts);

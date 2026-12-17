@@ -11,8 +11,14 @@ typedef struct {
     WDI_FRAME_ID id;
     ULONG bytes;
     ULONG exemption;
+    ULONGLONG queuedAt;
     UCHAR frame[NcmDpStationTxMaxBytes];
 } NcmTalTxSlot;
+
+typedef struct {
+    ULONG oldestUs;
+    ULONG newestUs;
+} NcmTalTxQueueAge;
 
 /* The TAL owns RX storage until WDI returns each indicated frame. */
 typedef struct NcmTal {
@@ -72,7 +78,8 @@ NDIS_STATUS NcmTalStationReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes);
 NDIS_STATUS NcmTalQueueStationReceive(NcmTal *tal, const UCHAR *frame, ULONG bytes);
 NDIS_STATUS NcmTalIndicateStationReceive(NcmTal *tal, ULONG *accepted);
 VOID NcmTalServiceStationTx(NcmTal *tal, NcmTalStationSend send, PVOID sendContext);
-BOOLEAN NcmTalServiceStationTxBatch(NcmTal *tal, NcmTalStationBatchSend send, PVOID sendContext);
+BOOLEAN NcmTalServiceStationTxBatch(NcmTal *tal, NcmTalStationBatchSend send, PVOID sendContext,
+                                    NcmTalTxQueueAge *age);
 NDIS_STATUS NcmTalStopStation(NcmTal *tal);
 VOID NcmTalAuthorizeStation(NcmTal *tal);
 

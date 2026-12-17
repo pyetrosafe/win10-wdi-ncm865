@@ -302,10 +302,12 @@ VOID NcmTalServiceStationTx(NcmTal *tal, NcmTalStationSend send, PVOID sendConte
     NcmReturnStationTxCredit(tal);
 }
 
-BOOLEAN NcmTalServiceStationTxBatch(NcmTal *tal, NcmTalStationBatchSend send, PVOID sendContext)
+BOOLEAN NcmTalServiceStationTxBatch(NcmTal *tal, NcmTalStationBatchSend send, PVOID sendContext,
+                                    NcmTalTxQueueAge *age)
 {
     NcmDpStationTxFrame frames[NcmTalStationTxSlots];
     ULONG count, head, i;
+    ULONGLONG now, qpc;
     KIRQL irql;
 
     KeAcquireSpinLock(&tal->receiveLock, &irql);
@@ -316,6 +318,11 @@ BOOLEAN NcmTalServiceStationTxBatch(NcmTal *tal, NcmTalStationBatchSend send, PV
     }
     count = tal->stationTxCount;
     head = tal->stationTxHead;
+    now = KeQueryInterruptTimePrecise(&qpc);
+    age->oldestUs = (ULONG)min((now - tal->stationTx[head].queuedAt) / 10, MAXULONG);
+    age->newestUs = (ULONG)min(
+        (now - tal->stationTx[(head + count - 1) % NcmTalStationTxSlots].queuedAt) / 10,
+        MAXULONG);
     for (i = 0; i < count; ++i) {
         const NcmTalTxSlot *slot = &tal->stationTx[(head + i) % NcmTalStationTxSlots];
         frames[i].frame = slot->frame;
@@ -467,7 +474,9 @@ static BOOLEAN NcmTakeStationTxOne(NcmTal *tal)
     KeAcquireSpinLock(&tal->receiveLock, &irql);
     if (copied) {
         if (tal->stationTxWindow) {
+            ULONGLONG qpc;
             slot->bytes = bytes;
+            slot->queuedAt = KeQueryInterruptTimePrecise(&qpc);
             ++tal->stationTxCount;
         } else {
             cancelNotify = TRUE;
