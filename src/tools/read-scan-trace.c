@@ -130,7 +130,8 @@ static VOID WINAPI OnEvent(PEVENT_RECORD event)
         "station-key", "station-key-request", "station-authorize", "station-peer-lost", "station-tx-completed",
         "station-tx-stats", "scan-vht80", "scan-vht80-restriction", "station-ht20-sgi",
         "scan-reg-domain", "scan-vht80-policy", "scan-11d-probe", "scan-11d-stop", "scan-11d-last",
-        "scan-region-reply", "scan-region-country", "scan-region-vht80", "station-tx-service"
+        "scan-region-reply", "scan-region-country", "scan-region-vht80", "station-tx-service",
+        "station-rx-submit", "station-rx-refill"
     };
     ULONG values[2];
     USHORT id = event->EventHeader.EventDescriptor.Id;

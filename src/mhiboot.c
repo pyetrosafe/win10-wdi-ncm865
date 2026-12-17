@@ -5791,6 +5791,7 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker, ULONG 
     NcmDpLinkAddress *refillRing;
     volatile ULONG *head, *tail;
     ULONG ring, sampled = 0, valid = 0, eapol = 0, copied = 0;
+    ULONG attempted = 0, queued = 0, refillRefreshes = 0, refillRecovered = 0;
     if (processed)
         *processed = 0;
     if (!resources->quickWmiStartup || worker->wire->httRxSetupStatus != STATUS_SUCCESS)
@@ -5824,9 +5825,18 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker, ULONG 
                 if (offset > contexts->dpExtraBytes ||
                     record->bytes > contexts->dpExtraBytes - offset)
                     return STATUS_DEVICE_DATA_ERROR;
-                // If the firmware tail writeback is still in flight, retry this entry.
-                if (!refill->consumed[slot])
-                    break;
+                // Refresh a stale tail before deferring a completed RX entry.
+                if (!refill->consumed[slot]) {
+                    if (!link->authorized)
+                        break;
+                    ++refillRefreshes;
+                    if (NcmRxRefillObserve(refill, *tail))
+                        return STATUS_DEVICE_DATA_ERROR;
+                    if (!refill->consumed[slot])
+                        break;
+                    ++refillRecovered;
+                    KeMemoryBarrier();
+                }
                 buffer = contexts->dpExtraArena + (SIZE_T)offset;
                 ++valid;
                 if (deliver && NcmRxDescribeReo(descriptor, resources->rxRecords,
@@ -5848,6 +5858,10 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker, ULONG 
                         if (handshake) {
                             ++copied;
                             NcmTraceWdi(NcmTraceTalReceiveIndicate, (ULONG)status, frameBytes);
+                        } else if (link->authorized) {
+                            ++attempted;
+                            if (status == NDIS_STATUS_SUCCESS)
+                                ++queued;
                         }
                         RtlSecureZeroMemory(resources->stationRxFrame, frameBytes);
                     }
@@ -5883,6 +5897,10 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker, ULONG 
         NcmTraceWdi(NcmTraceReoEapol, eapol, valid);
         NcmTraceWdi(NcmTraceWdiEapol, copied, eapol);
     }
+    if (attempted)
+        NcmTraceWdi(NcmTraceStationRxSubmit, attempted, queued);
+    if (refillRefreshes)
+        NcmTraceWdi(NcmTraceStationRxRefill, refillRefreshes, refillRecovered);
     if (processed)
         *processed = sampled;
     return STATUS_SUCCESS;
