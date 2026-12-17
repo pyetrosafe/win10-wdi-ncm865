@@ -1277,7 +1277,7 @@ static ULONG NcmProbePassiveScan(NcmMhiContexts *contexts, NcmQmiWireEvidence *w
 
     wire->scanProbeStatus = (ULONG)STATUS_DEVICE_NOT_READY;
     if (wire->wmiInitReceivedCount < 3 ||
-        NcmWmiFindSinglePdev(wire->wmiEvents[2], wire->wmiEventLengths[2], &pdev))
+        NcmWmiFindSinglePdev(wire->wmiEvents[2], wire->wmiEventLengths[2], &pdev, NULL))
         return 0;
     for (i = 0; i < NcmScanChannels; ++i) {
         if (NcmWmiRegAllows(wire->postInitEvents[2], wire->postInitEventLengths[2],
@@ -1604,7 +1604,7 @@ static VOID NcmProbeStationVdev(NcmMhiContexts *contexts, NcmQmiWireEvidence *wi
         wire->wmiPostEchoStatus != STATUS_SUCCESS || wire->wmiPostEchoTail != 8 ||
         !wire->wmiCreditsAvailable || wire->wmiCreditParseErrors ||
         wire->wmiInitFrameBytes < 52 ||
-        NcmWmiFindSinglePdev(wire->wmiEvents[2], wire->wmiEventLengths[2], &pdev))
+        NcmWmiFindSinglePdev(wire->wmiEvents[2], wire->wmiEventLengths[2], &pdev, NULL))
         return;
     endpoint = (NcmReadLe32(wire->wmiConnectResponse + 12) >> 8) & 0xffu;
     mac = wire->wmiInitFrame + 40;
@@ -5127,6 +5127,7 @@ struct NcmIpcrDiagnosticWorker {
     UCHAR stationPendingMac[6];
     BOOLEAN stationMacPending;
     BOOLEAN stationHt20;
+    uint32_t stationHt20Sgi;
     NcmWmiStationComplete stationComplete;
     const NcmWmiStationDatapath *stationDatapath;
     NcmStationLink link;
@@ -5339,6 +5340,8 @@ static NTSTATUS NcmExchangeManagement(NcmIpcrDiagnosticWorker *worker, BOOLEAN a
     int length;
     NTSTATUS status;
     NcmDot11AssocPhy phy = worker->stationHt20 ? NcmDot11AssocHt20 : NcmDot11AssocErp;
+    if (worker->stationHt20Sgi)
+        phy = NcmDot11AssocHt20Sgi;
 
     C_ASSERT(FramesOffset + NcmMgmtTxSlots * FrameCapacity <= NcmMhiRddmVectorOffset);
     exchange.target = &worker->stationTarget;
@@ -5581,6 +5584,7 @@ static NTSTATUS NcmConfirmStationPeer(NcmIpcrDiagnosticWorker *worker,
     if (worker->stationHt20 || worker->stationTarget.vht80.centerMhz) {
         peer.htMcs = rates->htMcs;
         peer.htAmpdu = rates->htAmpdu;
+        peer.ht20Sgi = worker->stationHt20Sgi && rates->ht20Sgi;
     }
     if (worker->stationTarget.vht80.centerMhz) {
         if (!rates->vhtPresent)
@@ -5593,6 +5597,8 @@ static NTSTATUS NcmConfirmStationPeer(NcmIpcrDiagnosticWorker *worker,
     RtlCopyMemory(peer.rates, rates->rates, sizeof(rates->rates));
     if (NcmWmiBuildPeerAssoc(command, RTL_NUMBER_OF(command), &words, &peer))
         return STATUS_NOT_SUPPORTED;
+    if (peer.htMcs && !peer.vht80)
+        NcmTraceWdi(NcmTraceStationHt20Sgi, worker->stationHt20Sgi, peer.ht20Sgi);
     reply.match = NcmMatchStationPeerAssoc;
     reply.context = &peer;
     return NcmWmiRuntimeCommand(worker->resources, worker->stopFlag, worker,
@@ -6598,6 +6604,13 @@ static NTSTATUS NcmAssociateStation(NcmIpcrDiagnosticWorker *worker)
         return STATUS_NOT_SUPPORTED;
     }
     worker->stationHt20 = (target->allowedPhy & NcmWdiAllowHt) != 0;
+    worker->stationHt20Sgi = 0;
+    if (worker->stationHt20 && !target->vht80.centerMhz) {
+        uint32_t pdev;
+        if (NcmWmiFindSinglePdev(wire->wmiEvents[2], wire->wmiEventLengths[2],
+                                 &pdev, &worker->stationHt20Sgi) || pdev != wire->vdevPdevId)
+            worker->stationHt20Sgi = 0;
+    }
     if (worker->stationHt20)
         start[33] = 5u | (1u << 11); /* MODE_11NG_HT20, ALLOW_HT */
     // Firmware startup uses requestor zero. This worker serializes commands.

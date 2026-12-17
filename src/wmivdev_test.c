@@ -8,9 +8,16 @@ int main(void)
     uint32_t pdev = 0;
     uint32_t event[] = {0x00200002, 0, 0x4009, 0x00120018,
                         0x02100014, 0, 1, 0, 0, 3};
-    assert(NcmWmiFindSinglePdev((const uint8_t *)event, sizeof(event), &pdev) == 0);
+    uint32_t sgi = 1;
+    uint32_t htEvent[] = {0x002c0002, 0, 0x4009, 0x00120024,
+                          0x02100020, 0, 1, 0, 0, 1, 0, 0, 3};
+    assert(NcmWmiFindSinglePdev((const uint8_t *)event, sizeof(event), &pdev, &sgi) == 0);
+    assert(sgi == 0);
     assert(pdev == 1);
-    assert(NcmWmiFindSinglePdev((const uint8_t *)event, sizeof(event) - 1, &pdev) != 0);
+    assert(NcmWmiFindSinglePdev((const uint8_t *)event, sizeof(event) - 1, &pdev, &sgi) != 0);
+    assert(NcmWmiFindSinglePdev((const uint8_t *)htEvent, sizeof(htEvent), &pdev, &sgi) == 0 && sgi == 1);
+    htEvent[12] = 1;
+    assert(NcmWmiFindSinglePdev((const uint8_t *)htEvent, sizeof(htEvent), &pdev, &sgi) == 0 && sgi == 0);
     assert(NcmWmiBuildStation(out, NcmWmiVdevCreateWords, mac, 1, 2) == 0);
     assert(out[0] == 0x0056002c && out[2] == 2);
     assert(out[4] == 0x56341202 && out[5] == 0x9a78);

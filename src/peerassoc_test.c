@@ -36,6 +36,10 @@ int main(void)
     assert(n == NcmPeerAssocMaxWords && out[6] == 0x1022 && out[10] == 16383);
     assert(out[11] == 1 && out[12] == 9 && out[13] == 2 && out[15] == 5 && out[19] == 16);
     assert(out[66] == 0x00110010 && out[67] == 0x03020100 && out[70] == 0x0f0e0d0c);
+    arg.ht20Sgi = 1;
+    assert(!NcmWmiBuildPeerAssoc(out, NcmPeerAssocMaxWords, &n, &arg));
+    assert(out[9] == 0x2c && out[12] == 13);
+    arg.ht20Sgi = 0;
     arg.peerFlags = 4;
     arg.vht80 = 1;
     arg.vhtRxMcsMap = 0xfffa;

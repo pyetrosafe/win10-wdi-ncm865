@@ -44,10 +44,12 @@ int NcmWmiBuildPeerAssoc(uint32_t *out, uint32_t capacityWords,
     out[18] = arg->rateCount;
     if (htCount) {
         out[6] |= 0x1002; /* HT and QoS */
-        out[9] = 0x0c; /* HT20, no SM power save, long guard interval */
+        out[9] = 0x0c | (arg->ht20Sgi ? 0x20u : 0u);
         out[10] = (1u << (13 + (arg->htAmpdu & 3))) - 1;
         out[11] = densityUs[(arg->htAmpdu >> 2) & 7];
         out[12] = 8u | (arg->htMcs & 0xff00 ? 1u : 0u);
+        if (arg->ht20Sgi)
+            out[12] |= 4u; /* WMI_HOST_RC_SGI_FLAG */
         out[13] = arg->htMcs & 0xff00 ? 2u : 1u;
         out[15] = 5; /* MODE_11NG_HT20 */
         out[19] = htCount;

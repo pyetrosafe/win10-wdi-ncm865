@@ -184,6 +184,8 @@ int main(void)
     {
         uint8_t ies[54] = {45, 26, 0x0c, 0, 0x0d, 0xff, 0x80};
         uint8_t htAssoc[109];
+        uint8_t htResponse[NcmAssocRespBytes + 3 + sizeof(ies)] = {0};
+        NcmDot11AssocRates rates;
         uint8_t ampdu = 0;
         const uint8_t wmm[] = {221, 24, 0, 0x50, 0xf2, 2, 1, 1};
         memcpy(ies + 28, wmm, sizeof(wmm));
@@ -195,6 +197,19 @@ int main(void)
         bytes = NcmDot11BuildAssocRequest(htAssoc, sizeof(htAssoc), ap, sta, 1, 10,
                                           (const uint8_t *)"test", 4, 1, 1);
         assert(bytes == 109 && htAssoc[72] == 45 && htAssoc[100] == 221);
+        assert(!(htAssoc[74] & 0x20));
+        bytes = NcmDot11BuildAssocRequest(htAssoc, sizeof(htAssoc), ap, sta, 1, 10,
+            (const uint8_t *)"test", 4, 1, NcmDot11AssocHt20Sgi);
+        assert(bytes == 109 && (htAssoc[74] & 0x22) == 0x20);
+        htResponse[NcmAssocRespBytes] = 1;
+        htResponse[NcmAssocRespBytes + 1] = 1;
+        htResponse[NcmAssocRespBytes + 2] = 0x8c;
+        ies[2] = 0x2c;
+        memcpy(htResponse + NcmAssocRespBytes + 3, ies, sizeof(ies));
+        assert(!NcmDot11ParseAssocRates(htResponse, sizeof(htResponse), &rates));
+        assert(rates.htMcs == 0x80ff && rates.ht20Sgi == 1);
+        assert(NcmDot11ParseAssocRates(htResponse, sizeof(htResponse) - 1, &rates) ||
+               rates.ht20Sgi == 0);
     }
     {
         uint8_t wide[117];

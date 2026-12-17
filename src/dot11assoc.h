@@ -31,6 +31,7 @@ typedef struct {
     uint8_t rateCount;
     uint16_t htMcs;
     uint8_t htAmpdu;
+    uint8_t ht20Sgi;
     uint8_t vhtPresent;
     uint16_t vhtRxMcsMap;
     uint16_t vhtTxMcsMap;
@@ -38,7 +39,7 @@ typedef struct {
 } NcmDot11AssocRates;
 
 typedef enum {
-    NcmDot11AssocErp, NcmDot11AssocHt20, NcmDot11AssocVht80
+    NcmDot11AssocErp, NcmDot11AssocHt20, NcmDot11AssocVht80, NcmDot11AssocHt20Sgi
 } NcmDot11AssocPhy;
 
 /* Reads the two HT20 stream masks when a complete WMM parameter IE is present. */

@@ -86,9 +86,12 @@ int NcmWmiParseVdevStartResponse(const uint8_t *frame, uint32_t bytes,
     return 0;
 }
 
-int NcmWmiFindSinglePdev(const uint8_t *frame, uint32_t bytes, uint32_t *pdevId)
+int NcmWmiFindSinglePdev(const uint8_t *frame, uint32_t bytes, uint32_t *pdevId,
+                        uint32_t *ht20Sgi)
 {
     uint32_t payload, trailer, pos, end;
+    if (ht20Sgi)
+        *ht20Sgi = 0;
     if (!frame || !pdevId || bytes < 12 ||
         (NcmVdevLe32(frame + 8) & 0xffffff) != 0x4009)
         return -1;
@@ -127,6 +130,10 @@ int NcmWmiFindSinglePdev(const uint8_t *frame, uint32_t bytes, uint32_t *pdevId)
                     if (!id)
                         return -1;
                     *pdevId = id;
+                    if (ht20Sgi && n >= 32 && (NcmVdevLe32(frame + pos + 16) & 1)) {
+                        /* 2.4 GHz MAC/PHY: require both WMI HT and HT20 SGI. */
+                        *ht20Sgi = (NcmVdevLe32(frame + pos + 28) & 3) == 3;
+                    }
                     return 0;
                 }
                 pos += n;

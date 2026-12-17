@@ -161,16 +161,18 @@ int NcmDot11BuildRsnPskCcmp(uint8_t *out, uint32_t bytes)
     return NcmRsnPskCcmpBytes;
 }
 
-uint16_t NcmDot11Ht20Mcs(const uint8_t *ies, uint32_t bytes, uint8_t *ampdu)
+static uint16_t ParseHt20Mcs(const uint8_t *ies, uint32_t bytes, uint8_t *ampdu,
+                            uint8_t *sgi)
 {
     static const uint8_t wmm[] = {0, 0x50, 0xf2, 2, 1, 1};
     uint32_t pos = 0;
     uint16_t mcs = 0;
-    uint8_t aggregation = 0;
+    uint8_t aggregation = 0, shortGi = 0;
     int ht = 0, qos = 0;
     if (!ies || !ampdu)
         return 0;
     *ampdu = 0;
+    *sgi = 0;
     while (pos < bytes) {
         uint32_t id, len;
         if (bytes - pos < 2)
@@ -184,6 +186,7 @@ uint16_t NcmDot11Ht20Mcs(const uint8_t *ies, uint32_t bytes, uint8_t *ampdu)
                 return 0;
             ht = 1;
             aggregation = ies[pos + 2] & 0x1f;
+            shortGi = (Get16(ies + pos) & 0x20) != 0;
             mcs = (uint16_t)Get16(ies + pos + 3);
             if ((Get16(ies + pos) & 0x0c) != 0x0c)
                 mcs &= 0xff; /* More than one stream needs unrestricted SM power save. */
@@ -197,7 +200,14 @@ uint16_t NcmDot11Ht20Mcs(const uint8_t *ies, uint32_t bytes, uint8_t *ampdu)
     if (!qos || !(mcs & 0xff))
         return 0;
     *ampdu = aggregation;
+    *sgi = shortGi;
     return mcs;
+}
+
+uint16_t NcmDot11Ht20Mcs(const uint8_t *ies, uint32_t bytes, uint8_t *ampdu)
+{
+    uint8_t sgi;
+    return ParseHt20Mcs(ies, bytes, ampdu, &sgi);
 }
 
 int NcmDot11BuildAssocRequest(uint8_t *out, uint32_t bytes,
@@ -215,7 +225,8 @@ int NcmDot11BuildAssocRequest(uint8_t *out, uint32_t bytes,
 
     if (!out || !ValidUnicast(bssid) || !ValidUnicast(sa) || !ssid ||
         !ssidBytes || ssidBytes > NcmSsidMaxBytes ||
-        (phy != NcmDot11AssocErp && phy != NcmDot11AssocHt20 && phy != NcmDot11AssocVht80))
+        (phy != NcmDot11AssocErp && phy != NcmDot11AssocHt20 &&
+         phy != NcmDot11AssocHt20Sgi && phy != NcmDot11AssocVht80))
         return -1;
     need = NcmAssocFixedBytes + 2 + ssidBytes + 10 +
            (phy == NcmDot11AssocVht80 ? sizeof(vhtCaps) : 6) +
@@ -252,6 +263,8 @@ int NcmDot11BuildAssocRequest(uint8_t *out, uint32_t bytes,
     if (phy != NcmDot11AssocErp) {
         uint32_t htStart = pos;
         for (i = 0; i < sizeof(htCaps); ++i) out[pos++] = htCaps[i];
+        if (phy == NcmDot11AssocHt20Sgi)
+            out[htStart + 2] |= 0x20; /* IEEE HT Capabilities: short GI on 20 MHz. */
         if (phy == NcmDot11AssocVht80) {
             out[htStart + 2] |= 2; /* allow 20/40 MHz HT within the VHT channel */
             for (i = 0; i < sizeof(vhtCaps); ++i) out[pos++] = vhtCaps[i];
@@ -345,8 +358,8 @@ int NcmDot11ParseAssocRates(const uint8_t *frame, uint32_t bytes,
         result.vhtRxMcsMap = result.vhtTxMcsMap = 0;
     }
     result.capabilities = (uint16_t)Get16(frame + 24);
-    result.htMcs = NcmDot11Ht20Mcs(frame + NcmAssocRespBytes, bytes - NcmAssocRespBytes,
-                                   &result.htAmpdu);
+    result.htMcs = ParseHt20Mcs(frame + NcmAssocRespBytes, bytes - NcmAssocRespBytes,
+                                &result.htAmpdu, &result.ht20Sgi);
     for (i = 0; i < NcmLegacyRates; ++i)
         if (supported & (1u << i))
             result.rates[result.rateCount++] = LegacyRates[i] & 0x7f;

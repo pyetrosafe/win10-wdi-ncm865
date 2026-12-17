@@ -15,6 +15,7 @@ typedef struct {
     uint32_t rateCount;
     uint16_t htMcs;
     uint8_t htAmpdu;
+    uint8_t ht20Sgi;
     uint8_t vht80;
     uint16_t vhtRxMcsMap;
     uint16_t vhtTxMcsMap;
