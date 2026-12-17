@@ -1,5 +1,9 @@
 ## Estado Executivo Atual (Handoff)
 
+- **Próximo boot:** verificar e testar a versão efetivamente carregada da NCM865 antes de instalar outro pacote. A v0.100.153 passou nesta sessão em detecção, visibilidade da rede, associação e duas sondas HTTPS vinculadas à placa. No boot, conferir PnP, WPA2, PHY, canal e os motivos de restrição VHT80. O desempenho é o primeiro item pendente de `PLAN.md`. Comparar medições pela NCM865 e pelo tethering USB no mesmo servidor quando disponível. A referência registrada é 337,43/316,11 Mbps e 5/87/64 ms. A meta continua aberta. Build WDK e 29 testes passaram.
+
+- **Retomada do Codex validada em simulação:** a tarefa de produção agora chama o PowerShell diretamente e mantém o gatilho de logon, a raiz do workspace e a sessão configurada. Duas execuções manuais de uma tarefa agendada isolada retomaram a mesma sessão de teste em processos separados, continuaram o plano sintético e terminaram com código 0. Uma execução sem ID de sessão retornou código 1. O primeiro teste após reinício real deve confirmar a retomada com internet disponível.
+
 - **v0.100.153 compilada e assinada:** o diagnóstico de varredura distingue os motivos de restrição de VHT80 reportados pelas regras do firmware. O build WDK, o catálogo e os 29 testes passaram após a reorganização do workspace. A validação em hardware desta versão ainda está pendente.
 
 - **v0.100.152 em hardware:** PnP 0 no boot, WLFW 28/28 e Windows reconheceu suporte a 802.11ac. A varredura de 38 canais confirmou o bloco de 5 GHz restrito. A conexão WPA2-CCMP em 2,4 GHz passou em duas consultas HTTPS. As sondas de 4 MiB mediram 46,88/33,76 e 49,56/29,19 Mbps. Os 29 testes passaram.
@@ -72,11 +76,11 @@
 
 - **v0.100.135 selecionada:** após o reinício, verificar e testar a versão carregada antes de qualquer troca. Confirmar PnP, varredura, WPA2 e HTTPS pela NCM865, conferir o PHY de associação informado pelo Windows e repetir a sonda de 256 KiB da v0.100.134. A versão habilita HT20 em 2,4 GHz quando o ponto de acesso e a política WDI permitem. Build WDK, pacote assinado, catálogo e 29 testes passaram.
 
+## Handoff anterior
+
 - **v0.100.134 em hardware:** PnP 0, varredura, WPA2-CCMP e duas sondas HTTPS pela placa confirmados. A mesma transferência curta de 256 KiB subiu de 0,76/0,28 para 7,45/3,85 Mbps. A rede anuncia 802.11ax em ambas as bandas, inclusive no canal 128 em 5 GHz. O port ainda associa apenas em 2,4 GHz legado. O próximo passo é atacar a serialização do TX e implementar a negociação de um modo de maior vazão com tratamento do canal DFS adequado à estação.
 
 - **Desempenho reaberto, v0.100.134 selecionada:** após o reinício, verificar e testar o driver carregado antes de qualquer troca. Confirmar PnP, varredura, WPA2 e HTTPS pela placa. Comparar a mesma sonda vinculada à interface e o Speedtest com a linha de base. Build WDK, assinatura, catálogo e 29 testes passaram. O plano exige 300 Mbps de download e upload e latências abaixo de 100 ms.
-
-## Handoff anterior
 
 - **Linha de base, v0.100.133:** Speedtest com 0,93/0,27 Mbps e latências de 1409/2191/4111 ms. O tethering USB registrou 337,43/316,11 Mbps e 5/87/64 ms. A sonda adicional de 256 KiB por HTTPS, com socket vinculado à NCM865, mediu 0,76/0,28 Mbps. Esse teste curto inclui abertura TCP/TLS e serve para comparação com a mesma sonda.
 

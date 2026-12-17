@@ -2,13 +2,23 @@ param(
     [Parameter(Mandatory)][string]$DeviceInstanceId,
     [Parameter(Mandatory)][string]$Profile,
     [Parameter(Mandatory)][string]$LogPath,
-    [string]$ReaderPath = (Join-Path $PSScriptRoot 'read-scan-trace.exe'),
-    [string]$ProbePath = (Join-Path $PSScriptRoot 'confirm-interface-internet.ps1'),
+    [string]$ReaderPath,
+    [string]$ProbePath,
     [string]$StartupTask,
     [switch]$CheckOnce
 )
 
 $ErrorActionPreference = 'Stop'
+if (!$ReaderPath) {
+    $ReaderPath = Join-Path $PSScriptRoot 'read-scan-trace.exe'
+    if (!(Test-Path -LiteralPath $ReaderPath -PathType Leaf)) {
+        $ReaderPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'build\read-scan-trace.exe'
+    }
+}
+if (!$ProbePath) {
+    $ProbePath = Join-Path $PSScriptRoot 'confirm-interface-internet.ps1'
+}
+
 function Record([string]$Line) {
     Add-Content -LiteralPath $LogPath -Value ((Get-Date).ToString('o') + ' ' + $Line)
 }
