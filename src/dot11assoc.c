@@ -219,8 +219,8 @@ int NcmDot11BuildAssocRequest(uint8_t *out, uint32_t bytes,
     static const uint8_t htCaps[28] = {45, 26, 0x0c, 0, 0, 0xff, 0xff};
     static const uint8_t wmmInfo[] = {221, 7, 0, 0x50, 0xf2, 2, 0, 1, 0};
     static const uint8_t ofdm[] = {0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c};
-    /* 80 MHz and MCS 0-7 on two spatial streams. */
-    static const uint8_t vhtCaps[] = {191, 12, 0, 0, 0, 0, 0xf0, 0xff, 0, 0, 0xf0, 0xff, 0, 0};
+    /* 80 MHz and MCS 0-9 on two spatial streams. */
+    static const uint8_t vhtCaps[] = {191, 12, 0, 0, 0, 0, 0xfa, 0xff, 0, 0, 0xfa, 0xff, 0, 0};
     uint32_t need, pos = NcmAssocFixedBytes, i;
 
     if (!out || !ValidUnicast(bssid) || !ValidUnicast(sa) || !ssid ||

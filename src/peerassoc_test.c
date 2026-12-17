@@ -48,7 +48,11 @@ int main(void)
     assert(!NcmWmiBuildPeerAssoc(out, NcmPeerAssocMaxWords, &n, &arg));
     assert(out[6] == 0x06001006 && out[10] == 65535);
     assert(out[13] == 2 && out[14] == arg.vhtCapabilities && out[15] == 10);
-    assert(out[71] == 0x00660014 && out[73] == 0xfffc && out[75] == 0xfff0);
+    assert(out[71] == 0x00660014 && out[73] == 0xfffa && out[75] == 0xfffe);
+    arg.vhtRxMcsMap = 0xffaa;
+    arg.vhtTxMcsMap = 0xffa9;
+    assert(!NcmWmiBuildPeerAssoc(out, NcmPeerAssocMaxWords, &n, &arg));
+    assert(out[73] == 0xfffa && out[75] == 0xfff9);
     arg.vhtRxMcsMap = 0xffff;
     assert(NcmWmiBuildPeerAssoc(out, NcmPeerAssocMaxWords, &n, &arg) && n == 0);
     arg.vhtRxMcsMap = 0xfffa;

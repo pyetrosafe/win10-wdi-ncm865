@@ -220,23 +220,23 @@ int main(void)
                 (const uint8_t *)"test", 4, 1, NcmDot11AssocVht80, 0) == sizeof(wide));
         assert(wide[34] == 1 && wide[35] == 8 && wide[36] == 0x8c && wide[43] == 0x6c);
         assert(wide[44] == 48 && wide[66] == 45 && (wide[68] & 2));
-        assert(wide[94] == 191 && wide[95] == 12 && wide[100] == 0xf0 &&
-               wide[101] == 0xff && wide[104] == 0xf0 && wide[108] == 221);
+        assert(wide[94] == 191 && wide[95] == 12 && wide[100] == 0xfa &&
+               wide[101] == 0xff && wide[104] == 0xfa && wide[108] == 221);
         assert(wide[98] == 0 && wide[99] == 0);
         assert(NcmDot11BuildAssocRequest(wide, sizeof(wide), ap, sta, 1, 10,
                 (const uint8_t *)"test", 4, 1, NcmDot11AssocVht80,
                 2u << NcmDot11VhtAmpduShift) == sizeof(wide));
-        assert(wide[98] == 0 && wide[99] == 1 && wide[100] == 0xf0);
+        assert(wide[98] == 0 && wide[99] == 1 && wide[100] == 0xfa);
         assert(NcmDot11BuildAssocRequest(wide, sizeof(wide), ap, sta, 1, 10,
                 (const uint8_t *)"test", 4, 1, NcmDot11AssocVht80,
                 (3u << NcmDot11VhtAmpduShift) | NcmDot11VhtSgi80) == sizeof(wide));
         assert(wide[96] == NcmDot11VhtSgi80 && wide[98] == 0x80 &&
-               wide[99] == 1 && wide[100] == 0xf0);
+               wide[99] == 1 && wide[100] == 0xfa);
         assert(NcmDot11BuildAssocRequest(wide, sizeof(wide), ap, sta, 1, 10,
                 (const uint8_t *)"test", 4, 1, NcmDot11AssocVht80,
                 (4u << NcmDot11VhtAmpduShift) | NcmDot11VhtSgi80) == sizeof(wide));
         assert(wide[96] == NcmDot11VhtSgi80 && wide[98] == 0 &&
-               wide[99] == 2 && wide[100] == 0xf0);
+               wide[99] == 2 && wide[100] == 0xfa);
         assert(NcmDot11BuildAssocRequest(wide, sizeof(wide), ap, sta, 1, 10,
                 (const uint8_t *)"test", 4, 1, NcmDot11AssocVht80,
                 5u << NcmDot11VhtAmpduShift) < 0);

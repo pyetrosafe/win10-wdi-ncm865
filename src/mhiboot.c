@@ -5677,6 +5677,7 @@ static NTSTATUS NcmConfirmStationPeer(NcmIpcrDiagnosticWorker *worker,
         peer.vht80 = TRUE;
         peer.vhtRxMcsMap = rates->vhtRxMcsMap;
         peer.vhtTxMcsMap = rates->vhtTxMcsMap;
+        NcmTraceWdi(NcmTraceStationVhtMcs, peer.vhtRxMcsMap, peer.vhtTxMcsMap);
         peer.vhtCapabilities = rates->vhtCapabilities;
         if (!(local & NcmDot11VhtSgi80))
             peer.vhtCapabilities &= ~NcmDot11VhtSgi80;

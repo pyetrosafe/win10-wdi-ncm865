@@ -77,10 +77,9 @@ int NcmWmiBuildPeerAssoc(uint32_t *out, uint32_t capacityWords,
     pos += htWords;
     out[pos++] = 0x00660014; /* VHT rate set */
     if (arg->vht80) {
-        // WMI labels these maps from the firmware's direction. Limit to
-        // the two streams and MCS 0-7 advertised by this station.
-        out[pos + 1] = (arg->vhtTxMcsMap & 12) == 12 ? 0xfffcu : 0xfff0u;
-        out[pos + 3] = (arg->vhtRxMcsMap & 12) == 12 ? 0xfffcu : 0xfff0u;
+        // Preserve the peer's direction and MCS limit for the first two streams.
+        out[pos + 1] = arg->vhtRxMcsMap | 0xfff0u;
+        out[pos + 3] = arg->vhtTxMcsMap | 0xfff0u;
     }
     pos += 5;
     for (i = 0; i < 4; ++i)
