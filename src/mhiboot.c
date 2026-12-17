@@ -6895,7 +6895,9 @@ static NTSTATUS NcmIpcrWorkerServiceStation(NcmIpcrDiagnosticWorker *worker)
         const uint8_t *rules = worker->wire->postInitEvents[2];
         const uint32_t rulesBytes = worker->wire->postInitEventLengths[2];
         NcmWmiRuntimeReply reply = {0x3001, 0, 0, FALSE, FALSE, FALSE};
-        NcmTraceWdi(NcmTraceScanRegDomain, NcmWmiRegDomain(rules, rulesBytes), 0);
+        NcmTraceWdi(NcmTraceScanRegDomain, NcmWmiRegDomain(rules, rulesBytes),
+                    (ULONG)NcmWmiSupports11d(worker->wire->wmiEvents[1],
+                                            worker->wire->wmiEventLengths[1]));
         for (i = 0; i < NcmWifiVht80CenterCount; ++i) {
             uint32_t center = NcmWifiVht80Center(i), flags;
             NcmVht80Policy policy = NcmWmiVht80Policy(rules, rulesBytes, center - 30,

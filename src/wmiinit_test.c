@@ -4,10 +4,21 @@
 
 int main(void)
 {
+    uint32_t services[37] = {0x008c0002, 0, 1, 0x00200000, 0x00100080};
+    const uint8_t *ready = (const uint8_t *)services;
     uint32_t words[NcmWmiInitWords];
     uint32_t status[NcmWmiProbeStatusCount] = {0};
     uint32_t ack[NcmWmiProbeAckCount] = {1, 1, 1, 1};
     uint32_t i;
+    assert(!NcmWmiSupports11d(ready, sizeof(services)));
+    services[34] = 1u << 2; /* Service 118, word 29, bit 2. */
+    assert(NcmWmiSupports11d(ready, sizeof(services)));
+    assert(!NcmWmiSupports11d(ready, sizeof(services) - 1));
+    services[2] = 2;
+    assert(!NcmWmiSupports11d(ready, sizeof(services)));
+    services[2] = 1;
+    services[4] = 0x0010007c;
+    assert(!NcmWmiSupports11d(ready, sizeof(services)));
     assert(NcmWmiProbeComplete(status, ack));
     assert(!NcmWmiProbeComplete(NULL, ack));
     assert(!NcmWmiProbeComplete(status, NULL));

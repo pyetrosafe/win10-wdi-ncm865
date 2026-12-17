@@ -1,5 +1,45 @@
 #include "wmiinit.h"
 
+static uint32_t NcmInitLe32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+int NcmWmiSupports11d(const uint8_t *frame, uint32_t bytes)
+{
+    enum { Service11d = 118, Services = 128, BitsPerWord = 4 };
+    uint32_t payload, trailer, pos = 12, end;
+    int found = 0, supported = 0;
+    if (!frame || bytes < 12 || !frame[0] || (NcmInitLe32(frame + 8) & 0xffffff) != 1)
+        return 0;
+    payload = NcmInitLe32(frame) >> 16;
+    trailer = (frame[1] & 2) ? frame[4] : 0;
+    if (payload < 4 || payload > bytes - 8 || trailer > payload - 4)
+        return 0;
+    end = 8 + payload - trailer;
+    while (pos < end) {
+        uint32_t header, length;
+        if (end - pos < 4)
+            return 0;
+        header = NcmInitLe32(frame + pos);
+        length = header & 0xffff;
+        pos += 4;
+        if (length > end - pos)
+            return 0;
+        if ((header >> 16) == 0x10 && !found) {
+            /* The base bitmap uses only the low four bits of each word. */
+            if (length < (Services / BitsPerWord) * 4)
+                return 0;
+            supported = (frame[pos + (Service11d / BitsPerWord) * 4] &
+                         (1u << (Service11d % BitsPerWord))) != 0;
+            found = 1;
+        }
+        pos += length;
+    }
+    return supported;
+}
+
 int NcmWmiProbeComplete(const uint32_t *status, const uint32_t *ack)
 {
     uint32_t i;
