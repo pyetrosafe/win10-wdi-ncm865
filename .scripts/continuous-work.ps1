@@ -67,7 +67,7 @@ while (-not (Test-Path -LiteralPath $FinishedPath -PathType Leaf)) {
     # Como você está compilando/instalando driver, note o uso de danger-full-access se o Codex precisar rodar pnputil/devcon
     # Toda saída, pensamento, comandos, etc, incluindo erro, vão para saída 2
     codex exec --dangerously-bypass-approvals-and-sandbox resume $SessionId `
-        --output-last-message last-message-codex-exec.txt ` "Continue executando as tarefas pendentes de PLAN.md conforme AGENTS.md."
+        --output-last-message last-message-codex-exec.txt ` "Continue executando as tarefas pendentes de PLAN.md conforme AGENTS.md e .codex/WORKFLOW.md."
         # 1>$null  2>output.log
 
 
