@@ -116,12 +116,12 @@ int main(void)
         reply[2] |= 1u << 31;
         assert(NcmDpReadStationTxCompletion(reply, 0x42, token, &source, &reason, &peer));
     }
-    assert(NcmDpStationTxDistance(248, 8, 2) == 2);
-    assert(NcmDpStationTxDistance(248, 8, 1) < 0);
-    assert(NcmDpStationTxDistance(248, 184, NcmDpStationTxSlots) == 24);
-    assert(NcmDpStationTxDistance(248, 192, NcmDpStationTxSlots) < 0);
+    assert(NcmDpStationTxDistance(504, 8, 2) == 2);
+    assert(NcmDpStationTxDistance(504, 8, 1) < 0);
+    assert(NcmDpStationTxDistance(504, 312, NcmDpStationTxSlots) == 40);
+    assert(NcmDpStationTxDistance(504, 320, NcmDpStationTxSlots) < 0);
     assert(NcmDpStationTxDistance(8, 7, NcmDpStationTxSlots) < 0);
-    assert(NcmDpStationTxDistance(256, 0, NcmDpStationTxSlots) < 0);
+    assert(NcmDpStationTxDistance(512, 0, NcmDpStationTxSlots) < 0);
     puts("DP address plan tests passed");
     return 0;
 }
