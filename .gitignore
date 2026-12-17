@@ -116,4 +116,9 @@ desktop.ini
 # Artefatos locais dos agentes
 # ==========================================
 /.scripts/agent-cooldowns.json
+/.scripts/codex-session.local
 /last-message-codex-exec.txt
+
+# Pacote de referência e captura bruta do teste de conexão
+/Qualcomm NCM865 WIFI Drivers_3.1.0.1430/
+/tests/Screenshot 2026-12-16 at 10-25-56 Speedtest by Ookla - The Global Broadband Speed Test.png
