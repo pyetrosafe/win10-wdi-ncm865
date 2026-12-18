@@ -1,6 +1,6 @@
 ## Estado Executivo Atual (Handoff)
 
-- **v0.100.191 selecionada para o próximo boot:** verificar e testar primeiro o driver carregado antes de instalar outro pacote. Confirmar versão, hash, PnP, varredura, WPA2 e HTTPS. Repetir comparação Web e sondas com ETW. Em station-rx-retry, somar status para descartes por repetição com Retry e detail para tentativas de entrega com Retry. Comparar com station-rx-discard categoria 2 e status de station-rx-submit por fase.
+- **v0.100.191 em hardware:** PnP 0, hash correspondente, cinco redes, WPA2 e HTTPS. NCM865 56,13/214,87 Mbps e 3/8/229 ms. USB 337,93/322,46 Mbps e 5/130/148 ms. Todos os descartes por repetição nas sondas tinham Retry.
 
 - **v0.100.190 em hardware:** PnP 0, hash correspondente, cinco redes, WPA2 e HTTPS. NCM865 48,53/206,26 Mbps e 3/11/226 ms. USB 336,67/320,56 Mbps e 4/105/167 ms. A contagem de aceitação WDI coincidiu com a fila do TAL nas três fases.
 
@@ -2657,3 +2657,7 @@ A sonda HTTPS estimou 49,22/126,38 Mbps. Ping ao gateway em repouso, download e 
 A sonda HTTPS estimou 40,80/115,27 Mbps. Ping ao gateway em repouso, download e upload teve mediana/P95 de 2/4, 20/85 e 16/38 ms, com 18/18, 17/17 e 17/17 respostas. Enfileirados e aceitos coincidiram nas três fases (32, 42.104 e 22.497). Houve 1, 197 e 134 indicações com status 0x00010003 e zero aceitos, compatíveis com fila vazia. O ETW registrou 1.480 descartes por repetição em download e 586 em upload, antes da fila.
 
 **v0.100.191 — contagem do indicador Retry na recepção.** Os contadores separam os quadros com o bit Retry entre descartes por repetição e tentativas de entrega ao TAL. O teste RX verifica a preservação do bit. O indicador isolado não determina a origem das perdas. Build WDK, leitor ETW, assinaturas e 29 testes passaram. O Windows solicitou reinício.
+
+**v0.100.191 — medição do indicador Retry.** Hash correspondente, PnP 0, cinco redes, WPA2 em 802.11ac no canal 149 e duas consultas HTTPS vinculadas. Speedtest Web Multi em Life Tecnologia (Marília) mediu 56,13/214,87 Mbps e 3/8/229 ms na placa e 337,93/322,46 Mbps e 5/130/148 ms no USB. Razões de 16,6% e 66,6%. Uma rodada por interface em contextos separados, mesmo Wi-Fi conforme relato anterior, rotas e sete conexões TCP confirmadas em cada uma, métricas restauradas.
+
+A sonda HTTPS estimou 55,48/121,80 Mbps. Ping ao gateway em repouso, download e upload teve mediana/P95 de 2/3, 36/77 e 16/69 ms, com 18/18, 17/17 e 17/17 respostas. Todos os descartes por repetição tinham Retry (4, 1.202 e 652). Entre as tentativas de entrega, Retry apareceu em 23/315, 353/51.160 e 631/22.409. Todas entraram no TAL. A marca de retransmissão por si só não explica a baixa vazão.
