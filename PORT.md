@@ -1,6 +1,6 @@
 ## Estado Executivo Atual (Handoff)
 
-- **v0.100.188 selecionada para o próximo boot:** primeiro verificar e testar o driver carregado antes de instalar outro pacote. Confirmar versão, hash, PnP, varredura, WPA2 e HTTPS. Repetir comparação Web pareada e sondas vinculadas. Comparar download, latência e uso de CPU sob carga com a v0.100.187 quando houver dados comparáveis.
+- **v0.100.188 em hardware:** PnP 0, hash correspondente, quatro redes, WPA2 e HTTPS. NCM865 33,18/213,27 Mbps e 3/12/214 ms. USB 337,55/322,02 Mbps e 4/108/168 ms. A consulta adicional não demonstrou ganho de download.
 
 - **v0.100.187 em hardware:** primeira conexão com PnP 0, hash correspondente, cinco redes, WPA2 e HTTPS. NCM865 48,83/215,75 Mbps e 3/10/243 ms. USB 336,16/320,85 Mbps e 4/113/150 ms. Todos os pings ao gateway responderam nas três fases.
 
@@ -2633,3 +2633,7 @@ A sonda HTTPS estimou 50,10/115,66 Mbps. Ping ao gateway em repouso, download e 
 A sonda HTTPS estimou 56,43/115,77 Mbps. Ping ao gateway em repouso, download e upload teve mediana/P95 de 2/4, 8/84 e 10/85 ms, com 18/18, 17/17 e 17/17 respostas. As perdas da v0.100.186 não se repetiram nesta amostra. Mantidos 56 quadros para isolar o efeito da espera durante a recepção.
 
 **v0.100.188 — nova consulta após recepção parcial.** Durante a espera por conclusões TX em lote, uma passagem com dados RX abaixo do limite permite consultar imediatamente as conclusões mais uma vez antes da espera temporizada. O prazo do lote e a verificação de parada continuam ativos. Build WDK, assinaturas e 29 testes passaram. O Windows solicitou reinício. O efeito sobre a vazão e o custo de CPU dependem da medição física.
+
+**v0.100.188 — consulta adicional em hardware.** Hash correspondente, PnP 0, quatro redes, WPA2 em 802.11ac no canal 149 e duas consultas HTTPS vinculadas. Speedtest Web Multi em Life Tecnologia (Marília) mediu 33,18/213,27 Mbps e 3/12/214 ms na placa e 337,55/322,02 Mbps e 4/108/168 ms no USB. Razões de 9,8% e 66,2%. Uma rodada por interface em contextos separados, mesmo Wi-Fi conforme relato anterior, rotas e sete conexões TCP confirmadas em cada uma, métricas restauradas.
+
+A sonda HTTPS estimou 47,92/135,12 Mbps. Ping ao gateway em repouso, download e upload teve mediana/P95 de 2/5, 44/84 e 20/77 ms, com 18/18, 17/17 e 17/17 respostas. A CPU do processo System equivaleu a 1,3%, 2,7% e 4,1% de um núcleo nessas fases. A métrica inclui outras atividades do sistema e falta uma medição equivalente da v0.100.187.
