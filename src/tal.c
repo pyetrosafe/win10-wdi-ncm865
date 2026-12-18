@@ -101,10 +101,10 @@ NDIS_STATUS NcmTalQueueStationReceive(NcmTal *tal, const UCHAR *frame, ULONG byt
         goto releaseAccess;
     nb = NET_BUFFER_LIST_FIRST_NB(nbl);
     mdl = nb ? NET_BUFFER_FIRST_MDL(nb) : NULL;
-    if (!mdl || MmGetMdlByteCount(mdl) < NcmTalReceiveBytes ||
-        NET_BUFFER_CURRENT_MDL(nb) != mdl || NET_BUFFER_CURRENT_MDL_OFFSET(nb) ||
-        NET_BUFFER_DATA_OFFSET(nb))
+    if (!mdl || MmGetMdlByteCount(mdl) < NcmTalReceiveBytes) {
+        status = NDIS_STATUS_INVALID_DATA;
         goto freeNbl;
+    }
     data = MmGetSystemAddressForMdlSafe(mdl, NormalPagePriority);
     if (!data)
         goto freeNbl;
@@ -114,6 +114,10 @@ NDIS_STATUS NcmTalQueueStationReceive(NcmTal *tal, const UCHAR *frame, ULONG byt
         goto freeNbl;
     }
     RtlCopyMemory(data, frame, bytes);
+    // Start each indication at the beginning of the pool's backing MDL.
+    NET_BUFFER_CURRENT_MDL(nb) = mdl;
+    NET_BUFFER_CURRENT_MDL_OFFSET(nb) = 0;
+    NET_BUFFER_DATA_OFFSET(nb) = 0;
     NET_BUFFER_DATA_LENGTH(nb) = bytes;
     nbl->SourceHandle = tal->adapter;
     nbl->MiniportReserved[0] = metadata;

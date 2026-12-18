@@ -88,8 +88,9 @@ static PNET_BUFFER_LIST TestAllocateNbl(NDIS_HANDLE pool, USHORT context, USHORT
     receiveAllocated = TRUE;
     NET_BUFFER_LIST_FIRST_NB(&receiveNbl) = &receiveNb;
     NET_BUFFER_FIRST_MDL(&receiveNb) = &receiveMdl;
-    NET_BUFFER_CURRENT_MDL(&receiveNb) = &receiveMdl;
-    NET_BUFFER_DATA_LENGTH(&receiveNb) = sizeof(receiveBuffer);
+    NET_BUFFER_CURRENT_MDL(&receiveNb) = NULL;
+    NET_BUFFER_CURRENT_MDL_OFFSET(&receiveNb) = 2;
+    NET_BUFFER_DATA_OFFSET(&receiveNb) = 2;
     return &receiveNbl;
 }
 
@@ -129,6 +130,8 @@ static VOID TestIndicate(NDIS_HANDLE path, WDI_RX_INDICATION_LEVEL level, WDI_PE
     if (!withholdReceive) {
         currentHandlers->RxGetMpdusHandler(&storage, peer, tid, &nbl);
         assert(nbl == &receiveNbl && receiveBuffer[0] == 0x08 && receiveBuffer[1] == 0x02);
+        assert(NET_BUFFER_CURRENT_MDL(&receiveNb) == &receiveMdl &&
+               !NET_BUFFER_CURRENT_MDL_OFFSET(&receiveNb) && !NET_BUFFER_DATA_OFFSET(&receiveNb));
         assert(NET_BUFFER_DATA_LENGTH(&receiveNb) == 24);
         if (!deferReceiveReturn)
             currentHandlers->RxReturnFramesHandler(&storage, nbl);
