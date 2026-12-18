@@ -5834,6 +5834,8 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker, ULONG 
     tail = (volatile ULONG *)(contexts->dpExtraArena + NcmRxRefillTail);
     for (ring = 0; ring < NcmReoDestinationRings && sampled < sampleLimit; ++ring) {
         NcmReoSnapshot snapshot;
+        const ULONG eligibleBefore = eligible;
+        const ULONG replayBefore = rejected[NcmStationRxRejectReplay];
         ULONG previous = resources->rxConsumer[ring], cursor = previous;
         if (!NcmReadReoSnapshot(resources, ring, &snapshot) || cursor == snapshot.producer)
             continue;
@@ -5919,6 +5921,12 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker, ULONG 
             resources->rxConsumer[ring] = cursor;
             KeMemoryBarrier();
             *head = refill->head * NcmRxRefillWords;
+            if (eligible > eligibleBefore) {
+                // Per-ring counts fit in 16 bits because a pass visits at most 64 entries.
+                ULONG replays = rejected[NcmStationRxRejectReplay] - replayBefore;
+                NcmTraceWdi(NcmTraceStationRxRing, ring,
+                            (replays << 16) | (eligible - eligibleBefore));
+            }
         }
     }
     if (sampled) {

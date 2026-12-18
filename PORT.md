@@ -1,5 +1,7 @@
 ## Estado Executivo Atual (Handoff)
 
+- **v0.100.183 selecionada para o próximo boot:** primeiro verificar e testar versão carregada, hash, PnP, varredura, WPA2 e HTTPS antes de instalar outro pacote. Capturar ETW nas fases de download e upload vinculadas à placa e repetir a comparação Web. Em `station-rx-ring`, status identifica o anel REO, detail contém elegíveis nos 16 bits baixos e descartes por repetição nos 16 altos. Conferir totais contra `station-rx-validate` e `station-rx-discard`. Verificar se o tráfego se distribui por vários anéis antes de investigar ordem de drenagem.
+
 - **v0.100.182 recuperou a conexão:** hash correspondente, PnP 0, cinco redes, WPA2 em 802.11ac no canal 149 e duas consultas HTTPS vinculadas. No Speedtest Web Multi em Life Tecnologia (Marília), NCM865 43,46/171,19 Mbps e 3/10/186 ms. USB 337,08/318,17 Mbps e 4/109/134 ms. A meta continua aberta.
 
 - **v0.100.181 falhou na validação WPA2:** hash correspondente, PnP 0 e seis redes visíveis. A conexão caiu antes de obter HTTPS e a reconexão reproduziu a falha. O ETW registrou `0xC000009A` na indicação RX. O tethering USB estava ativo. A rodada pareada ficou pendente.
@@ -2585,3 +2587,5 @@ Na sonda HTTPS vinculada à NCM865, o agregado estimou 77,63/118,19 Mbps. Ping a
 **v0.100.182 — WPA2 recuperado em hardware.** A placa passou em PnP, hash, varredura, WPA2 em 5 GHz e HTTPS vinculado. O usuário confirmou o mesmo Wi-Fi no telefone e relatou 138,79/167,70 Mbps e 4/8/115 ms na placa contra 333,69/304,32 Mbps e 4/97/61 ms no USB. Na triagem independente no mesmo servidor Life Tecnologia (Marília), em modo Multi e contextos separados, a placa atingiu 43,46/171,19 Mbps e 3/10/186 ms, contra 337,08/318,17 Mbps e 4/109/134 ms no USB. Foram 12,9% e 53,8% da referência. A rota e até sete conexões TCP confirmaram cada interface. As métricas IPv4 foram restauradas. A variação de download entre os ensaios segue sem causa estabelecida.
 
 A sonda HTTPS pela placa estimou 70,45/118,38 Mbps. Ping ao gateway em repouso, download e upload teve mediana/P95 de 2/3, 21/70 e 22/60 ms, com 18/18, 17/17 e 17/17 respostas.
+
+**v0.100.183 — distribuição da recepção por anel.** O novo evento agrega elegíveis e descartes por repetição por anel e passagem. A hipótese é que a drenagem de filas distintas possa influenciar a ordem observada. A evidência disponível ainda não confirma essa hipótese. Build WDK, leitor ETW, assinaturas e 29 testes passaram. O Windows solicitou reinício.
