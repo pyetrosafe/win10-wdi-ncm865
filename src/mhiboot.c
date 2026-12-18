@@ -6198,6 +6198,7 @@ static VOID NcmSendProtectedBatch(PVOID context, NcmDpStationTxFrame *frames, UL
     const volatile ULONG *tail, *head;
     uint64_t *spt, sptOffset, deadline;
     ULONG original, selected, bank = NcmDpStationTxBanks, i, n = 0, remaining;
+    BOOLEAN retriedAfterRx = FALSE;
     ULONG producer = resources->stationTxProducer, consumer = resources->stationTxConsumer;
     ULONG config = NativeCcmpStation | (resources->stationPeer.hasAst ? 1u << 9 : 0);
     NTSTATUS status = STATUS_DEVICE_CONFIGURATION_ERROR;
@@ -6358,6 +6359,12 @@ static VOID NcmSendProtectedBatch(PVOID context, NcmDpStationTxFrame *frames, UL
         if (status != STATUS_SUCCESS)
             break;
         status = STATUS_IO_TIMEOUT;
+        // Recheck completions once after a partial RX burst before sleeping.
+        if (received && received < NcmStationRxBatch && !retriedAfterRx) {
+            retriedAfterRx = TRUE;
+            continue;
+        }
+        retriedAfterRx = FALSE;
         if (received < NcmStationRxBatch &&
             NcmWaitStationDatapath(worker, -1000, FALSE) == STATUS_SUCCESS) {
             status = STATUS_CANCELLED;
