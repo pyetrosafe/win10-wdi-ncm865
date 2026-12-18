@@ -1,6 +1,6 @@
 ## Estado Executivo Atual (Handoff)
 
-- **v0.100.180 selecionada para o próximo boot:** verificar primeiro versão, hash, PnP, varredura, WPA2 e HTTPS pela placa antes de instalar outro pacote. Medir Speedtest Web em Life Tecnologia se disponível e repetir a sonda HTTPS. A busca de conclusão TX agora consulta uma entrada candidata por retorno WBM. Verificar estabilidade sob upload e medir vazão e latência sob carga. Build WDK, assinaturas e 29 testes passaram. O Windows solicitou reinício.
+- **v0.100.180 validada em hardware:** hash correspondente, PnP 0, cinco redes, WPA2 em 802.11ac canal 149 e HTTPS vinculado. Na rodada pareada em Life Tecnologia (Marília), NCM865 50,97/165,51 Mbps e 3/11/241 ms. Tethering USB 338,78/318,01 Mbps e 5/94/156 ms. Saída comprovada por rota e TCP nas duas interfaces. A NCM865 atingiu 15,0% e 52,0% da referência e ficou acima dela em latência sob upload. O plano permanece aberto.
 
 - **v0.100.179 validada em hardware:** hash correspondente, PnP 0, cinco redes, WPA2 em 802.11ac no canal 149 e duas sondas HTTPS vinculadas passaram. Life Tecnologia falhou no teste de latência. A alternativa Internet Way (Marília), pela NCM865, mediu 15,60/172,85 Mbps e 20/20/252 ms. A sonda HTTPS repetível mediu 61,02/108,62 Mbps. A redução do teto RX não demonstrou ganho. Tethering indisponível.
 
@@ -66,6 +66,8 @@
 
 - **v0.100.147 selecionada para reinício:** após reiniciar, verificar e testar o driver efetivamente carregado antes de nova instalação. Confirmar PnP, varredura, WPA2 e HTTPS pela NCM865 e comparar as sondas de 4 MiB com a v0.100.146. A espera após uma passagem que recebeu dados foi reduzida para 200 microssegundos. Build WDK, catálogo assinado e 29 testes passaram.
 
+## Handoff anterior
+
 - **v0.100.146 em hardware:** PnP 0 no primeiro boot, após recuperação interna do WLFW. Varredura antes da associação, WPA2 e duas consultas HTTPS passaram. As sondas de 4 MiB mediram 36,25/35,34 e 39,80/35,40 Mbps. Na terceira rodada, com ETW, nenhum lote RX atingiu 64 descritores. A versão permanece ativa.
 
 - **v0.100.146 selecionada para reinício:** verificar e testar o driver efetivamente carregado após o reinício, antes de qualquer nova instalação. Confirmar PnP, varredura, WPA2 e HTTPS pela placa. Comparar duas sondas de 4 MiB com a v0.100.145. Se houver Código 10, ler a métrica de abertura antes de reiniciar o dispositivo.
@@ -119,8 +121,6 @@
 - **v0.100.135 em hardware:** PnP 0, varredura e WPA2-CCMP passaram. O Windows confirmou 802.11n, IPv4 e gateway. A sonda HTTPS pela NCM865 falhou e a transferência de desempenho abortou na abertura TCP, portanto a versão ficou sem medição de velocidade.
 
 - **v0.100.135 selecionada:** após o reinício, verificar e testar a versão carregada antes de qualquer troca. Confirmar PnP, varredura, WPA2 e HTTPS pela NCM865, conferir o PHY de associação informado pelo Windows e repetir a sonda de 256 KiB da v0.100.134. A versão habilita HT20 em 2,4 GHz quando o ponto de acesso e a política WDI permitem. Build WDK, pacote assinado, catálogo e 29 testes passaram.
-
-## Handoff anterior
 
 - **v0.100.134 em hardware:** PnP 0, varredura, WPA2-CCMP e duas sondas HTTPS pela placa confirmados. A mesma transferência curta de 256 KiB subiu de 0,76/0,28 para 7,45/3,85 Mbps. A rede anuncia 802.11ax em ambas as bandas, inclusive no canal 128 em 5 GHz. O port ainda associa apenas em 2,4 GHz legado. O próximo passo é atacar a serialização do TX e implementar a negociação de um modo de maior vazão com tratamento do canal DFS adequado à estação.
 
@@ -2565,3 +2565,9 @@ O rastreio Web teve 145.398 buffers, 145.035 descritores elegíveis e 139.053 qu
 No mesmo método de sonda HTTPS usado na v0.100.178, o agregado estimou 61,02/108,62 Mbps. Ping ao gateway teve mediana/P95 de 4/17 ms em repouso (18/18), 11/60 ms em download (17/17) e 32/60 ms em upload (17/17). O ETW contou 1.477 repetições em 55.496 descritores elegíveis sob download e 638 em 21.630 sob upload. Nenhum outro motivo de descarte apareceu e todos os quadros restantes entraram no TAL. A redução do teto RX não demonstrou ganho de vazão. A alteração seguinte mantém o mesmo anúncio para testar o custo de processamento TX como variável separada.
 
 **v0.100.180 — seleção direta da conclusão TX:** os cookies e tokens consecutivos do lote permitem calcular o índice candidato em tempo constante, incluindo a volta do cookie. O driver continua validando o retorno WBM e exige que a entrada do lote esteja pendente antes de liberar o buffer. O critério para confirmar o consumo do lote pelo TCL continua em vigor. Os testes cobrem volta, limites do lote e identificadores fora do intervalo. Build WDK, SYS e catálogo assinados e 29 testes passaram. O efeito no desempenho depende da próxima medição na placa.
+
+**v0.100.180 — validação física e comparação com tethering:** hash do pacote correspondente, PnP 0, varredura com cinco redes, WPA2 em 802.11ac no canal 149 e duas consultas HTTPS vinculadas passaram. Na primeira rodada Web Multi em Life Tecnologia (Marília), sem tethering, a rota e sete conexões TCP confirmaram a NCM865. Resultado de 21,21/165,81 Mbps e 3/11/301 ms. O ping ao gateway sob upload teve mediana/P95 de 347/455 ms e 11/20 respostas. No download, foram 9/25 ms e 6/6 respostas. Dos 97.679 descritores elegíveis, 3.378 foram classificados como repetição e os 94.301 restantes entraram no TAL.
+
+Com tethering ativo, a rodada pareada no mesmo servidor e modo mediu 50,97/165,51 Mbps e 3/11/241 ms na NCM865 e 338,78/318,01 Mbps e 5/94/156 ms no USB. Houve até oito conexões TCP pela NCM865 e sete pelo USB, com rota verificada e métricas IPv4 restauradas. Foram 15,0% da referência em download e 52,0% em upload. A triagem confirma a diferença de desempenho entre as interfaces neste computador. A associação do telefone ao mesmo AP foi assumida a partir da configuração relatada e não verificada nesta rodada. O relato do usuário de cerca de 30/160 Mbps é consistente com a faixa observada, mas não integrou a medição controlada.
+
+Na sonda HTTPS vinculada à NCM865, o agregado estimou 77,63/118,19 Mbps. Ping ao gateway teve mediana/P95 de 2/32 ms em repouso (18/18), 8/62 ms em download (17/17) e 15/57 ms em upload (17/17). A latência sob upload dependeu da carga do ensaio. A v0.100.169 continua disponível localmente para repetir, nas condições atuais, o ensaio que anteriormente atingiu mais de 150 Mbps nos dois sentidos.
