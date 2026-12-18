@@ -12,8 +12,7 @@ static WDI_FRAME_METADATA receiveMetadata;
 static UCHAR receiveBuffer[2304];
 static BOOLEAN receiveAllocated;
 static ULONG receiveFreed;
-static BOOLEAN failMdl;
-static ULONG bufferFreed;
+static BOOLEAN failMapping;
 static LONG rundownReferences;
 static PNDIS_MINIPORT_WDI_DATA_HANDLERS currentHandlers;
 static BOOLEAN withholdReceive;
@@ -66,7 +65,7 @@ static VOID TestReleaseSpin(PKSPIN_LOCK lock, KIRQL oldIrql)
 
 static NDIS_HANDLE TestAllocatePool(NDIS_HANDLE adapter, PNET_BUFFER_LIST_POOL_PARAMETERS pool)
 {
-    assert(adapter && pool->fAllocateNetBuffer && !pool->DataSize);
+    assert(adapter && pool->fAllocateNetBuffer && pool->DataSize == sizeof(receiveBuffer));
     return &receiveNbl;
 }
 
@@ -75,28 +74,22 @@ static VOID TestFreePool(NDIS_HANDLE pool)
     assert(pool == &receiveNbl && !receiveAllocated);
 }
 
-static PMDL TestAllocateMdl(NDIS_HANDLE adapter, PVOID data, UINT bytes)
+static PVOID TestMapMdl(PMDL mdl, ULONG priority)
 {
-    assert(adapter && data == receiveBuffer && bytes <= sizeof(receiveBuffer));
-    receiveMdl.ByteCount = bytes;
-    receiveMdl.StartVa = data;
-    return failMdl ? NULL : &receiveMdl;
+    assert(mdl == &receiveMdl && priority == NormalPagePriority);
+    return failMapping ? NULL : receiveBuffer;
 }
 
-static VOID TestFreeMdl(PMDL mdl)
-{
-    assert(mdl == &receiveMdl && !receiveAllocated);
-}
-
-static PNET_BUFFER_LIST TestAllocateNbl(NDIS_HANDLE pool, USHORT context, USHORT backfill,
-                                        PMDL mdl, ULONG offset, SIZE_T bytes)
+static PNET_BUFFER_LIST TestAllocateNbl(NDIS_HANDLE pool, USHORT context, USHORT backfill)
 {
     assert(pool == &receiveNbl && !receiveAllocated && !context && !backfill);
-    assert(mdl == &receiveMdl && !offset && bytes == mdl->ByteCount);
+    receiveMdl.ByteCount = sizeof(receiveBuffer);
+    receiveMdl.StartVa = receiveBuffer;
     receiveAllocated = TRUE;
     NET_BUFFER_LIST_FIRST_NB(&receiveNbl) = &receiveNb;
-    NET_BUFFER_CURRENT_MDL(&receiveNb) = mdl;
-    NET_BUFFER_DATA_LENGTH(&receiveNb) = (ULONG)bytes;
+    NET_BUFFER_FIRST_MDL(&receiveNb) = &receiveMdl;
+    NET_BUFFER_CURRENT_MDL(&receiveNb) = &receiveMdl;
+    NET_BUFFER_DATA_LENGTH(&receiveNb) = sizeof(receiveBuffer);
     return &receiveNbl;
 }
 
@@ -118,7 +111,7 @@ static VOID TestFreeMetadata(NDIS_HANDLE path, PWDI_FRAME_METADATA metadata)
     ULONG i;
     assert(path == expectedPath && metadata == &receiveMetadata);
     assert(metadata->pNBL == &receiveNbl && metadata->u.rxMetaData.PayloadType == WDI_FRAME_MSDU);
-    for (i = 0; i < NET_BUFFER_DATA_LENGTH(&receiveNb); ++i)
+    for (i = 0; i < sizeof(receiveBuffer); ++i)
         assert(receiveBuffer[i] == 0);
 }
 
@@ -136,6 +129,7 @@ static VOID TestIndicate(NDIS_HANDLE path, WDI_RX_INDICATION_LEVEL level, WDI_PE
     if (!withholdReceive) {
         currentHandlers->RxGetMpdusHandler(&storage, peer, tid, &nbl);
         assert(nbl == &receiveNbl && receiveBuffer[0] == 0x08 && receiveBuffer[1] == 0x02);
+        assert(NET_BUFFER_DATA_LENGTH(&receiveNb) == 24);
         if (!deferReceiveReturn)
             currentHandlers->RxReturnFramesHandler(&storage, nbl);
     }
@@ -285,10 +279,6 @@ static PVOID TestAllocate(NDIS_HANDLE adapter, UINT bytes, ULONG tag,
     UNREFERENCED_PARAMETER(adapter);
     UNREFERENCED_PARAMETER(tag);
     UNREFERENCED_PARAMETER(priority);
-    if (tag == 'RmcN') {
-        assert(bytes <= sizeof(receiveBuffer));
-        return receiveBuffer;
-    }
     assert(bytes == sizeof(storage));
     return &storage;
 }
@@ -296,11 +286,6 @@ static PVOID TestAllocate(NDIS_HANDLE adapter, UINT bytes, ULONG tag,
 static VOID TestFree(PVOID allocation, UINT bytes, UINT flags)
 {
     UNREFERENCED_PARAMETER(flags);
-    if (allocation == receiveBuffer) {
-        assert(!receiveAllocated && bytes <= sizeof(receiveBuffer));
-        ++bufferFreed;
-        return;
-    }
     assert(allocation == &storage && bytes == sizeof(storage));
 }
 
@@ -335,9 +320,9 @@ static ULONGLONG TestInterruptTime(PULONGLONG qpc)
 #define KeReleaseSpinLock TestReleaseSpin
 #define NdisAllocateNetBufferListPool TestAllocatePool
 #define NdisFreeNetBufferListPool TestFreePool
-#define NdisAllocateMdl TestAllocateMdl
-#define NdisFreeMdl TestFreeMdl
-#define NdisAllocateNetBufferAndNetBufferList TestAllocateNbl
+#undef MmGetSystemAddressForMdlSafe
+#define MmGetSystemAddressForMdlSafe TestMapMdl
+#define NdisAllocateNetBufferList TestAllocateNbl
 #define NdisFreeNetBufferList TestFreeNbl
 #define NdisGetDataBuffer TestGetTxData
 #include "tal.c"
@@ -429,10 +414,10 @@ int main(void)
     confirmPeerInline = TRUE;
     assert(TestStationFrame(tal, frame, sizeof(frame), NULL) == NDIS_STATUS_NOT_ACCEPTED);
     assert(receiveFreed == 3 && rundownReferences == 0);
-    failMdl = TRUE;
+    failMapping = TRUE;
     assert(TestStationFrame(tal, frame, sizeof(frame), NULL) == NDIS_STATUS_RESOURCES);
-    assert(receiveFreed == 3 && bufferFreed == 4 && !receiveAllocated);
-    failMdl = FALSE;
+    assert(receiveFreed == 4 && !receiveAllocated && !rundownReferences);
+    failMapping = FALSE;
     withholdReceive = FALSE;
     assert(NcmTalStartStation(tal, testPeer) == NDIS_STATUS_SUCCESS);
     TestPeerReady(&storage, testPeer);
@@ -478,7 +463,7 @@ int main(void)
     assert(NcmTalStationReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_SUCCESS);
     assert(NcmTalStationReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_SUCCESS);
     confirmPeerInline = FALSE;
-    assert(peerActive && receiveFreed == 5 && NcmTalStopStation(tal) == NDIS_STATUS_PENDING);
+    assert(peerActive && receiveFreed == 6 && NcmTalStopStation(tal) == NDIS_STATUS_PENDING);
     assert(NcmTalStartStation(tal, testPeer) == NDIS_STATUS_ADAPTER_NOT_READY);
     assert(NcmTalStationReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_ADAPTER_NOT_READY);
     handlers.TalTxRxPeerDeleteConfirmHandler(tal, 0, 2);
