@@ -1,6 +1,6 @@
 ## Estado Executivo Atual (Handoff)
 
-- **v0.100.198 selecionada:** a primeira ação no próximo boot é verificar e testar o driver carregado antes de instalar outro pacote. Conferir hash, PnP, varredura, WPA2, HTTPS, Web pareado e sondas ETW. Comparar upload e station-tx-drain de lotes de 63 com a v197. Observar carga de CPU e perdas. Retirar consulta ativa se não demonstrar ganho.
+- **v0.100.198 em hardware:** hash correspondente, PnP 0, uma rede, WPA2 e HTTPS. NCM865 173,33/230,34 Mbps e 3/5/178 ms, USB 335,10/320,88 Mbps e 4/108/171 ms. Consulta ativa sem redução da mediana até a primeira conclusão.
 
 - **v0.100.197 em hardware:** hash correspondente, PnP 0, uma rede, WPA2 e HTTPS. NCM865 214,72/223,28 Mbps e 3/7/228 ms, USB 335,85/320,67 Mbps e 4/89/153 ms. Duas séries sem passagens ou esperas na fila TX acima de 50 ms.
 
@@ -2717,3 +2717,7 @@ HTTPS 43,24/121,07 Mbps. Gateway mediana/P95 de 2/4, 28/101 e 17,5/47 ms, respos
 HTTPS 208,69/168,02 Mbps. Gateway mediana/P95 em ms 2/3, 2/4 e 19/54, respostas 18/18, 8/17 e 17/17. Repetição 192,96/162,70 Mbps, 2/4, 3/25 e 7/40 ms, respostas 18/18, 17/17 e 17/17. Em ambas as séries, zero passagens TX acima de 50 ms com ou sem drenagem e zero esperas de fila acima de 50 ms. Na primeira série de upload, 2.079 lotes de 63 tiveram medianas de 2.586 µs até a primeira conclusão observada e 2 µs daí ao fim. Em 2.014 deles a primeira observação levou mais de 1.500 µs.
 
 **v0.100.198 — consulta curta antes da primeira conclusão TX.** Em lote cheio ainda sem conclusões processadas, testa uma janela única de consulta dos cursores DMA entre 1,5 e 2,6 ms após publicação, limitada a 200 µs ou 4.096 iterações. Verifica parada e remoção e retorna ao laço normal para validar as conclusões. Sem mudanças na liberação de DMA. Hipótese de evitar uma espera pelo temporizador quando a conclusão está próxima. Testes dos limites da janela, build WDK, assinaturas SYS/CAT e 29 testes passaram. Windows solicitou reinício. Efeito sobre CPU, vazão e latência ainda desconhecido.
+
+**v0.100.198 — consulta ativa em hardware.** PnP 0, hash conferido, uma rede visível, WPA2 em 5 GHz 802.11ac canal 149 e duas consultas HTTPS vinculadas. Speedtest Web Multi Life Tecnologia (Marília), contextos separados, mesmo Wi-Fi conforme relato anterior, rotas e sete conexões TCP confirmadas por rodada, métricas restauradas. NCM865 173,33/230,34 Mbps e 3/5/178 ms, USB 335,10/320,88 Mbps e 4/108/171 ms. Razões 51,7% e 71,8%.
+
+HTTPS 201,59/175,94 Mbps. Gateway mediana/P95 de 2/6, 11/45 e 15/53 ms, respostas 18/18, 17/17 e 17/17. CPU do processo System em equivalentes de um núcleo 3,64%, 4,52% e 9,19%, sem isolamento do driver ou referência da v197. Nenhuma passagem ou espera de fila TX acima de 50 ms. Em 2.073 lotes cheios no upload, medianas de 2.673/2 µs até primeira conclusão e restante contra 2.586/2 na v197. Variação de vazão insuficiente para atribuir ganho à consulta. Retirar a espera ativa.
