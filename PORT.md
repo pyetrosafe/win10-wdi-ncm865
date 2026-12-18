@@ -1,5 +1,7 @@
 ## Estado Executivo Atual (Handoff)
 
+- **v0.100.192 selecionada para o próximo boot:** verificar e testar primeiro o driver carregado antes de instalar outro pacote. Confirmar versão, hash, PnP, varredura, WPA2 e HTTPS. Repetir comparação Web e sondas com ETW. Comparar Retry por fase com a v0.100.191. O evento station-vht-sgi80 descreve capacidades e cadastro do AP, não o anúncio local de recepção.
+
 - **v0.100.191 em hardware:** PnP 0, hash correspondente, cinco redes, WPA2 e HTTPS. NCM865 56,13/214,87 Mbps e 3/8/229 ms. USB 337,93/322,46 Mbps e 5/130/148 ms. Todos os descartes por repetição nas sondas tinham Retry.
 
 - **v0.100.190 em hardware:** PnP 0, hash correspondente, cinco redes, WPA2 e HTTPS. NCM865 48,53/206,26 Mbps e 3/11/226 ms. USB 336,67/320,56 Mbps e 4/105/167 ms. A contagem de aceitação WDI coincidiu com a fila do TAL nas três fases.
@@ -2661,3 +2663,5 @@ A sonda HTTPS estimou 40,80/115,27 Mbps. Ping ao gateway em repouso, download e 
 **v0.100.191 — medição do indicador Retry.** Hash correspondente, PnP 0, cinco redes, WPA2 em 802.11ac no canal 149 e duas consultas HTTPS vinculadas. Speedtest Web Multi em Life Tecnologia (Marília) mediu 56,13/214,87 Mbps e 3/8/229 ms na placa e 337,93/322,46 Mbps e 5/130/148 ms no USB. Razões de 16,6% e 66,6%. Uma rodada por interface em contextos separados, mesmo Wi-Fi conforme relato anterior, rotas e sete conexões TCP confirmadas em cada uma, métricas restauradas.
 
 A sonda HTTPS estimou 55,48/121,80 Mbps. Ping ao gateway em repouso, download e upload teve mediana/P95 de 2/3, 36/77 e 16/69 ms, com 18/18, 17/17 e 17/17 respostas. Todos os descartes por repetição tinham Retry (4, 1.202 e 652). Entre as tentativas de entrega, Retry apareceu em 23/315, 353/51.160 e 631/22.409. Todas entraram no TAL. A marca de retransmissão por si só não explica a baixa vazão.
+
+**v0.100.192 — intervalo de guarda normal na recepção VHT80.** A estação deixa de anunciar SGI80 para receber dados. A capacidade do AP para o sentido de upload continua cadastrada. O ensaio mede se o intervalo maior reduz a proporção de retransmissões e melhora a vazão efetiva de download. Build WDK, assinaturas e 29 testes passaram. O Windows solicitou reinício.

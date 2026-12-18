@@ -5426,8 +5426,8 @@ static NTSTATUS NcmExchangeManagement(NcmIpcrDiagnosticWorker *worker, BOOLEAN a
                                                 worker->wire->wmiEventLengths[1]);
         ULONG advertised = (local >> NcmDot11VhtAmpduShift) & 7u;
         ULONG vhtAmpduExponent = min(advertised, NcmDot11VhtRxAmpduMaxExponent);
-        vhtRxCapabilities = (vhtAmpduExponent << NcmDot11VhtAmpduShift) |
-                            (local & NcmDot11VhtSgi80);
+        // Request the normal guard interval on downlink only.
+        vhtRxCapabilities = vhtAmpduExponent << NcmDot11VhtAmpduShift;
         NcmTraceWdi(NcmTraceStationVhtAmpdu, advertised, vhtAmpduExponent);
     }
     exchange.mac = worker->stationMac;
