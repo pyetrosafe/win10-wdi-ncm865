@@ -286,6 +286,12 @@ VOID NcmTalServiceStationTx(NcmTal *tal, NcmTalStationSend send, PVOID sendConte
         }
         canSend = send && tal->stationTxWindow &&
                   !InterlockedCompareExchange(&tal->removed, 0, 0);
+        // Arrivals during a single send can now form a batch. Let the worker
+        // revisit the batch path instead of waiting for each frame in turn.
+        if (served && canSend && tal->stationTxAuthorized && tal->stationTxCount >= 2) {
+            KeReleaseSpinLock(&tal->receiveLock, irql);
+            break;
+        }
         slot = &tal->stationTx[tal->stationTxHead];
         KeReleaseSpinLock(&tal->receiveLock, irql);
 

@@ -244,7 +244,7 @@ static NDIS_STATUS TestBurstSend(PVOID context, const UCHAR *frame, ULONG bytes,
 static VOID TestBurstDma(PVOID context, NcmDpStationTxFrame *frames, ULONG count)
 {
     ULONG i;
-    assert(context == &storage && count == NcmTalStationTxSlots);
+    assert(context == &storage && count == (burstDmaError ? (ULONG)NcmTalStationTxSlots : 2u));
     for (i = 0; i < count; ++i) {
         assert(frames[i].bytes == sizeof(txPacket) && !memcmp(frames[i].frame, txPacket, sizeof(txPacket)));
         assert(frames[i].exemption == WDI_EXEMPT_NO_EXEMPTION);
@@ -452,15 +452,20 @@ int main(void)
     burstDmaError = FALSE;
     assert(!storage.stationTxCount && burstSent == NcmTalStationTxSlots &&
            creditPauses == creditRestarts);
-    handlers.TxDataSendHandler(tal, 0, 1, WDI_EXT_TID_UNKNOWN, 2, 0, FALSE);
+    handlers.TxDataSendHandler(tal, 0, 1, WDI_EXT_TID_UNKNOWN, 3, 0, FALSE);
     NcmTalServiceStationTx(tal, TestBurstSend, &storage);
-    assert(!storage.stationTxCount && burstSent == NcmTalStationTxSlots + 2);
+    assert(storage.stationTxCount == 2 && burstSent == NcmTalStationTxSlots + 1);
+    {
+        NcmTalTxQueueAge age;
+        assert(NcmTalServiceStationTxBatch(tal, TestBurstDma, &storage, &age));
+    }
+    assert(!storage.stationTxCount && burstSent == NcmTalStationTxSlots + 3);
     handlers.TxDataSendHandler(tal, 0, 1, WDI_EXT_TID_UNKNOWN, NcmTalStationTxSlots, 0, FALSE);
     handlers.TxAbortHandler(tal, 0, 1, &status);
     assert(status == NDIS_STATUS_PENDING && txAborted == 1);
     burstCancel = TRUE;
     NcmTalServiceStationTx(tal, NULL, NULL);
-    assert(!storage.stationTxCount && burstSent == 2 * NcmTalStationTxSlots + 2 &&
+    assert(!storage.stationTxCount && burstSent == 2 * NcmTalStationTxSlots + 3 &&
            creditPauses == creditRestarts && txAborted == 2);
     burstTx = FALSE;
     assert(NcmTalStationReceive(tal, frame, sizeof(frame)) == NDIS_STATUS_SUCCESS);

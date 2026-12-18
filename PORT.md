@@ -1,5 +1,7 @@
 ## Estado Executivo Atual (Handoff)
 
+- **v0.100.197 selecionada:** a primeira ação no próximo boot é verificar e testar o driver carregado antes de instalar outro pacote. Conferir hash, PnP, varredura, WPA2, HTTPS, Web pareado e sondas ETW. Comparar passagens station-tx-service acima de 50 ms com e sem station-tx-drain e station-tx-queue-age acima de 50 ms com v196 (62 download, 17 upload).
+
 - **v0.100.196 em hardware:** hash correspondente, PnP 0, uma rede, WPA2 e HTTPS. NCM865 54,58/232,78 Mbps e 3/12/182 ms, USB 338,06/319,98 Mbps e 4/113/186 ms. As 95 passagens TX acima de 50 ms sob carga não tiveram evento de drenagem em lote.
 
 - **v0.100.195 em hardware:** hash correspondente, PnP 0, uma rede, WPA2 e HTTPS. Placa 287,94/230,12 Mbps e 3/19/211 ms. USB 335,47/321,31 Mbps e 4/109/164 ms. Atrasos TX também durante download.
@@ -2705,3 +2707,5 @@ Primeira série descartada por timeout HTTPS de download e tráfego em repouso. 
 **v0.100.196 — tempos TX.** Hash conferido, PnP 0, uma rede, WPA2 em 5 GHz 802.11ac canal 149 e duas consultas HTTPS vinculadas. Speedtest Web Multi Life Tecnologia (Marília), contextos separados, mesmo Wi-Fi conforme relato anterior, rotas e sete conexões TCP verificadas por rodada, métricas restauradas. NCM865 54,58/232,78 Mbps e 3/12/182 ms, USB 338,06/319,98 Mbps e 4/113/186 ms. Razões 16,1% e 72,7%.
 
 HTTPS 43,24/121,07 Mbps. Gateway mediana/P95 de 2/4, 28/101 e 17,5/47 ms, respostas 18/18, 17/17 e 16/17. Download com 837 drenagens em 962 passagens, upload 2.109 em 2.196. Nenhuma das 73 e 22 passagens acima de 50 ms teve station-tx-drain associado. Nos lotes de 63 com drenagem, medianas até primeira conclusão e restante de 1.985,5/1 µs e 2.678/2 µs respectivamente. O contador de envios por passagem inclui envios individuais consecutivos. Portanto 63 envios na v195 não comprovavam um lote DMA. O caminho individual pode continuar por 63 envios mesmo quando a fila cresce após o primeiro.
+
+**v0.100.197 — retorno ao lote quando a fila cresce.** Após um envio individual, se há pelo menos dois quadros autorizados pendentes e a janela continua aberta, o TAL devolve o controle ao worker para nova seleção do caminho em lote. Preservados cancelamento, autenticação e tratamento de falha DMA. Teste com três quadros já na fila verifica um envio individual e dois em lote na ordem, seguido de cancelamento de fila cheia. Corrigido aviso de tipos no teste. Build WDK, assinaturas SYS/CAT e 29 testes passaram. Windows solicitou reinício. Falta medir o efeito na placa.
