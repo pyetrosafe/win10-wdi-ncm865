@@ -5753,16 +5753,18 @@ static NTSTATUS NcmReleaseReoEntries(NcmBootResources *resources, ULONG tailRegi
     window = READ_REGISTER_ULONG((PULONG)(map + 0x310c));
     if (window != MAXULONG) {
         selected = (window & ~0x3fu) | 0x40000014u;
-        WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), selected);
+        // TX completion polling can already own the REO register window.
+        if (window != selected)
+            WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), selected);
         status = STATUS_DEVICE_CONFIGURATION_ERROR;
-        if (READ_REGISTER_ULONG((PULONG)(map + 0x310c)) == selected &&
+        if ((window == selected || READ_REGISTER_ULONG((PULONG)(map + 0x310c)) == selected) &&
             READ_REGISTER_ULONG((PULONG)(map + tailRegister)) == previous &&
             !InterlockedCompareExchange(resources->removed, 0, 0)) {
             WRITE_REGISTER_ULONG((PULONG)(map + tailRegister), cursor);
             if (READ_REGISTER_ULONG((PULONG)(map + tailRegister)) == cursor)
                 status = STATUS_SUCCESS;
         }
-        if (!InterlockedCompareExchange(resources->removed, 0, 0))
+        if (window != selected && !InterlockedCompareExchange(resources->removed, 0, 0))
             WRITE_REGISTER_ULONG((PULONG)(map + 0x310c), window);
     }
     return status;

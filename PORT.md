@@ -1,5 +1,7 @@
 ## Estado Executivo Atual (Handoff)
 
+- **v0.100.184 selecionada para o próximo boot:** primeiro verificar e testar o driver carregado antes de instalar outro pacote. Confirmar versão, hash, PnP, varredura, WPA2, HTTPS e repetir o teste pareado e as sondas de carga. Se o download continuar baixo, comparar com a v0.100.169 nas condições atuais.
+
 - **v0.100.183 validada em hardware:** hash correspondente, PnP 0, cinco redes, WPA2 em 802.11ac no canal 149 e HTTPS vinculado. O anel 0 concentrou todos os descritores elegíveis observados nas sondas. Speedtest Web Multi em Marília mediu 48,71/172,84 Mbps e 3/8/198 ms na placa e 336,97/320,59 Mbps e 5/62/170 ms no USB. A meta permanece aberta.
 
 - **v0.100.182 recuperou a conexão:** hash correspondente, PnP 0, cinco redes, WPA2 em 802.11ac no canal 149 e duas consultas HTTPS vinculadas. No Speedtest Web Multi em Life Tecnologia (Marília), NCM865 43,46/171,19 Mbps e 3/10/186 ms. USB 337,08/318,17 Mbps e 4/109/134 ms. A meta continua aberta.
@@ -2593,3 +2595,5 @@ A sonda HTTPS pela placa estimou 70,45/118,38 Mbps. Ping ao gateway em repouso, 
 **v0.100.183 — medição por anel.** Hash correspondente, PnP 0, cinco redes, WPA2 em 802.11ac no canal 149 e duas consultas HTTPS passaram. A sonda vinculada estimou 69,11/122,16 Mbps. Ping ao gateway teve mediana/P95 de 2/4 ms em repouso (18/18), 17/63 ms no download (17/17) e 9/41 ms no upload (17/17). O anel 0 somou 50, 61.826 e 23.197 descritores elegíveis, com 1, 1.772 e 426 descartes por repetição, respectivamente. Os totais coincidiram com os demais contadores nas três fases. A ordem de drenagem entre anéis não explica os descartes nessas amostras.
 
 Na triagem Web Multi em Life Tecnologia (Marília), NCM865 48,71/172,84 Mbps e 3/8/198 ms, USB 336,97/320,59 Mbps e 5/62/170 ms. A placa atingiu 14,5% do download e 53,9% do upload de referência. A rota e sete conexões TCP confirmaram cada interface em contextos separados. As métricas IPv4 foram restauradas. O mesmo ponto de acesso foi assumido conforme o relato anterior do usuário.
+
+**v0.100.184 — janela PCIe compartilhada entre TX e RX.** Quando a janela REO já está selecionada, a atualização do cursor evita duas escritas e uma leitura redundantes. O driver continua conferindo o cursor antes e depois da escrita. Build WDK, assinaturas e 29 testes passaram. O Windows solicitou reinício. O impacto na vazão ainda depende do teste físico.
