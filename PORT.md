@@ -1,6 +1,6 @@
 ## Estado Executivo Atual (Handoff)
 
-- **v0.100.184 selecionada para o próximo boot:** primeiro verificar e testar o driver carregado antes de instalar outro pacote. Confirmar versão, hash, PnP, varredura, WPA2, HTTPS e repetir o teste pareado e as sondas de carga. Se o download continuar baixo, comparar com a v0.100.169 nas condições atuais.
+- **v0.100.184 em recuperação:** no próximo boot, primeiro verificar e testar o driver carregado antes de instalar qualquer pacote. Confirmar hash, PnP, varredura, WPA2 e HTTPS. Se abrir, repetir as sondas e a comparação Web com USB. Se persistir Código 10 no estágio 3 com QMI 4/3, examinar as métricas de recuperação interna e a falha WLFW antes de outra tentativa. O reinício PnP e a desativação seguida de reativação já falharam no boot anterior.
 
 - **v0.100.183 validada em hardware:** hash correspondente, PnP 0, cinco redes, WPA2 em 802.11ac no canal 149 e HTTPS vinculado. O anel 0 concentrou todos os descritores elegíveis observados nas sondas. Speedtest Web Multi em Marília mediu 48,71/172,84 Mbps e 3/8/198 ms na placa e 336,97/320,59 Mbps e 5/62/170 ms no USB. A meta permanece aberta.
 
@@ -2597,3 +2597,5 @@ A sonda HTTPS pela placa estimou 70,45/118,38 Mbps. Ping ao gateway em repouso, 
 Na triagem Web Multi em Life Tecnologia (Marília), NCM865 48,71/172,84 Mbps e 3/8/198 ms, USB 336,97/320,59 Mbps e 5/62/170 ms. A placa atingiu 14,5% do download e 53,9% do upload de referência. A rota e sete conexões TCP confirmaram cada interface em contextos separados. As métricas IPv4 foram restauradas. O mesmo ponto de acesso foi assumido conforme o relato anterior do usuário.
 
 **v0.100.184 — janela PCIe compartilhada entre TX e RX.** Quando a janela REO já está selecionada, a atualização do cursor evita duas escritas e uma leitura redundantes. O driver continua conferindo o cursor antes e depois da escrita. Build WDK, assinaturas e 29 testes passaram. O Windows solicitou reinício. O impacto na vazão ainda depende do teste físico.
+
+**v0.100.184 — primeira tentativa em hardware.** Versão e hash correspondentes ao pacote. O Windows detectou a NCM865 com Código 10. A abertura parou no estágio 3 com IPCR 0xC0000185, QMI na etapa 4 e três respostas. O reinício do dispositivo e a desativação por oito segundos seguida de reativação reproduziram o mesmo estado. A falha antecede o processamento RX alterado. Tethering ativo. Varredura, WPA2, HTTPS e desempenho pela placa ficaram pendentes para o reinício do Windows com o mesmo pacote.
