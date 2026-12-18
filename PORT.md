@@ -1,6 +1,6 @@
 ## Estado Executivo Atual (Handoff)
 
-- **v0.100.185 selecionada para o próximo boot:** verificar e testar primeiro o driver carregado antes de instalar outro pacote. Confirmar versão e hash, PnP, varredura, WPA2 e HTTPS. Medir a comparação Web pareada e as sondas vinculadas. Avaliar especialmente a latência sob upload com 48 quadros por lote. A última versão em execução antes do reinício era a v0.100.169 de controle.
+- **v0.100.185 validada após reconexão:** PnP 0, hash correspondente, cinco redes, WPA2 e HTTPS. NCM865 48,60/195,79 Mbps e 3/9/204 ms. USB 339,71/276,60 Mbps e 4/103/144 ms. Na sonda HTTPS de upload, 1.846 de 2.598 passagens TX atingiram 48 quadros.
 
 - **v0.100.184 recuperada:** após reiniciar o Windows e depois o dispositivo, PnP 0, varredura, WPA2 e HTTPS passaram. Em Marília, 94,01/173,97 Mbps e 3/8/263 ms na NCM865, 328,50/233,19 Mbps e 5/32/165 ms no USB. A v0.100.169 retestada na sequência mediu 79,69/175,98 Mbps e 3/7/320 ms. A meta permanece aberta.
 
@@ -2607,3 +2607,7 @@ Na triagem Web Multi em Life Tecnologia (Marília), NCM865 48,71/172,84 Mbps e 3
 Speedtest Web Multi em Life Tecnologia (Marília) mediu 94,01/173,97 Mbps e 3/8/263 ms na placa e 328,50/233,19 Mbps e 5/32/165 ms no USB. Razões de 28,6% e 74,6%. A referência usa o mesmo Wi-Fi conforme relato do usuário. A v0.100.169 assinada foi carregada para controle, com firmware e base regulatória idênticos, hash confirmado, PnP 0, varredura, WPA2 no mesmo canal e HTTPS. Mediu 79,69/175,98 Mbps e 3/7/320 ms. Rotas verificadas e até sete, sete e oito conexões TCP confirmadas, respectivamente. Métricas IPv4 restauradas. Uma rodada por configuração. O resultado histórico acima de 150 Mbps de download não se repetiu.
 
 **v0.100.185 — lote TX de 48 quadros.** O ensaio amplia de 40 para 48 o limite com anel de 64 entradas e dimensionamento da área DMA pelo número de slots. O objetivo é medir se o ganho anterior com lotes maiores continua e qual o custo na latência. O teste de distância cobre o limite e o excedente com volta do cursor. Build WDK, assinaturas e 29 testes passaram. O Windows solicitou reinício.
+
+**v0.100.185 — lotes de 48 em hardware.** Hash correspondente, PnP 0 e varredura de cinco redes. A primeira conexão caiu durante o HTTPS. A reconexão ao perfil salvo recuperou WPA2 em 802.11ac no canal 149 e duas consultas HTTPS vinculadas. Speedtest Web Multi em Life Tecnologia (Marília) registrou 48,60/195,79 Mbps e 3/9/204 ms na placa, contra 339,71/276,60 Mbps e 4/103/144 ms no USB. Razões de 14,3% e 70,8%. Uma rodada por interface, mesmo Wi-Fi conforme relato anterior, rotas e sete conexões TCP confirmadas em cada uma, métricas restauradas. O upload subiu frente à rodada anterior, mas o download caiu.
+
+A sonda HTTPS estimou 54,89/118,78 Mbps. Ping ao gateway em repouso, download e upload teve mediana/P95 de 2/4, 33/83 e 7/85 ms, com 18/18, 17/17 e 17/17 respostas. Sob download, 198 de 1.296 passagens TX atingiram 48 quadros. Sob upload, 1.846 de 2.598 atingiram o limite (71,1%).
