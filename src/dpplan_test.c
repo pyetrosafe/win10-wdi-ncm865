@@ -124,6 +124,10 @@ int main(void)
         assert(NcmDpStationTxBatchIndex(reply, 510, 104, 4) < 0);
         reply[2] = 1u << 18;
         assert(NcmDpStationTxBatchIndex(reply, 510, 100, 4) == 2);
+        reply[2] = 110u << 18;
+        assert(NcmDpStationTxBatchIndex(reply, 510, 100, NcmDpStationTxSlots) == 111);
+        reply[2] = 111u << 18;
+        assert(NcmDpStationTxBatchIndex(reply, 510, 100, NcmDpStationTxSlots) < 0);
         reply[2] = 511u << 18;
         assert(NcmDpStationTxBatchIndex(reply, 510, 100, 4) == 1);
         reply[2] = 0;
@@ -141,7 +145,8 @@ int main(void)
     assert(NcmDpStationTxDistance(8, 7, NcmDpStationTxSlots) < 0);
     assert(NcmDpStationTxDistance(1024, 0, NcmDpStationTxSlots) < 0);
     assert(NcmDpStationTxDistance(1016, 632, NcmDpStationTxSlots) == 80);
-    assert(NcmDpStationTxDistance(1016, 640, NcmDpStationTxSlots) < 0);
+    assert(NcmDpStationTxDistance(1016, 888, NcmDpStationTxSlots) == 112);
+    assert(NcmDpStationTxDistance(1016, 896, NcmDpStationTxSlots) < 0);
     assert(NcmDpStationTxDistance(504, 512, NcmDpStationTxSlots) == 1);
     puts("DP address plan tests passed");
     return 0;

@@ -76,7 +76,7 @@ enum { NcmDpTxWords = 8, NcmDpTxReturnManager = 5, NcmDpStationTxBanks = 7,
        NcmDpStationTxMaxBytes = 2304, NcmDpStationTxExtBytes = 104 };
 enum { NcmHttTclMetadataV2Option = (2u << 16) | (4u << 8) | 5u };
 /* Keep the batch smaller than the ring so equal cursors mean empty. */
-enum { NcmDpStationTxRingEntries = 128, NcmDpStationTxSlots = 80 };
+enum { NcmDpStationTxRingEntries = 128, NcmDpStationTxSlots = 112 };
 typedef struct {
     const uint8_t *frame;
     uint32_t bytes;
