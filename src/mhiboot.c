@@ -5689,7 +5689,7 @@ static NTSTATUS NcmConfirmStationPeer(NcmIpcrDiagnosticWorker *worker,
     RtlCopyMemory(peer.rates, rates->rates, sizeof(rates->rates));
     if (NcmWmiBuildPeerAssoc(command, RTL_NUMBER_OF(command), &words, &peer))
         return STATUS_NOT_SUPPORTED;
-    if (peer.htMcs && !peer.vht80)
+    if (peer.htMcs)
         NcmTraceWdi(NcmTraceStationHt20Sgi, worker->stationHt20Sgi, peer.ht20Sgi);
     reply.match = NcmMatchStationPeerAssoc;
     reply.context = &peer;
@@ -6784,10 +6784,11 @@ static NTSTATUS NcmAssociateStation(NcmIpcrDiagnosticWorker *worker)
     }
     worker->stationHt20 = (target->allowedPhy & NcmWdiAllowHt) != 0;
     worker->stationHt20Sgi = 0;
-    if (worker->stationHt20 && !target->vht80.centerMhz) {
+    if (worker->stationHt20 || target->vht80.centerMhz) {
         uint32_t pdev;
-        if (NcmWmiFindSinglePdev(wire->wmiEvents[2], wire->wmiEventLengths[2],
-                                 &pdev, &worker->stationHt20Sgi) || pdev != wire->vdevPdevId)
+        if (NcmWmiFindBandPdev(wire->wmiEvents[2], wire->wmiEventLengths[2],
+                               &pdev, &worker->stationHt20Sgi, target->vht80.centerMhz != 0) ||
+            pdev != wire->vdevPdevId)
             worker->stationHt20Sgi = 0;
     }
     if (worker->stationHt20)

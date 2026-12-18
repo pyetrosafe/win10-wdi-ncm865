@@ -9,6 +9,8 @@ int main(void)
     uint32_t event[] = {0x00200002, 0, 0x4009, 0x00120018,
                         0x02100014, 0, 1, 0, 0, 3};
     uint32_t sgi = 1;
+    uint32_t bands[21] = {0x004c0002, 0, 0x4009, 0x00120044,
+                          0x02100040, 0, 1, 0, 0, 3};
     uint32_t htEvent[] = {0x002c0002, 0, 0x4009, 0x00120024,
                           0x02100020, 0, 1, 0, 0, 1, 0, 0, 3};
     assert(NcmWmiFindSinglePdev((const uint8_t *)event, sizeof(event), &pdev, &sgi) == 0);
@@ -17,6 +19,12 @@ int main(void)
     assert(NcmWmiFindSinglePdev((const uint8_t *)event, sizeof(event) - 1, &pdev, &sgi) != 0);
     assert(NcmWmiFindSinglePdev((const uint8_t *)htEvent, sizeof(htEvent), &pdev, &sgi) == 0 && sgi == 1);
     htEvent[12] = 1;
+    bands[20] = 3;
+    assert(!NcmWmiFindBandPdev((const uint8_t *)bands, sizeof(bands), &pdev, &sgi, 1) && sgi);
+    assert(!NcmWmiFindSinglePdev((const uint8_t *)bands, sizeof(bands), &pdev, &sgi) && !sgi);
+    bands[9] = 1;
+    assert(!NcmWmiFindBandPdev((const uint8_t *)bands, sizeof(bands), &pdev, &sgi, 1) && !sgi);
+    assert(!NcmWmiFindBandPdev((const uint8_t *)event, sizeof(event), &pdev, &sgi, 1) && !sgi);
     assert(NcmWmiFindSinglePdev((const uint8_t *)htEvent, sizeof(htEvent), &pdev, &sgi) == 0 && sgi == 0);
     assert(NcmWmiBuildStation(out, NcmWmiVdevCreateWords, mac, 1, 2) == 0);
     assert(out[0] == 0x0056002c && out[2] == 2);

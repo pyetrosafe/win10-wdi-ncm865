@@ -6,6 +6,8 @@ int NcmWmiBuildStation(uint32_t *out, uint32_t words, const uint8_t mac[6],
                        uint32_t pdevId, uint32_t chains);
 int NcmWmiFindSinglePdev(const uint8_t *frame, uint32_t bytes, uint32_t *pdevId,
                         uint32_t *ht20Sgi);
+int NcmWmiFindBandPdev(const uint8_t *frame, uint32_t bytes, uint32_t *pdevId,
+                      uint32_t *ht20Sgi, int fiveGhz);
 /* Serialize a passive 20 MHz station vdev start; regulatory eligibility and
  * power in half-dBm units must be validated by the caller. Does not send. */
 int NcmWmiBuildPassiveVdevStart(uint32_t *out, uint32_t words,
