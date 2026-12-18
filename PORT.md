@@ -1,6 +1,6 @@
 ## Estado Executivo Atual (Handoff)
 
-- **v0.100.194 selecionada:** a primeira ação no próximo boot é verificar e testar o driver carregado antes de instalar outro pacote. Conferir hash, PnP, varredura, WPA2, HTTPS e comparar Web e sondas ETW com v193. Verificar a variabilidade entre rodadas e a latência de upload.
+- **v0.100.194 em hardware:** hash correspondente, PnP 0, uma rede, WPA2 e HTTPS. NCM865 106,84/212,37 e 152,30/213,58 Mbps, USB 335,45/321,03 Mbps. Upload abaixo da meta.
 
 - **v0.100.193 em hardware:** hash correspondente, PnP 0, uma rede, WPA2 e HTTPS. Medianas de três rodadas NCM865 237,11/207,98 Mbps e 3/13/157 ms, USB 334,17/318,77 Mbps e 5/77/138 ms. Download variável.
 
@@ -2685,3 +2685,7 @@ HTTPS 45,26/120,69 Mbps. Gateway em repouso, download e upload com mediana/P95 d
 HTTPS 49,26/133,76 Mbps. Gateway mediana/P95 2/11, 27/64 e 6/63 ms, respostas 18/18, 17/17 e 17/17. Retry em todos os descartes por repetição (4, 501 e 402) e em 21/647, 819/43.580 e 779/24.075 entregas. Download combinado 2,99%, semelhante aos 2,97% da v191.
 
 **v0.100.194 — LDPC para o envio ao AP.** Conserva o anúncio local da v193. Em VHT80 exige indicação de recepção LDPC do AP tanto em HT válido com WMM como em VHT para configurar o bit HT e WMI_PEER_LDPC. Referências ath12k [HT](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/ath/ath12k/mac.c), [flag](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/ath/ath12k/wmi.h) e [serialização](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/ath/ath12k/wmi.c). Testes de leitura e serialização com bits isolados e combinados, suíte de 29 testes, build WDK e assinaturas SYS/CAT passaram. Windows solicitou reinício. Uso efetivo e ganho ainda não comprovados.
+
+**v0.100.194 — triagem LDPC do AP.** Hash conferido, PnP 0, uma rede visível, 5 GHz 802.11ac canal 149, WPA2 e duas verificações HTTPS vinculadas. Speedtest Web Multi Life Tecnologia (Marília), contextos separados, rotas e sete conexões TCP por rodada verificadas, métricas restauradas. Mesmo Wi-Fi conforme relato anterior. NCM865 106,84/212,37 Mbps e 3/8/251 ms, USB 335,45/321,03 Mbps e 4/98/155 ms (31,8% e 66,2%). Nova rodada da placa 152,30/213,58 e 3/9/187 (45,4% e 66,5%). Sem confirmação de uso efetivo do LDPC pelo firmware.
+
+HTTPS 66,69/123,41 Mbps. Gateway mediana/P95 de 2/3, 20/57 e 14/56 ms, respostas 18/18, 15/17 e 17/17. Retry em todos os descartes por repetição (2, 234 e 332) e em 15/179, 844/59.849 e 698/24.485 entregas. Durante upload, 1.511 de 2.423 eventos station-tx-service atingiram 56 quadros, com mediana de 2.644 µs, P95 de 4.104 µs e 22 acima de 50 ms entre os lotes cheios.
