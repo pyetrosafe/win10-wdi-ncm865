@@ -1,6 +1,6 @@
 ## Estado Executivo Atual (Handoff)
 
-- **v0.100.195 selecionada:** a primeira ação no próximo boot é verificar e testar o driver carregado antes de instalar outro pacote. Conferir hash, PnP, varredura, WPA2, HTTPS, Web pareado e sondas ETW. Comparar upload, perdas e tempos dos lotes cheios de 63 com os de 56 da v194, incluindo ocorrências acima de 50 ms.
+- **v0.100.195 em hardware:** hash correspondente, PnP 0, uma rede, WPA2 e HTTPS. Placa 287,94/230,12 Mbps e 3/19/211 ms. USB 335,47/321,31 Mbps e 4/109/164 ms. Atrasos TX também durante download.
 
 - **v0.100.194 em hardware:** hash correspondente, PnP 0, uma rede, WPA2 e HTTPS. NCM865 106,84/212,37 e 152,30/213,58 Mbps, USB 335,45/321,03 Mbps. Upload abaixo da meta.
 
@@ -2693,3 +2693,7 @@ HTTPS 49,26/133,76 Mbps. Gateway mediana/P95 2/11, 27/64 e 6/63 ms, respostas 18
 HTTPS 66,69/123,41 Mbps. Gateway mediana/P95 de 2/3, 20/57 e 14/56 ms, respostas 18/18, 15/17 e 17/17. Retry em todos os descartes por repetição (2, 234 e 332) e em 15/179, 844/59.849 e 698/24.485 entregas. Durante upload, 1.511 de 2.423 eventos station-tx-service atingiram 56 quadros, com mediana de 2.644 µs, P95 de 4.104 µs e 22 acima de 50 ms entre os lotes cheios.
 
 **v0.100.195 — lotes TX de até 63 quadros.** Mantém uma entrada livre no anel de 64 para distinguir cursores iguais de um anel cheio. A área DMA continua dimensionada pelo número de slots, sem mudança na drenagem ou liberação. Testada a volta do cursor com distância 63, rejeição com limite 62 e distância nula. Build WDK, assinaturas SYS/CAT e 29 testes passaram. Windows solicitou reinício. Ganho e custo em latência ainda pendentes de medição.
+
+**v0.100.195 — lotes de 63 em hardware.** PnP 0, hash correspondente, uma rede, WPA2 em 5 GHz 802.11ac canal 149 e duas verificações HTTPS vinculadas. Speedtest Web Multi Life Tecnologia (Marília), contextos separados, mesmo Wi-Fi conforme relato anterior, rotas e sete conexões TCP verificadas por rodada, métricas restauradas. NCM865 287,94/230,12 Mbps e 3/19/211 ms, USB 335,47/321,31 Mbps e 4/109/164 ms. Razões 85,8% e 71,6%. Upload acima dos 212–214 Mbps da v194 nesta triagem.
+
+Primeira série descartada por timeout HTTPS de download e tráfego em repouso. Repetição 58,12/107,39 Mbps. Gateway mediana/P95 de 2/9, 45/97 e 29/109 ms, respostas 18/18, 17/17 e 17/17. Upload com 1.157 lotes cheios em 1.931 eventos, mediana/P95 2.751/4.708 µs, 32 acima de 50 ms contra 22/1.511 cheios da v194. Download com 154 cheios em 1.026 eventos, mediana/P95 2.269/136.620 µs, 56 acima de 50 ms. A duração total não distingue espera inicial de atraso nas últimas conclusões.
