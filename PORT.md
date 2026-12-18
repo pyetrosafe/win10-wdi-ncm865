@@ -1,6 +1,6 @@
 ## Estado Executivo Atual (Handoff)
 
-- **v0.100.201 selecionada:** a primeira ação no próximo boot é verificar e testar o driver carregado antes de instalar outro pacote. Confirmar versão, hash, PnP, varredura, WPA2, HTTPS, Web pareado e sondas ETW. Comparar upload, latência e drenagens cheias de 112 com as de 80 da v200. Verificar estabilidade e esperas TX acima de 50 ms.
+- **v0.100.201 em hardware** com hash correspondente, PnP 0, cinco redes, WPA2 e HTTPS. NCM865 159,29/303,48 e 184,25/305,28 Mbps. USB 333,44/317,92 Mbps. Latência sob upload da placa de 216–217 ms.
 
 - **v0.100.200 em hardware:** hash correspondente, PnP 0, uma rede, WPA2 e HTTPS. NCM865 205,73/247,81 Mbps e 3/6/179 ms, USB 339,42/321,65 Mbps e 11/105/157 ms. Sem perdas nas sondas ao gateway.
 
@@ -2741,3 +2741,7 @@ HTTPS 235,35/165,64 Mbps. Gateway mediana/P95 de 2/3, 3/30 e 15/47 ms, respostas
 HTTPS 219,57/164,72 Mbps. Gateway mediana/P95 de 2/4, 5/18 e 7/48 ms, respostas 18/18, 17/17 e 17/17. Sem passagens ou esperas TX acima de 50 ms. No upload 1.643 lotes cheios em 2.685 drenagens, medianas até primeira conclusão e restante 3.021/2 µs contra 2.591/2 na v199. Não houve ganho de upload na sonda HTTPS.
 
 **v0.100.201 — lotes TX de 112.** Mantém os anéis de 128 entradas com 16 livres no lote máximo. Área DMA dimensionada pelo limite de quadros, sem alteração da drenagem ou liberação. Testes cobrem volta dos cursores e dos cookies de conclusão, último índice válido e primeiro excedente. Build WDK, assinaturas SYS/CAT e 29 testes passaram. Windows solicitou reinício. Falta medir em hardware.
+
+**v0.100.201 — lotes de 112 em hardware.** PnP 0, hash conferido, cinco redes, WPA2 em 5 GHz 802.11ac canal 149 e duas consultas HTTPS vinculadas. Speedtest Web Multi Life Tecnologia (Marília) em contextos separados. Mesma rede conforme relato anterior. Rotas e sete conexões TCP confirmadas por rodada, com métricas restauradas. NCM865 159,29/303,48 Mbps e 3/6/217 ms, USB 333,44/317,92 Mbps e 5/104/164 ms. Segunda rodada da placa 184,25/305,28 Mbps e 3/6/216 ms. Upload acima de 300 Mbps nas duas amostras. Download e latência sob upload ainda abaixo do critério de aprovação.
+
+Sonda inicial HTTPS de 4,34/85,07 Mbps, gateway com mediana/P95 de 2/3, 2/4 e 2/38 ms e respostas 18/18, 17/17 e 17/17. No upload, 559 dos 1.164 lotes chegaram a 112 quadros, com medianas de 3.417/4 µs até primeira conclusão e restante. A repetição do download atingiu 211,73 Mbps e 12/36 ms com 17/17 respostas. Duas repetições do upload HTTPS expiraram durante a conexão. As capturas não mostraram passagens nem esperas na fila TX acima de 50 ms. O download HTTPS válido atingiu o limite de 64 entradas em 3 de 14.625 passagens, sem indicação de saturação frequente desse limite.
