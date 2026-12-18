@@ -134,7 +134,8 @@ int main(void)
     assert(NcmDpStationTxDistance(504, 8, 1) < 0);
     assert(NcmDpStationTxDistance(504, 312, NcmDpStationTxSlots) == 40);
     assert(NcmDpStationTxDistance(504, 376, NcmDpStationTxSlots) == 48);
-    assert(NcmDpStationTxDistance(504, 384, NcmDpStationTxSlots) < 0);
+    assert(NcmDpStationTxDistance(504, 440, NcmDpStationTxSlots) == 56);
+    assert(NcmDpStationTxDistance(504, 448, NcmDpStationTxSlots) < 0);
     assert(NcmDpStationTxDistance(8, 7, NcmDpStationTxSlots) < 0);
     assert(NcmDpStationTxDistance(512, 0, NcmDpStationTxSlots) < 0);
     puts("DP address plan tests passed");

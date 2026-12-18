@@ -1,5 +1,7 @@
 ## Estado Executivo Atual (Handoff)
 
+- **v0.100.186 selecionada para o próximo boot:** antes de instalar outro pacote, verificar e testar o driver carregado, hash, PnP, varredura, WPA2 e HTTPS. Avaliar estabilidade da primeira conexão, comparar Web com USB e medir latência e ocupação dos lotes de 56 nas sondas HTTPS. Priorizar o gargalo de download após esta comparação.
+
 - **v0.100.185 validada após reconexão:** PnP 0, hash correspondente, cinco redes, WPA2 e HTTPS. NCM865 48,60/195,79 Mbps e 3/9/204 ms. USB 339,71/276,60 Mbps e 4/103/144 ms. Na sonda HTTPS de upload, 1.846 de 2.598 passagens TX atingiram 48 quadros.
 
 - **v0.100.184 recuperada:** após reiniciar o Windows e depois o dispositivo, PnP 0, varredura, WPA2 e HTTPS passaram. Em Marília, 94,01/173,97 Mbps e 3/8/263 ms na NCM865, 328,50/233,19 Mbps e 5/32/165 ms no USB. A v0.100.169 retestada na sequência mediu 79,69/175,98 Mbps e 3/7/320 ms. A meta permanece aberta.
@@ -31,6 +33,8 @@
 - **v0.100.171 validada em hardware:** PnP 0, hash correspondente, cinco redes listadas, WPA2 em 802.11ac no canal 149 e HTTPS vinculado passaram. A rodada com espaçamento TX mediu 79,74/135,56 Mbps e latências ociosa/download/upload de 3/6/305 ms. O ping mediano sob upload foi de 323 ms ao modem e 332 ms ao destino público. Um ensaio sem tethering. A meta segue aberta.
 
 - **v0.100.170 validada em hardware:** PnP 0 no boot, hash correspondente, cinco redes, WPA2 em 802.11ac no canal 149 e HTTPS pela placa. Speedtest Web Multi em Marília pela NCM865 mediu 116,42/179,50 Mbps e 3/8/253 ms. Sob upload, medianas ICMP de 239 ms até o modem e 248 ms até o destino externo. A meta segue aberta.
+
+## Handoff anterior
 
 - **v0.100.169 em hardware:** Código 10 na abertura etapa 3, IPCR `0xC0000185`, QMI etapa 4 e três respostas. Uma reinicialização PnP recuperou PnP 0 e QMI 28/28. Varredura, WPA2 e HTTPS passaram. ETW confirmou SGI80 e expoente A-MPDU 3. Duas rodadas sem QoS mediram 177,69/164,13 e 188,83/159,30 Mbps, com 259 e 254 ms sob upload. O teto temporário de 155 Mbps reduziu a mediana até o modem de 269 para 11 ms e a latência Web sob upload ficou em 223 ms. A regra foi removida. A meta de latência continua aberta.
 
@@ -76,7 +80,7 @@
 
 - **v0.100.147 selecionada para reinício:** após reiniciar, verificar e testar o driver efetivamente carregado antes de nova instalação. Confirmar PnP, varredura, WPA2 e HTTPS pela NCM865 e comparar as sondas de 4 MiB com a v0.100.146. A espera após uma passagem que recebeu dados foi reduzida para 200 microssegundos. Build WDK, catálogo assinado e 29 testes passaram.
 
-## Handoff anterior
+## Histórico de abertura
 
 - **v0.100.146 em hardware:** PnP 0 no primeiro boot, após recuperação interna do WLFW. Varredura antes da associação, WPA2 e duas consultas HTTPS passaram. As sondas de 4 MiB mediram 36,25/35,34 e 39,80/35,40 Mbps. Na terceira rodada, com ETW, nenhum lote RX atingiu 64 descritores. A versão permanece ativa.
 
@@ -2611,3 +2615,5 @@ Speedtest Web Multi em Life Tecnologia (Marília) mediu 94,01/173,97 Mbps e 3/8/
 **v0.100.185 — lotes de 48 em hardware.** Hash correspondente, PnP 0 e varredura de cinco redes. A primeira conexão caiu durante o HTTPS. A reconexão ao perfil salvo recuperou WPA2 em 802.11ac no canal 149 e duas consultas HTTPS vinculadas. Speedtest Web Multi em Life Tecnologia (Marília) registrou 48,60/195,79 Mbps e 3/9/204 ms na placa, contra 339,71/276,60 Mbps e 4/103/144 ms no USB. Razões de 14,3% e 70,8%. Uma rodada por interface, mesmo Wi-Fi conforme relato anterior, rotas e sete conexões TCP confirmadas em cada uma, métricas restauradas. O upload subiu frente à rodada anterior, mas o download caiu.
 
 A sonda HTTPS estimou 54,89/118,78 Mbps. Ping ao gateway em repouso, download e upload teve mediana/P95 de 2/4, 33/83 e 7/85 ms, com 18/18, 17/17 e 17/17 respostas. Sob download, 198 de 1.296 passagens TX atingiram 48 quadros. Sob upload, 1.846 de 2.598 atingiram o limite (71,1%).
+
+**v0.100.186 — ensaio de 56 quadros.** A maioria das passagens TX sob upload HTTPS atingiu o limite anterior. O novo lote usa até 56 das 64 entradas e o teste cobre o limite e o excedente na volta do cursor. Build WDK, assinaturas e 29 testes passaram. O Windows solicitou reinício. A vazão e a latência ainda dependem da placa.
