@@ -1,6 +1,6 @@
 ## Estado Executivo Atual (Handoff)
 
-- **v0.100.186 selecionada para o próximo boot:** antes de instalar outro pacote, verificar e testar o driver carregado, hash, PnP, varredura, WPA2 e HTTPS. Avaliar estabilidade da primeira conexão, comparar Web com USB e medir latência e ocupação dos lotes de 56 nas sondas HTTPS. Priorizar o gargalo de download após esta comparação.
+- **v0.100.186 em hardware:** hash correspondente, PnP 0, quatro redes, WPA2 e HTTPS na primeira tentativa. NCM865 34,08/211,26 Mbps e 3/11/241 ms. USB 331,19/269,42 Mbps e 5/103/136 ms. Sob upload HTTPS, 1.515 de 2.225 passagens TX atingiram 56 quadros e 7 de 17 pings ao gateway ficaram sem resposta.
 
 - **v0.100.185 validada após reconexão:** PnP 0, hash correspondente, cinco redes, WPA2 e HTTPS. NCM865 48,60/195,79 Mbps e 3/9/204 ms. USB 339,71/276,60 Mbps e 4/103/144 ms. Na sonda HTTPS de upload, 1.846 de 2.598 passagens TX atingiram 48 quadros.
 
@@ -2617,3 +2617,7 @@ Speedtest Web Multi em Life Tecnologia (Marília) mediu 94,01/173,97 Mbps e 3/8/
 A sonda HTTPS estimou 54,89/118,78 Mbps. Ping ao gateway em repouso, download e upload teve mediana/P95 de 2/4, 33/83 e 7/85 ms, com 18/18, 17/17 e 17/17 respostas. Sob download, 198 de 1.296 passagens TX atingiram 48 quadros. Sob upload, 1.846 de 2.598 atingiram o limite (71,1%).
 
 **v0.100.186 — ensaio de 56 quadros.** A maioria das passagens TX sob upload HTTPS atingiu o limite anterior. O novo lote usa até 56 das 64 entradas e o teste cobre o limite e o excedente na volta do cursor. Build WDK, assinaturas e 29 testes passaram. O Windows solicitou reinício. A vazão e a latência ainda dependem da placa.
+
+**v0.100.186 — lotes de 56 em hardware.** Hash correspondente, PnP 0, quatro redes, WPA2 em 802.11ac no canal 149 e duas consultas HTTPS vinculadas na primeira tentativa. Speedtest Web Multi em Life Tecnologia (Marília) mediu 34,08/211,26 Mbps e 3/11/241 ms na placa, contra 331,19/269,42 Mbps e 5/103/136 ms no USB. Razões de 10,3% e 78,4%. Uma rodada por interface em contextos separados, mesmo Wi-Fi conforme relato anterior, rotas e sete conexões TCP confirmadas em cada uma, métricas restauradas. Frente à rodada de 48 quadros, subiram o upload e a latência sob upload, enquanto o download caiu. A variação entre rodadas limita a atribuição ao lote.
+
+A sonda HTTPS estimou 50,10/115,66 Mbps. Ping ao gateway em repouso, download e upload teve mediana/P95 das respostas de 2/12, 27/81 e 4,5/10 ms, com 18/18, 17/17 e 10/17 respostas. Sob download, 142 de 1.370 passagens TX atingiram 56 quadros. Sob upload, 1.515 de 2.225 atingiram o limite. Reavaliar as perdas de ping antes de escolher o limite definitivo.
