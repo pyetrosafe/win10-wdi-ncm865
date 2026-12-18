@@ -208,6 +208,10 @@ int main(void)
         memcpy(htResponse + NcmAssocRespBytes + 3, ies, sizeof(ies));
         assert(!NcmDot11ParseAssocRates(htResponse, sizeof(htResponse), &rates));
         assert(rates.htMcs == 0x80ff && rates.ht20Sgi == 1);
+        assert(!rates.htLdpc);
+        htResponse[NcmAssocRespBytes + 5] |= 1;
+        assert(!NcmDot11ParseAssocRates(htResponse, sizeof(htResponse), &rates));
+        assert(rates.htLdpc && rates.ht20Sgi);
         assert(NcmDot11ParseAssocRates(htResponse, sizeof(htResponse) - 1, &rates) ||
                rates.ht20Sgi == 0);
     }

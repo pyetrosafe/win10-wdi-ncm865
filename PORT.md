@@ -1,5 +1,7 @@
 ## Estado Executivo Atual (Handoff)
 
+- **v0.100.194 selecionada:** a primeira ação no próximo boot é verificar e testar o driver carregado antes de instalar outro pacote. Conferir hash, PnP, varredura, WPA2, HTTPS e comparar Web e sondas ETW com v193. Verificar a variabilidade entre rodadas e a latência de upload.
+
 - **v0.100.193 em hardware:** hash correspondente, PnP 0, uma rede, WPA2 e HTTPS. Medianas de três rodadas NCM865 237,11/207,98 Mbps e 3/13/157 ms, USB 334,17/318,77 Mbps e 5/77/138 ms. Download variável.
 
 - **v0.100.192 em hardware:** hash correspondente, PnP 0, uma rede visível, WPA2 e HTTPS. NCM865 66,95/209,62 Mbps e 3/10/275 ms. USB 337,85/319,74 Mbps e 5/116/119 ms. Sem evidência de benefício ao retirar SGI80.
@@ -2681,3 +2683,5 @@ HTTPS 45,26/120,69 Mbps. Gateway em repouso, download e upload com mediana/P95 d
 - Medianas NCM865 237,11/207,98 e 3/13/157, USB 334,17/318,77 e 5/77/138. Razões 71,0% e 65,2%. A queda entre rodadas não permite atribuir o pico ao LDPC.
 
 HTTPS 49,26/133,76 Mbps. Gateway mediana/P95 2/11, 27/64 e 6/63 ms, respostas 18/18, 17/17 e 17/17. Retry em todos os descartes por repetição (4, 501 e 402) e em 21/647, 819/43.580 e 779/24.075 entregas. Download combinado 2,99%, semelhante aos 2,97% da v191.
+
+**v0.100.194 — LDPC para o envio ao AP.** Conserva o anúncio local da v193. Em VHT80 exige indicação de recepção LDPC do AP tanto em HT válido com WMM como em VHT para configurar o bit HT e WMI_PEER_LDPC. Referências ath12k [HT](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/ath/ath12k/mac.c), [flag](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/ath/ath12k/wmi.h) e [serialização](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/ath/ath12k/wmi.c). Testes de leitura e serialização com bits isolados e combinados, suíte de 29 testes, build WDK e assinaturas SYS/CAT passaram. Windows solicitou reinício. Uso efetivo e ganho ainda não comprovados.

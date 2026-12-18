@@ -57,6 +57,10 @@ int NcmWmiBuildPeerAssoc(uint32_t *out, uint32_t capacityWords,
     if (arg->vht80) {
         uint32_t ampdu = (1u << (13 + ((arg->vhtCapabilities >> 23) & 7))) - 1;
         out[6] |= 0x06000000; /* VHT and 80 MHz */
+        if (arg->htLdpc && (arg->vhtCapabilities & 0x10u)) {
+            out[6] |= 0x00010000u; /* WMI_PEER_LDPC */
+            out[9] |= 1u; /* HT LDPC receive capability of the AP */
+        }
         if (ampdu > out[10])
             out[10] = ampdu;
         out[13] = (arg->vhtRxMcsMap & 12) == 12 ? 1u : 2u;

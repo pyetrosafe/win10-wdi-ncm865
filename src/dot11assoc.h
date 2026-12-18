@@ -32,6 +32,7 @@ typedef struct {
     uint16_t htMcs;
     uint8_t htAmpdu;
     uint8_t ht20Sgi;
+    uint8_t htLdpc;
     uint8_t vhtPresent;
     uint16_t vhtRxMcsMap;
     uint16_t vhtTxMcsMap;

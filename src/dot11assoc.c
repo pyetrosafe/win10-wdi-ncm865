@@ -162,17 +162,18 @@ int NcmDot11BuildRsnPskCcmp(uint8_t *out, uint32_t bytes)
 }
 
 static uint16_t ParseHt20Mcs(const uint8_t *ies, uint32_t bytes, uint8_t *ampdu,
-                            uint8_t *sgi)
+                            uint8_t *sgi, uint8_t *ldpc)
 {
     static const uint8_t wmm[] = {0, 0x50, 0xf2, 2, 1, 1};
     uint32_t pos = 0;
     uint16_t mcs = 0;
-    uint8_t aggregation = 0, shortGi = 0;
+    uint8_t aggregation = 0, shortGi = 0, rxLdpc = 0;
     int ht = 0, qos = 0;
     if (!ies || !ampdu)
         return 0;
     *ampdu = 0;
     *sgi = 0;
+    *ldpc = 0;
     while (pos < bytes) {
         uint32_t id, len;
         if (bytes - pos < 2)
@@ -187,6 +188,7 @@ static uint16_t ParseHt20Mcs(const uint8_t *ies, uint32_t bytes, uint8_t *ampdu,
             ht = 1;
             aggregation = ies[pos + 2] & 0x1f;
             shortGi = (Get16(ies + pos) & 0x20) != 0;
+            rxLdpc = ies[pos] & 1u;
             mcs = (uint16_t)Get16(ies + pos + 3);
             if ((Get16(ies + pos) & 0x0c) != 0x0c)
                 mcs &= 0xff; /* More than one stream needs unrestricted SM power save. */
@@ -201,13 +203,14 @@ static uint16_t ParseHt20Mcs(const uint8_t *ies, uint32_t bytes, uint8_t *ampdu,
         return 0;
     *ampdu = aggregation;
     *sgi = shortGi;
+    *ldpc = rxLdpc;
     return mcs;
 }
 
 uint16_t NcmDot11Ht20Mcs(const uint8_t *ies, uint32_t bytes, uint8_t *ampdu)
 {
-    uint8_t sgi;
-    return ParseHt20Mcs(ies, bytes, ampdu, &sgi);
+    uint8_t sgi, ldpc;
+    return ParseHt20Mcs(ies, bytes, ampdu, &sgi, &ldpc);
 }
 
 int NcmDot11BuildAssocRequest(uint8_t *out, uint32_t bytes,
@@ -365,7 +368,7 @@ int NcmDot11ParseAssocRates(const uint8_t *frame, uint32_t bytes,
     }
     result.capabilities = (uint16_t)Get16(frame + 24);
     result.htMcs = ParseHt20Mcs(frame + NcmAssocRespBytes, bytes - NcmAssocRespBytes,
-                                &result.htAmpdu, &result.ht20Sgi);
+                                &result.htAmpdu, &result.ht20Sgi, &result.htLdpc);
     for (i = 0; i < NcmLegacyRates; ++i)
         if (supported & (1u << i))
             result.rates[result.rateCount++] = LegacyRates[i] & 0x7f;
