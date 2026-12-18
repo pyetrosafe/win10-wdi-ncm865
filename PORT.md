@@ -1,6 +1,6 @@
 ## Estado Executivo Atual (Handoff)
 
-- **v0.100.190 selecionada para o próximo boot:** verificar e testar primeiro o driver carregado antes de instalar outro pacote. Confirmar versão, hash, PnP, varredura, WPA2 e HTTPS. Repetir comparação Web e sondas com ETW. Comparar as somas de detail de station-rx-submit e station-rx-indication por fase. Agrupar status de indicação e considerar que uma fila vazia também retorna NOT_ACCEPTED.
+- **v0.100.190 em hardware:** PnP 0, hash correspondente, cinco redes, WPA2 e HTTPS. NCM865 48,53/206,26 Mbps e 3/11/226 ms. USB 336,67/320,56 Mbps e 4/105/167 ms. A contagem de aceitação WDI coincidiu com a fila do TAL nas três fases.
 
 - **v0.100.189 em hardware:** PnP 0, hash correspondente, cinco redes, WPA2 e HTTPS. NCM865 66,73/216,99 Mbps e 3/10/244 ms. USB 335,77/322,01 Mbps e 5/113/181 ms. Na sonda de download, 45.075 quadros entraram na fila TAL e 646 foram classificados como repetição.
 
@@ -2649,3 +2649,7 @@ A sonda HTTPS estimou 47,92/135,12 Mbps. Ping ao gateway em repouso, download e 
 A sonda HTTPS estimou 49,22/126,38 Mbps. Ping ao gateway em repouso, download e upload teve mediana/P95 de 2/4, 34/115 e 15/49 ms, com 18/18, 17/17 e 17/17 respostas. O ETW registrou 646 descartes por repetição de 45.721 elegíveis no download e 693 de 24.943 no upload. Todos os demais entraram na fila TAL. A aceitação posterior pelo WDI requer medição.
 
 **v0.100.190 — resultado da indicação WDI.** O evento station-rx-indication registra o status do TAL após a tentativa de indicação e a contagem de quadros aceitos reportada pelo TAL. A métrica não comprova entrega ao aplicativo. Build WDK, leitor ETW, assinaturas e 29 testes passaram. O Windows solicitou reinício.
+
+**v0.100.190 — aceitação dos lotes.** Hash correspondente, PnP 0, cinco redes, WPA2 em 802.11ac no canal 149 e duas consultas HTTPS vinculadas. Speedtest Web Multi em Life Tecnologia (Marília) mediu 48,53/206,26 Mbps e 3/11/226 ms na placa e 336,67/320,56 Mbps e 4/105/167 ms no USB. Razões de 14,4% e 64,3%. Uma rodada por interface em contextos separados, mesmo Wi-Fi conforme relato anterior, rotas e sete conexões TCP confirmadas em cada uma, métricas restauradas.
+
+A sonda HTTPS estimou 40,80/115,27 Mbps. Ping ao gateway em repouso, download e upload teve mediana/P95 de 2/4, 20/85 e 16/38 ms, com 18/18, 17/17 e 17/17 respostas. Enfileirados e aceitos coincidiram nas três fases (32, 42.104 e 22.497). Houve 1, 197 e 134 indicações com status 0x00010003 e zero aceitos, compatíveis com fila vazia. O ETW registrou 1.480 descartes por repetição em download e 586 em upload, antes da fila.
