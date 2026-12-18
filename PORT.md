@@ -1,5 +1,7 @@
 ## Estado Executivo Atual (Handoff)
 
+- **v0.100.195 selecionada:** a primeira ação no próximo boot é verificar e testar o driver carregado antes de instalar outro pacote. Conferir hash, PnP, varredura, WPA2, HTTPS, Web pareado e sondas ETW. Comparar upload, perdas e tempos dos lotes cheios de 63 com os de 56 da v194, incluindo ocorrências acima de 50 ms.
+
 - **v0.100.194 em hardware:** hash correspondente, PnP 0, uma rede, WPA2 e HTTPS. NCM865 106,84/212,37 e 152,30/213,58 Mbps, USB 335,45/321,03 Mbps. Upload abaixo da meta.
 
 - **v0.100.193 em hardware:** hash correspondente, PnP 0, uma rede, WPA2 e HTTPS. Medianas de três rodadas NCM865 237,11/207,98 Mbps e 3/13/157 ms, USB 334,17/318,77 Mbps e 5/77/138 ms. Download variável.
@@ -2689,3 +2691,5 @@ HTTPS 49,26/133,76 Mbps. Gateway mediana/P95 2/11, 27/64 e 6/63 ms, respostas 18
 **v0.100.194 — triagem LDPC do AP.** Hash conferido, PnP 0, uma rede visível, 5 GHz 802.11ac canal 149, WPA2 e duas verificações HTTPS vinculadas. Speedtest Web Multi Life Tecnologia (Marília), contextos separados, rotas e sete conexões TCP por rodada verificadas, métricas restauradas. Mesmo Wi-Fi conforme relato anterior. NCM865 106,84/212,37 Mbps e 3/8/251 ms, USB 335,45/321,03 Mbps e 4/98/155 ms (31,8% e 66,2%). Nova rodada da placa 152,30/213,58 e 3/9/187 (45,4% e 66,5%). Sem confirmação de uso efetivo do LDPC pelo firmware.
 
 HTTPS 66,69/123,41 Mbps. Gateway mediana/P95 de 2/3, 20/57 e 14/56 ms, respostas 18/18, 15/17 e 17/17. Retry em todos os descartes por repetição (2, 234 e 332) e em 15/179, 844/59.849 e 698/24.485 entregas. Durante upload, 1.511 de 2.423 eventos station-tx-service atingiram 56 quadros, com mediana de 2.644 µs, P95 de 4.104 µs e 22 acima de 50 ms entre os lotes cheios.
+
+**v0.100.195 — lotes TX de até 63 quadros.** Mantém uma entrada livre no anel de 64 para distinguir cursores iguais de um anel cheio. A área DMA continua dimensionada pelo número de slots, sem mudança na drenagem ou liberação. Testada a volta do cursor com distância 63, rejeição com limite 62 e distância nula. Build WDK, assinaturas SYS/CAT e 29 testes passaram. Windows solicitou reinício. Ganho e custo em latência ainda pendentes de medição.
