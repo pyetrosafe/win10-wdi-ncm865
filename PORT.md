@@ -1,6 +1,6 @@
 ## Estado Executivo Atual (Handoff)
 
-- **v0.100.192 selecionada para o próximo boot:** verificar e testar primeiro o driver carregado antes de instalar outro pacote. Confirmar versão, hash, PnP, varredura, WPA2 e HTTPS. Repetir comparação Web e sondas com ETW. Comparar Retry por fase com a v0.100.191. O evento station-vht-sgi80 descreve capacidades e cadastro do AP, não o anúncio local de recepção.
+- **v0.100.192 em hardware:** hash correspondente, PnP 0, uma rede visível, WPA2 e HTTPS. NCM865 66,95/209,62 Mbps e 3/10/275 ms. USB 337,85/319,74 Mbps e 5/116/119 ms. Sem evidência de benefício ao retirar SGI80.
 
 - **v0.100.191 em hardware:** PnP 0, hash correspondente, cinco redes, WPA2 e HTTPS. NCM865 56,13/214,87 Mbps e 3/8/229 ms. USB 337,93/322,46 Mbps e 5/130/148 ms. Todos os descartes por repetição nas sondas tinham Retry.
 
@@ -2665,3 +2665,7 @@ A sonda HTTPS estimou 40,80/115,27 Mbps. Ping ao gateway em repouso, download e 
 A sonda HTTPS estimou 55,48/121,80 Mbps. Ping ao gateway em repouso, download e upload teve mediana/P95 de 2/3, 36/77 e 16/69 ms, com 18/18, 17/17 e 17/17 respostas. Todos os descartes por repetição tinham Retry (4, 1.202 e 652). Entre as tentativas de entrega, Retry apareceu em 23/315, 353/51.160 e 631/22.409. Todas entraram no TAL. A marca de retransmissão por si só não explica a baixa vazão.
 
 **v0.100.192 — intervalo de guarda normal na recepção VHT80.** A estação deixa de anunciar SGI80 para receber dados. A capacidade do AP para o sentido de upload continua cadastrada. O ensaio mede se o intervalo maior reduz a proporção de retransmissões e melhora a vazão efetiva de download. Build WDK, assinaturas e 29 testes passaram. O Windows solicitou reinício.
+
+**v0.100.192 — triagem sem SGI80 local.** PnP 0, binário conferido, varredura com uma rede, WPA2 em 5 GHz 802.11ac canal 149 e duas verificações HTTPS vinculadas. Speedtest Web Multi Life Tecnologia (Marília), uma rodada por interface em contextos separados, mesmo Wi-Fi segundo relato anterior, rota e sete conexões TCP confirmadas em cada interface, métricas restauradas. Placa 66,95/209,62 Mbps e 3/10/275 ms contra USB 337,85/319,74 Mbps e 5/116/119 ms (19,8% e 65,6%).
+
+HTTPS 45,26/120,69 Mbps. Gateway em repouso, download e upload com mediana/P95 de 2/4, 48/99 e 3/7 ms entre respostas, perdas 0/18, 0/17 e 8/17. Retry em todos os descartes por repetição (1, 1.041 e 379) e em 8/154, 1.120/41.860 e 768/22.409 entregas ao TAL. No download a fração combinada passou de 2,97% para 5,04%. Uma rodada não estabelece causalidade.
