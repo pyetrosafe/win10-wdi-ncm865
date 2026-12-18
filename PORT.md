@@ -1,6 +1,6 @@
 ## Estado Executivo Atual (Handoff)
 
-- **v0.100.184 em recuperação:** no próximo boot, primeiro verificar e testar o driver carregado antes de instalar qualquer pacote. Confirmar hash, PnP, varredura, WPA2 e HTTPS. Se abrir, repetir as sondas e a comparação Web com USB. Se persistir Código 10 no estágio 3 com QMI 4/3, examinar as métricas de recuperação interna e a falha WLFW antes de outra tentativa. O reinício PnP e a desativação seguida de reativação já falharam no boot anterior.
+- **v0.100.184 recuperada:** após reiniciar o Windows e depois o dispositivo, PnP 0, varredura, WPA2 e HTTPS passaram. Em Marília, 94,01/173,97 Mbps e 3/8/263 ms na NCM865, 328,50/233,19 Mbps e 5/32/165 ms no USB. A v0.100.169 retestada na sequência mediu 79,69/175,98 Mbps e 3/7/320 ms. A meta permanece aberta.
 
 - **v0.100.183 validada em hardware:** hash correspondente, PnP 0, cinco redes, WPA2 em 802.11ac no canal 149 e HTTPS vinculado. O anel 0 concentrou todos os descritores elegíveis observados nas sondas. Speedtest Web Multi em Marília mediu 48,71/172,84 Mbps e 3/8/198 ms na placa e 336,97/320,59 Mbps e 5/62/170 ms no USB. A meta permanece aberta.
 
@@ -2599,3 +2599,7 @@ Na triagem Web Multi em Life Tecnologia (Marília), NCM865 48,71/172,84 Mbps e 3
 **v0.100.184 — janela PCIe compartilhada entre TX e RX.** Quando a janela REO já está selecionada, a atualização do cursor evita duas escritas e uma leitura redundantes. O driver continua conferindo o cursor antes e depois da escrita. Build WDK, assinaturas e 29 testes passaram. O Windows solicitou reinício. O impacto na vazão ainda depende do teste físico.
 
 **v0.100.184 — primeira tentativa em hardware.** Versão e hash correspondentes ao pacote. O Windows detectou a NCM865 com Código 10. A abertura parou no estágio 3 com IPCR 0xC0000185, QMI na etapa 4 e três respostas. O reinício do dispositivo e a desativação por oito segundos seguida de reativação reproduziram o mesmo estado. A falha antecede o processamento RX alterado. Tethering ativo. Varredura, WPA2, HTTPS e desempenho pela placa ficaram pendentes para o reinício do Windows com o mesmo pacote.
+
+**v0.100.184 e controle v0.100.169.** Após o reinício, hash correto e PnP 0, mas varredura rejeitada com 0xC00000A3. Reiniciar o dispositivo recuperou cinco redes, WPA2 em 802.11ac canal 149 e duas consultas HTTPS vinculadas. A sonda HTTPS estimou 63,94/120,32 Mbps. Ping ao gateway em repouso, download e upload teve mediana/P95 de 2/12, 21/56 e 18/78 ms, com 18/18, 17/17 e 17/17 respostas.
+
+Speedtest Web Multi em Life Tecnologia (Marília) mediu 94,01/173,97 Mbps e 3/8/263 ms na placa e 328,50/233,19 Mbps e 5/32/165 ms no USB. Razões de 28,6% e 74,6%. A referência usa o mesmo Wi-Fi conforme relato do usuário. A v0.100.169 assinada foi carregada para controle, com firmware e base regulatória idênticos, hash confirmado, PnP 0, varredura, WPA2 no mesmo canal e HTTPS. Mediu 79,69/175,98 Mbps e 3/7/320 ms. Rotas verificadas e até sete, sete e oito conexões TCP confirmadas, respectivamente. Métricas IPv4 restauradas. Uma rodada por configuração. O resultado histórico acima de 150 Mbps de download não se repetiu.
