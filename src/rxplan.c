@@ -1,5 +1,6 @@
 #include "rxplan.h"
 #include "httplan.h"
+#include <string.h>
 
 enum { RxSptEntries = 512 };
 
@@ -280,8 +281,7 @@ uint32_t NcmRxCopyStationCcmp(uint8_t *out, uint32_t capacity, const uint8_t *bu
         out[header + 6] = frame[12];
         out[header + 7] = frame[13];
     }
-    for (i = payload; i < msdu.bytes; ++i)
-        out[header + prefix + i - payload] = frame[i];
+    memmove(out + header + prefix, frame + payload, msdu.bytes - payload);
     return header + prefix + msdu.bytes - payload;
 }
 
