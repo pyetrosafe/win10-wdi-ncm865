@@ -140,6 +140,13 @@ int main(void)
     assert(NcmDpStationTxDistance(504, 504, NcmDpStationTxSlots) == 0);
     assert(NcmDpStationTxDistance(8, 7, NcmDpStationTxSlots) < 0);
     assert(NcmDpStationTxDistance(512, 0, NcmDpStationTxSlots) < 0);
+    assert(!NcmDpStationTxPollBudget(62, 16000));
+    assert(!NcmDpStationTxPollBudget(63, 14999));
+    assert(NcmDpStationTxPollBudget(63, 15000) == 2000);
+    assert(NcmDpStationTxPollBudget(63, 24000) == 2000);
+    assert(NcmDpStationTxPollBudget(63, 25999) == 1);
+    assert(!NcmDpStationTxPollBudget(63, 26000));
+    assert(!NcmDpStationTxPollBudget(63, UINT64_MAX));
     puts("DP address plan tests passed");
     return 0;
 }

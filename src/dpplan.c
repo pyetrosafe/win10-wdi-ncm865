@@ -234,6 +234,13 @@ int NcmDpBuildStationTxExtData(uint32_t out[NcmDpStationTxExtBytes / 4],
     return 0;
 }
 
+uint32_t NcmDpStationTxPollBudget(uint32_t remaining, uint64_t elapsed)
+{
+    if (remaining != NcmDpStationTxSlots || elapsed < 15000 || elapsed >= 26000)
+        return 0;
+    return elapsed <= 24000 ? 2000u : (uint32_t)(26000 - elapsed);
+}
+
 int NcmDpStationTxDistance(uint32_t previous, uint32_t current, uint32_t limit)
 {
     enum { RingWords = NcmDpStationTxRingEntries * NcmDpTxWords };
