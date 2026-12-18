@@ -75,7 +75,7 @@ int NcmDpBuildIdleEntries(NcmDpLinkAddress *entries, uint32_t ringEntries,
 enum { NcmDpTxWords = 8, NcmDpTxReturnManager = 5, NcmDpStationTxBanks = 7,
        NcmDpStationTxMaxBytes = 2304, NcmDpStationTxExtBytes = 104 };
 enum { NcmHttTclMetadataV2Option = (2u << 16) | (4u << 8) | 5u };
-enum { NcmDpStationTxSlots = 40, NcmDpStationTxRingEntries = 64 };
+enum { NcmDpStationTxSlots = 48, NcmDpStationTxRingEntries = 64 };
 typedef struct {
     const uint8_t *frame;
     uint32_t bytes;
