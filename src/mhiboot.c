@@ -6207,7 +6207,7 @@ static VOID NcmSendProtectedBatch(PVOID context, NcmDpStationTxFrame *frames, UL
     const volatile ULONG *tail, *head;
     uint64_t *spt, sptOffset, deadline;
     ULONG original, selected, bank = NcmDpStationTxBanks, i, n = 0, remaining;
-    BOOLEAN retriedAfterRx = FALSE, polled = FALSE;
+    BOOLEAN retriedAfterRx = FALSE;
     ULONGLONG publishedAt, firstObserved = 0, qpc;
     ULONG producer = resources->stationTxProducer, consumer = resources->stationTxConsumer;
     ULONG config = NativeCcmpStation | (resources->stationPeer.hasAst ? 1u << 9 : 0);
@@ -6383,22 +6383,6 @@ static VOID NcmSendProtectedBatch(PVOID context, NcmDpStationTxFrame *frames, UL
             continue;
         }
         retriedAfterRx = FALSE;
-        // Sample only DMA cursors. The normal loop validates every completion.
-        if (!polled && remaining == NcmDpStationTxSlots && received < NcmStationRxBatch) {
-            ULONGLONG now = KeQueryInterruptTimePrecise(&qpc);
-            ULONG budget = NcmDpStationTxPollBudget(remaining, now - publishedAt);
-            if (budget) {
-                ULONG spins = 0;
-                polled = TRUE;
-                while (++spins <= 4096 && !KeReadStateEvent(&worker->stopEvent) &&
-                       !InterlockedCompareExchange(resources->removed, 0, 0) &&
-                       (!worker->stopFlag || !InterlockedCompareExchange(worker->stopFlag, 0, 0)) &&
-                       (*head == consumer || *tail != producer) &&
-                       KeQueryInterruptTimePrecise(&qpc) - now < budget)
-                    YieldProcessor();
-                continue;
-            }
-        }
         if (received < NcmStationRxBatch &&
             NcmWaitStationDatapath(worker, -1000, FALSE) == STATUS_SUCCESS) {
             status = STATUS_CANCELLED;

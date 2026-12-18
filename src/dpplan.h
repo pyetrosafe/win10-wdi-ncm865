@@ -87,9 +87,6 @@ typedef struct {
 /* Returns the number of complete entries published between two ring cursors. */
 int NcmDpStationTxDistance(uint32_t previous, uint32_t current, uint32_t limit);
 
-/* Optional one-shot polling budget in 100 ns units, before the first completion. */
-uint32_t NcmDpStationTxPollBudget(uint32_t remaining, uint64_t elapsed);
-
 int NcmDpBuildStationTx(uint32_t out[NcmDpTxWords], uint64_t address, uint32_t cookie,
                          uint32_t bytes, uint32_t pdev, uint32_t bank, uint32_t tid,
                          uint16_t astIndex, uint16_t astHash);
