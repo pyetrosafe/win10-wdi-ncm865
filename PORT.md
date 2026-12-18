@@ -1,5 +1,7 @@
 ## Estado Executivo Atual (Handoff)
 
+- **v0.100.193 selecionada:** a primeira ação no próximo boot é verificar e testar o driver carregado antes de instalar outro pacote. Conferir hash, PnP, varredura, WPA2 e HTTPS. Repetir Web pareado e sondas ETW. Comparar principalmente com v0.100.191 (SGI80 sem LDPC anunciado).
+
 - **v0.100.192 em hardware:** hash correspondente, PnP 0, uma rede visível, WPA2 e HTTPS. NCM865 66,95/209,62 Mbps e 3/10/275 ms. USB 337,85/319,74 Mbps e 5/116/119 ms. Sem evidência de benefício ao retirar SGI80.
 
 - **v0.100.191 em hardware:** PnP 0, hash correspondente, cinco redes, WPA2 e HTTPS. NCM865 56,13/214,87 Mbps e 3/8/229 ms. USB 337,93/322,46 Mbps e 5/130/148 ms. Todos os descartes por repetição nas sondas tinham Retry.
@@ -2669,3 +2671,5 @@ A sonda HTTPS estimou 55,48/121,80 Mbps. Ping ao gateway em repouso, download e 
 **v0.100.192 — triagem sem SGI80 local.** PnP 0, binário conferido, varredura com uma rede, WPA2 em 5 GHz 802.11ac canal 149 e duas verificações HTTPS vinculadas. Speedtest Web Multi Life Tecnologia (Marília), uma rodada por interface em contextos separados, mesmo Wi-Fi segundo relato anterior, rota e sete conexões TCP confirmadas em cada interface, métricas restauradas. Placa 66,95/209,62 Mbps e 3/10/275 ms contra USB 337,85/319,74 Mbps e 5/116/119 ms (19,8% e 65,6%).
 
 HTTPS 45,26/120,69 Mbps. Gateway em repouso, download e upload com mediana/P95 de 2/4, 48/99 e 3/7 ms entre respostas, perdas 0/18, 0/17 e 8/17. Retry em todos os descartes por repetição (1, 1.041 e 379) e em 8/154, 1.120/41.860 e 768/22.409 entregas ao TAL. No download a fração combinada passou de 2,97% para 5,04%. Uma rodada não estabelece causalidade.
+
+**v0.100.193 — recepção LDPC em VHT80.** Restaura SGI80 e permite anunciar RX LDPC conforme capacidade local do firmware. O início do vdev já solicita recepção LDPC. O bit 0x10 coincide em [WMI ath12k](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/ath/ath12k/wmi.h) e [VHT](https://github.com/torvalds/linux/blob/master/include/linux/ieee80211-vht.h). A hipótese é reduzir retransmissões de download. O anúncio não comprova uso pelo AP. Testados os bits combinados e a rejeição de bit fora da máscara. Build WDK, assinaturas SYS/CAT e 29 testes passaram. Windows solicitou reinício.
