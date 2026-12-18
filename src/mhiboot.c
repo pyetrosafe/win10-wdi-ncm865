@@ -5123,7 +5123,14 @@ typedef struct {
     BOOLEAN authorized;
 } NcmStationLink;
 
+typedef struct {
+    uint32_t descriptor[NcmDpTxWords];
+    uint64_t token;
+    ULONG cookie, bytes, request;
+} NcmTxBatchEntry;
+
 struct NcmIpcrDiagnosticWorker {
+    NcmTxBatchEntry txEntries[NcmDpStationTxSlots];
     NcmBootResources *resources;
     volatile LONG *stopFlag;
     NcmProbeDump *dump;
@@ -6185,12 +6192,6 @@ restore:
 enum { NcmTxBatchOffset = 0x121000, NcmTxBatchStride = 0x1000,
        NcmTxBatchArenaBytes = NcmTxBatchOffset + NcmDpStationTxSlots * NcmTxBatchStride };
 
-typedef struct {
-    uint32_t descriptor[NcmDpTxWords];
-    uint64_t token;
-    ULONG cookie, bytes, request;
-} NcmTxBatchEntry;
-
 static VOID NcmSendProtectedBatch(PVOID context, NcmDpStationTxFrame *frames, ULONG count)
 {
     enum { TclOffset = 0x58000, TclRemote = 0x59000, WbmRemote = 0x1000,
@@ -6201,7 +6202,7 @@ static VOID NcmSendProtectedBatch(PVOID context, NcmDpStationTxFrame *frames, UL
     NcmIpcrDiagnosticWorker *worker = tx->worker;
     NcmBootResources *resources = worker->resources;
     NcmMhiContexts *contexts = &resources->contexts;
-    NcmTxBatchEntry entries[NcmDpStationTxSlots] = {0};
+    NcmTxBatchEntry *entries = worker->txEntries;
     NcmDpRingLocation tcl, wbm;
     PUCHAR mmio = resources->window.map, batch;
     const volatile ULONG *tail, *head;
@@ -6216,6 +6217,8 @@ static VOID NcmSendProtectedBatch(PVOID context, NcmDpStationTxFrame *frames, UL
     C_ASSERT(NcmDpStationTxMaxBytes <= NcmTxBatchStride);
     C_ASSERT(NcmDpStationTxSlots < NcmDpStationTxRingEntries);
     C_ASSERT(NcmDpStationTxSlots < NcmDpStationTxCookieCount);
+    C_ASSERT(RingWords * sizeof(ULONG) <= WbmRemote);
+    RtlZeroMemory(entries, sizeof(worker->txEntries));
     if (!worker->link.authorized || !(worker->link.installedKeys & 1) ||
         resources->stationPeer.unmapped || count < 2 || count > NcmDpStationTxSlots ||
         !contexts->arena || !contexts->dpArena || !contexts->dpExtraArena ||

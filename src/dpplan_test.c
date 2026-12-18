@@ -116,7 +116,7 @@ int main(void)
         reply[2] |= 1u << 31;
         assert(NcmDpReadStationTxCompletion(reply, 0x42, token, &source, &reason, &peer));
     }
-    assert(NcmDpStationTxDistance(504, 8, 2) == 2);
+    assert(NcmDpStationTxDistance(1016, 8, 2) == 2);
     {
         uint32_t reply[NcmDpTxWords] = {103, 0, 1u << 30};
         assert(NcmDpStationTxBatchIndex(reply, 510, 100, 4) == 3);
@@ -131,15 +131,18 @@ int main(void)
         reply[2] = 512u << 18;
         assert(NcmDpStationTxBatchIndex(reply, 510, 100, 4) < 0);
     }
-    assert(NcmDpStationTxDistance(504, 8, 1) < 0);
-    assert(NcmDpStationTxDistance(504, 312, NcmDpStationTxSlots) == 40);
-    assert(NcmDpStationTxDistance(504, 376, NcmDpStationTxSlots) == 48);
-    assert(NcmDpStationTxDistance(504, 440, NcmDpStationTxSlots) == 56);
-    assert(NcmDpStationTxDistance(504, 496, NcmDpStationTxSlots) == 63);
-    assert(NcmDpStationTxDistance(504, 496, 62) < 0);
-    assert(NcmDpStationTxDistance(504, 504, NcmDpStationTxSlots) == 0);
+    assert(NcmDpStationTxDistance(1016, 8, 1) < 0);
+    assert(NcmDpStationTxDistance(1016, 312, NcmDpStationTxSlots) == 40);
+    assert(NcmDpStationTxDistance(1016, 376, NcmDpStationTxSlots) == 48);
+    assert(NcmDpStationTxDistance(1016, 440, NcmDpStationTxSlots) == 56);
+    assert(NcmDpStationTxDistance(1016, 496, NcmDpStationTxSlots) == 63);
+    assert(NcmDpStationTxDistance(1016, 496, 62) < 0);
+    assert(NcmDpStationTxDistance(1016, 1016, NcmDpStationTxSlots) == 0);
     assert(NcmDpStationTxDistance(8, 7, NcmDpStationTxSlots) < 0);
-    assert(NcmDpStationTxDistance(512, 0, NcmDpStationTxSlots) < 0);
+    assert(NcmDpStationTxDistance(1024, 0, NcmDpStationTxSlots) < 0);
+    assert(NcmDpStationTxDistance(1016, 632, NcmDpStationTxSlots) == 80);
+    assert(NcmDpStationTxDistance(1016, 640, NcmDpStationTxSlots) < 0);
+    assert(NcmDpStationTxDistance(504, 512, NcmDpStationTxSlots) == 1);
     puts("DP address plan tests passed");
     return 0;
 }

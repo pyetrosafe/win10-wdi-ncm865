@@ -1,5 +1,7 @@
 ## Estado Executivo Atual (Handoff)
 
+- **v0.100.200 selecionada:** a primeira ação no próximo boot é verificar e testar o driver carregado antes de instalar outro pacote. Confirmar versão, hash, PnP, varredura, WPA2, HTTPS, Web pareado e sondas ETW. Comparar upload, latência e drenagens cheias de 80 com as de 63 da v199. Verificar se há regressão de estabilidade ou espera TX acima de 50 ms.
+
 - **v0.100.199 em hardware:** hash correspondente, PnP 0, uma rede, WPA2 e HTTPS. HT20 SGI e SGI80 registrados. NCM865 208,48/228,09 Mbps e 3/6/223 ms, USB 337,90/319,53 Mbps e 4/97/173 ms.
 
 - **v0.100.198 em hardware:** hash correspondente, PnP 0, uma rede, WPA2 e HTTPS. NCM865 173,33/230,34 Mbps e 3/5/178 ms, USB 335,10/320,88 Mbps e 4/108/171 ms. Consulta ativa sem redução da mediana até a primeira conclusão.
@@ -2729,3 +2731,5 @@ HTTPS 201,59/175,94 Mbps. Gateway mediana/P95 de 2/6, 11/45 e 15/53 ms, resposta
 **v0.100.199 — controle de taxa em 5 GHz.** PnP 0, hash conferido, uma rede visível, WPA2 em 802.11ac canal 149 e duas consultas HTTPS vinculadas. ETW confirmou HT20 SGI 1/1, VHT SGI80 3/1 e mapas 0xfffa nos dois sentidos. Isso confirma cadastro, sem medir o intervalo usado no rádio. Speedtest Web Multi Life Tecnologia (Marília), contextos separados, mesmo Wi-Fi conforme relato anterior, rotas e sete conexões TCP confirmadas por rodada, métricas restauradas. Descartada tentativa USB por timeout. NCM865 208,48/228,09 Mbps e 3/6/223 ms, USB 337,90/319,53 Mbps e 4/97/173 ms. Razões 61,7% e 71,4%.
 
 HTTPS 235,35/165,64 Mbps. Gateway mediana/P95 de 2/3, 3/30 e 15/47 ms, respostas 18/18, 17/17 e 17/17. CPU de System em equivalentes de um núcleo 0,83%, 9,95% e 7,21%. Sem passagens ou esperas TX acima de 50 ms. No upload 2.050 lotes cheios em 2.653 drenagens, medianas até primeira conclusão e restante 2.591/2 µs, similares à v197.
+
+**v0.100.200 — lotes TX de 80.** TCL e WBM de conclusão passam a 128 entradas de 32 bytes, ocupando os 4 KiB reservados antes de cada ponteiro. O lote deixa 48 entradas livres. Metadados de preparação saíram da pilha para a memória não paginável do worker. Dimensionamento DMA segue o limite de quadros, sem alterar drenagem ou liberação. Testes cobrem passagem pelo limite antigo, volta no novo anel, distância 80 e rejeição de 81. Build WDK, assinaturas SYS/CAT e 29 testes passaram. Windows solicitou reinício. Falta validar em hardware.
