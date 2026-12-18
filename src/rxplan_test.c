@@ -64,6 +64,10 @@ static void TestCcmpReceive(void)
     assert(NcmRxCopyStationCcmp(frame, sizeof(frame), buffer, sizeof(buffer), 20, sta, ap, &packet) == 40);
     assert(packet.trafficClass == 7 && !packet.group && !packet.keyIndex);
     assert(packet.packetNumber == UINT64_C(0x100000002) && frame[1] == 0x42 && frame[24] == 7);
+    mpdu[57] |= 0x08;
+    assert(NcmRxCopyStationCcmp(frame, sizeof(frame), buffer, sizeof(buffer), 20, sta, ap, &packet) == 40);
+    assert(frame[1] == 0x4a);
+    mpdu[57] = 0x42;
     assert(!memcmp(frame + 26, snap, sizeof(snap)));
     assert(!NcmRxCopyStationCcmp(frame, sizeof(frame) - 1, buffer, sizeof(buffer), 20, sta, ap, &packet));
     buffer[133] = 4; /* Unprotected frame from RX decrypt status. */

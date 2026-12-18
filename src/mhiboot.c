@@ -5779,7 +5779,8 @@ enum NcmStationRxReject {
 
 static ULONG NcmCopyAuthorizedStationFrame(NcmIpcrDiagnosticWorker *worker,
                                            const UCHAR *buffer, ULONG capacity, ULONG reoBytes,
-                                           ULONG rejected[NcmStationRxRejectCount])
+                                           ULONG rejected[NcmStationRxRejectCount],
+                                           ULONG *replayRetries)
 {
     NcmStationLink *link = &worker->link;
     NcmBootResources *resources = worker->resources;
@@ -5803,6 +5804,8 @@ static ULONG NcmCopyAuthorizedStationFrame(NcmIpcrDiagnosticWorker *worker,
     }
     if (packet.packetNumber <= *last || packet.packetNumber <= link->keys[slot].receiveSequence) {
         ++rejected[NcmStationRxRejectReplay];
+        if (resources->stationRxFrame[1] & 0x08) // 802.11 Retry
+            ++*replayRetries;
         link->datapath->record(link->context, NcmStationRxReplay);
         RtlSecureZeroMemory(resources->stationRxFrame, bytes);
         return 0;
@@ -5825,6 +5828,7 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker, ULONG 
     ULONG ring, reason, sampled = 0, valid = 0, eapol = 0, copied = 0;
     ULONG eligible = 0, attempted = 0, queued = 0, refillRefreshes = 0, refillRecovered = 0;
     ULONG rejected[NcmStationRxRejectCount] = {0};
+    ULONG replayRetries = 0, acceptedRetries = 0;
     if (processed)
         *processed = 0;
     if (!resources->quickWmiStartup || worker->wire->httRxSetupStatus != STATUS_SUCCESS)
@@ -5885,7 +5889,7 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker, ULONG 
                             sizeof(resources->stationRxFrame), &msdu, worker->stationMac, link->bssid);
                     } else {
                         frameBytes = NcmCopyAuthorizedStationFrame(worker, buffer, record->bytes,
-                                                                    bytes, rejected);
+                                                                    bytes, rejected, &replayRetries);
                     }
                     if (link->authorized)
                         ++eligible;
@@ -5896,6 +5900,8 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker, ULONG 
                             ++copied;
                             NcmTraceWdi(NcmTraceTalReceiveIndicate, (ULONG)status, frameBytes);
                         } else if (link->authorized) {
+                            if (resources->stationRxFrame[1] & 0x08)
+                                ++acceptedRetries;
                             ++attempted;
                             if (status == NDIS_STATUS_SUCCESS)
                                 ++queued;
@@ -5940,6 +5946,8 @@ static NTSTATUS NcmServiceStationReceive(NcmIpcrDiagnosticWorker *worker, ULONG 
         NcmTraceWdi(NcmTraceReoEapol, eapol, valid);
         NcmTraceWdi(NcmTraceWdiEapol, copied, eapol);
     }
+    if (replayRetries || acceptedRetries)
+        NcmTraceWdi(NcmTraceStationRxRetry, replayRetries, acceptedRetries);
     if (attempted)
         NcmTraceWdi(NcmTraceStationRxSubmit, attempted, queued);
     if (eligible)

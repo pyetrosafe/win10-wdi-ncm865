@@ -71,7 +71,8 @@ typedef enum {
     NcmTraceStationRxValidate,
     NcmTraceStationRxDiscard,
     NcmTraceStationRxRing,
-    NcmTraceStationRxIndication
+    NcmTraceStationRxIndication,
+    NcmTraceStationRxRetry
 } NcmWdiTraceEvent;
 
 // Scalar diagnostics only. Never pass an SSID, MAC, or packet buffer.
