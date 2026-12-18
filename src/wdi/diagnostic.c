@@ -1369,10 +1369,13 @@ static VOID NcmWdiStationDatapathFlushReceive(PVOID context)
     NcmAdapter *adapter = context;
     NcmTal *tal = NcmReferenceStationTal(adapter, FALSE);
     ULONG accepted;
+    NDIS_STATUS status;
     KIRQL irql;
     if (!tal)
         return;
-    if (NcmTalIndicateStationReceive(tal, &accepted) == NDIS_STATUS_SUCCESS) {
+    status = NcmTalIndicateStationReceive(tal, &accepted);
+    NcmTraceWdi(NcmTraceStationRxIndication, (ULONG)status, accepted);
+    if (status == NDIS_STATUS_SUCCESS) {
         KeAcquireSpinLock(&adapter->portLock, &irql);
         if (adapter->stationStatisticsActive) {
             adapter->stationStatistics.received += accepted;

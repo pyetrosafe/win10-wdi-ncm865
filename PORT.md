@@ -1,5 +1,7 @@
 ## Estado Executivo Atual (Handoff)
 
+- **v0.100.190 selecionada para o próximo boot:** verificar e testar primeiro o driver carregado antes de instalar outro pacote. Confirmar versão, hash, PnP, varredura, WPA2 e HTTPS. Repetir comparação Web e sondas com ETW. Comparar as somas de detail de station-rx-submit e station-rx-indication por fase. Agrupar status de indicação e considerar que uma fila vazia também retorna NOT_ACCEPTED.
+
 - **v0.100.189 em hardware:** PnP 0, hash correspondente, cinco redes, WPA2 e HTTPS. NCM865 66,73/216,99 Mbps e 3/10/244 ms. USB 335,77/322,01 Mbps e 5/113/181 ms. Na sonda de download, 45.075 quadros entraram na fila TAL e 646 foram classificados como repetição.
 
 - **v0.100.188 em hardware:** PnP 0, hash correspondente, quatro redes, WPA2 e HTTPS. NCM865 33,18/213,27 Mbps e 3/12/214 ms. USB 337,55/322,02 Mbps e 4/108/168 ms. A consulta adicional não demonstrou ganho de download.
@@ -2645,3 +2647,5 @@ A sonda HTTPS estimou 47,92/135,12 Mbps. Ping ao gateway em repouso, download e 
 **v0.100.189 — VHT80 MCS 0–9 com 56 quadros.** Hash correspondente, PnP 0, cinco redes, WPA2 em 802.11ac no canal 149 e duas consultas HTTPS vinculadas. Speedtest Web Multi em Life Tecnologia (Marília) mediu 66,73/216,99 Mbps e 3/10/244 ms na placa e 335,77/322,01 Mbps e 5/113/181 ms no USB. Razões de 19,9% e 67,4%. Uma rodada por interface em contextos separados, mesmo Wi-Fi conforme relato anterior, rotas e sete conexões TCP confirmadas em cada uma, métricas restauradas. A variação do download impede atribuir a melhora ao anúncio MCS.
 
 A sonda HTTPS estimou 49,22/126,38 Mbps. Ping ao gateway em repouso, download e upload teve mediana/P95 de 2/4, 34/115 e 15/49 ms, com 18/18, 17/17 e 17/17 respostas. O ETW registrou 646 descartes por repetição de 45.721 elegíveis no download e 693 de 24.943 no upload. Todos os demais entraram na fila TAL. A aceitação posterior pelo WDI requer medição.
+
+**v0.100.190 — resultado da indicação WDI.** O evento station-rx-indication registra o status do TAL após a tentativa de indicação e a contagem de quadros aceitos reportada pelo TAL. A métrica não comprova entrega ao aplicativo. Build WDK, leitor ETW, assinaturas e 29 testes passaram. O Windows solicitou reinício.
