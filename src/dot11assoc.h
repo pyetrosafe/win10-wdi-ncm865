@@ -43,7 +43,7 @@ typedef enum {
     NcmDot11AssocErp, NcmDot11AssocHt20, NcmDot11AssocVht80, NcmDot11AssocHt20Sgi
 } NcmDot11AssocPhy;
 
-enum { NcmDot11VhtRxAmpduMaxExponent = 3, NcmDot11VhtAmpduShift = 23,
+enum { NcmDot11VhtRxAmpduMaxExponent = 4, NcmDot11VhtAmpduShift = 23,
        NcmDot11VhtRxLdpc = 1u << 4, NcmDot11VhtSgi80 = 1u << 5,
        NcmDot11VhtRxFeatures = NcmDot11VhtRxLdpc | NcmDot11VhtSgi80 };
 

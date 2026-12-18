@@ -244,7 +244,11 @@ int main(void)
                 (const uint8_t *)"test", 4, 1, NcmDot11AssocVht80, 0x40) < 0);
         assert(NcmDot11BuildAssocRequest(wide, sizeof(wide), ap, sta, 1, 10,
                 (const uint8_t *)"test", 4, 1, NcmDot11AssocVht80,
-                4u << NcmDot11VhtAmpduShift) < 0);
+                (4u << NcmDot11VhtAmpduShift) | NcmDot11VhtRxFeatures) == sizeof(wide));
+        assert(wide[96] == 0x30 && wide[97] == 0 && wide[98] == 0 && wide[99] == 2);
+        assert(NcmDot11BuildAssocRequest(wide, sizeof(wide), ap, sta, 1, 10,
+                (const uint8_t *)"test", 4, 1, NcmDot11AssocVht80,
+                5u << NcmDot11VhtAmpduShift) < 0);
         assert(NcmDot11BuildAssocRequest(wide, sizeof(wide) - 1, ap, sta, 1, 10,
                 (const uint8_t *)"test", 4, 1, NcmDot11AssocVht80, 0) < 0);
         Put16(resp + 26, 0);
