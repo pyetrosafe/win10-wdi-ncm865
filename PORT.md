@@ -1,5 +1,7 @@
 ## Estado Executivo Atual (Handoff)
 
+- **v0.100.196 selecionada:** a primeira ação no próximo boot é verificar e testar o driver carregado antes de instalar outro pacote. Conferir hash, PnP, varredura, WPA2, HTTPS e Web pareado. Nas sondas ETW, comparar station-tx-drain com o próximo station-tx-service por fase, sobretudo lotes de 63 acima de 50 ms.
+
 - **v0.100.195 em hardware:** hash correspondente, PnP 0, uma rede, WPA2 e HTTPS. Placa 287,94/230,12 Mbps e 3/19/211 ms. USB 335,47/321,31 Mbps e 4/109/164 ms. Atrasos TX também durante download.
 
 - **v0.100.194 em hardware:** hash correspondente, PnP 0, uma rede, WPA2 e HTTPS. NCM865 106,84/212,37 e 152,30/213,58 Mbps, USB 335,45/321,03 Mbps. Upload abaixo da meta.
@@ -2697,3 +2699,5 @@ HTTPS 66,69/123,41 Mbps. Gateway mediana/P95 de 2/3, 20/57 e 14/56 ms, respostas
 **v0.100.195 — lotes de 63 em hardware.** PnP 0, hash correspondente, uma rede, WPA2 em 5 GHz 802.11ac canal 149 e duas verificações HTTPS vinculadas. Speedtest Web Multi Life Tecnologia (Marília), contextos separados, mesmo Wi-Fi conforme relato anterior, rotas e sete conexões TCP verificadas por rodada, métricas restauradas. NCM865 287,94/230,12 Mbps e 3/19/211 ms, USB 335,47/321,31 Mbps e 4/109/164 ms. Razões 85,8% e 71,6%. Upload acima dos 212–214 Mbps da v194 nesta triagem.
 
 Primeira série descartada por timeout HTTPS de download e tráfego em repouso. Repetição 58,12/107,39 Mbps. Gateway mediana/P95 de 2/9, 45/97 e 29/109 ms, respostas 18/18, 17/17 e 17/17. Upload com 1.157 lotes cheios em 1.931 eventos, mediana/P95 2.751/4.708 µs, 32 acima de 50 ms contra 22/1.511 cheios da v194. Download com 154 cheios em 1.026 eventos, mediana/P95 2.269/136.620 µs, 56 acima de 50 ms. A duração total não distingue espera inicial de atraso nas últimas conclusões.
+
+**v0.100.196 — tempo até primeira conclusão TX e drenagem.** Para lotes drenados com sucesso, station-tx-drain informa em µs o intervalo da publicação até observar conclusões com TCL consumido (status) e daí até processar a última (detail). Inclui atrasos de consulta pelo host. Não mede diretamente tempo no rádio. Mantidos os limites, esperas e regras de DMA. Build WDK, assinaturas SYS/CAT e 29 testes passaram. Leitor compilado com /W4 /WX recuperou 1.931 eventos station-tx-service da captura de upload v195. Windows solicitou reinício. Falta validar o novo evento em hardware.

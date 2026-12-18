@@ -6208,6 +6208,7 @@ static VOID NcmSendProtectedBatch(PVOID context, NcmDpStationTxFrame *frames, UL
     uint64_t *spt, sptOffset, deadline;
     ULONG original, selected, bank = NcmDpStationTxBanks, i, n = 0, remaining;
     BOOLEAN retriedAfterRx = FALSE;
+    ULONGLONG publishedAt, firstObserved = 0, qpc;
     ULONG producer = resources->stationTxProducer, consumer = resources->stationTxConsumer;
     ULONG config = NativeCcmpStation | (resources->stationPeer.hasAst ? 1u << 9 : 0);
     NTSTATUS status = STATUS_DEVICE_CONFIGURATION_ERROR;
@@ -6306,6 +6307,7 @@ static VOID NcmSendProtectedBatch(PVOID context, NcmDpStationTxFrame *frames, UL
     resources->stationTxSequence += n;
     KeMemoryBarrier();
     tx->inFlight = TRUE;
+    publishedAt = KeQueryInterruptTimePrecise(&qpc);
     WRITE_REGISTER_ULONG((PULONG)(mmio + 0x80000 + (tcl.r2 & 0x7ffff)), producer);
     remaining = n;
     deadline = KeQueryInterruptTime() + 500ULL * 10000;
@@ -6327,6 +6329,8 @@ static VOID NcmSendProtectedBatch(PVOID context, NcmDpStationTxFrame *frames, UL
         // Ensure TCL has consumed this batch before allowing any slot reuse.
         if (source == producer) {
             ULONG drainedFrom = consumer;
+            if (available > 0 && remaining == n)
+                firstObserved = KeQueryInterruptTimePrecise(&qpc);
             while (available-- > 0) {
                 const volatile ULONG *completion = (const volatile ULONG *)contexts->dpArena + consumer;
                 uint32_t result[NcmDpTxWords], kind = 0, reason = 0, peer = 0;
@@ -6356,6 +6360,11 @@ static VOID NcmSendProtectedBatch(PVOID context, NcmDpStationTxFrame *frames, UL
                 goto restore;
         }
         if (!remaining) {
+            ULONGLONG drainedAt = KeQueryInterruptTimePrecise(&qpc);
+            // Host observations include polling delays and the TCL consumption gate.
+            NcmTraceWdi(NcmTraceStationTxDrain,
+                        (ULONG)((firstObserved - publishedAt) / 10),
+                        (ULONG)((drainedAt - firstObserved) / 10));
             resources->stationTxProducer = producer;
             resources->stationTxConsumer = consumer;
             tx->inFlight = FALSE;
