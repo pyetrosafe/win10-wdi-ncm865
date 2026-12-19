@@ -11,4 +11,4 @@ Quando a única etapa pendente depender de uma mudança externa que não possa s
 
 ## Reinício para testes do driver
 
-Quando for necessário reiniciar o Windows para carregar ou recuperar o driver, registre em `PORT.md` que a primeira ação no próximo boot é verificar e testar o driver carregado antes de instalar outro pacote. Faça o commit local desse registro, execute `shutdown /r /t 30` e encerre o turno após agendar o reinício.
+Quando for necessário reiniciar o Windows para carregar ou recuperar o driver, registre em `PORT.md` que a primeira ação no próximo boot é verificar e testar o driver carregado antes de instalar outro pacote. Faça o commit local desse registro, execute `shutdown /r /t 30` e encerre o turno após agendar o reinício, com a resposta final com uma linha de texto simples contendo exatamente `Reiniciando para o ciclo seguinte.`. Isso encerra o ciclo atual.

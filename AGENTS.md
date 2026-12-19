@@ -6,3 +6,4 @@
 - Marque um item de `PLAN.md` como concluído somente quando houver evidência que cubra seu critério. Registre as etapas concluídas em commits locais separados por assunto.
 - Libere memória DMA apenas após confirmar que o dispositivo deixou de usá-la, por drenagem e reset seguro quando aplicáveis.
 - Mantenha o pacote original da Qualcomm, credenciais, identificadores reais de dispositivo e rede, caminhos locais de máquina e capturas brutas fora do Git. Registre somente evidências revisadas que preservem as métricas necessárias.
+- Especificações do modem, consultar `MODEM_SPECS.md`, dados como modelo, número de série, IP, possivelmente usuário e senha do painel web.

@@ -6,6 +6,7 @@ Set-Location -LiteralPath $ProjectPath -ErrorAction Stop
 $FinishedPath = Join-Path $ProjectPath 'FINISHED.md'
 $LastMessagePath = Join-Path $ProjectPath 'last-message-codex-exec.txt'
 $BlockedLine = 'O trabalho depende de uma etapa externa.'
+$RestartLine = 'Reiniciando para o ciclo seguinte.'
 
 # Impede o Windows de suspender enquanto o script roda
 if (-not (Test-Path -LiteralPath $FinishedPath -PathType Leaf)) {
@@ -73,12 +74,12 @@ while (-not (Test-Path -LiteralPath $FinishedPath -PathType Leaf)) {
     if (Test-Path -LiteralPath $LastMessagePath -PathType Leaf) {
         Remove-Item -LiteralPath $LastMessagePath -ErrorAction Stop
     }
+
     # Como você está compilando/instalando driver, note o uso de danger-full-access se o Codex precisar rodar pnputil/devcon
     # Toda saída, pensamento, comandos, etc, incluindo erro, vão para saída 2
     & $codexCommand exec --dangerously-bypass-approvals-and-sandbox resume $SessionId `
         --output-last-message $LastMessagePath ` "Continue executando as tarefas pendentes de PLAN.md conforme AGENTS.md e .codex/WORKFLOW.md."
         # 1>$null  2>output.log
-
 
     if ($LASTEXITCODE -ne 0) {
         $errors++
@@ -100,8 +101,14 @@ while (-not (Test-Path -LiteralPath $FinishedPath -PathType Leaf)) {
         if (Test-Path -LiteralPath $LastMessagePath -PathType Leaf) {
             $lastLine = Get-Content -Encoding utf8 -LiteralPath $LastMessagePath |
                 Where-Object { $_.Trim() } | Select-Object -Last 1
+
             if ($lastLine -and $lastLine.Trim() -ceq $BlockedLine) {
                 Write-Host $BlockedLine -ForegroundColor Yellow
+                exit 0
+            }
+
+            if ($lastLine -and $lastLine.Trim() -ceq $RestartLine) {
+                Write-Host $RestartLine -ForegroundColor Green
                 exit 0
             }
         }
