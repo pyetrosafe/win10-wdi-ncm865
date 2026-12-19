@@ -10,7 +10,7 @@ O código atual identifica a **v0.100.153** no [INF](src/wdi/ncm865-diag.inf) e 
 
 ### Desempenho
 
-Os resultados de Speedtest registrados em [SPEEDTEST_RESULTS.md](src/SPEEDTEST_RESULTS.md) distinguem o Wi-Fi direto da referência por tethering USB. O registro mais recente do Wi-Fi direto não identifica a versão do driver.
+Os resultados de Speedtest em [SPEEDTEST_RESULTS.md](tests/SPEEDTEST_RESULTS.md) distinguem o Wi-Fi direto da referência por tethering USB. Na medição manual da v0.100.201, a placa atingiu 279,82/330,79 Mbps e registrou 3/8/62 ms de latência. A medição individual complementa a comparação em [METRICS.md](METRICS.md).
 
 | Medição | Download | Upload | Latência ociosa | Sob download | Sob upload |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -84,6 +84,27 @@ O empacotador lê os dois arquivos ELF na pasta do pacote original. Para reprodu
 ```
 
 Um quinto argumento opcional define outra pasta de saída. Caminhos relativos de saída são interpretados a partir de `src/`.
+
+### Instalação e publicação
+
+A tag `v0.100.201` preserva o código da versão medida. Para publicar o código, envie essa tag ao GitHub e crie uma pre-release a partir dela. O GitHub fornece os arquivos de código automaticamente. Para anexar um pacote binário, confirme as permissões de redistribuição do firmware, dos dados de placa, do microcódigo e da base regulatória.
+
+Para preparar uma submissão sem certificado de desenvolvimento, execute o empacotador na revisão da tag, com o WDK e os mesmos insumos do pacote validado.
+
+```powershell
+.\src\package.cmd unsigned unused $firmwareValidado $regdbPci
+```
+
+O pacote precisa de assinatura aceita pelo kernel para funcionar com o modo de teste desativado. Para validação no Windows 10 Desktop, a Microsoft oferece assinatura por atestação no Partner Center, com conta no Hardware Developer Program e certificado EV associado. Para distribuição de produção, use o fluxo de compatibilidade com HLK. [Opções de assinatura da Microsoft](https://learn.microsoft.com/windows-hardware/drivers/dashboard/driver-signing-offerings)
+
+Depois de receber o pacote da Microsoft, confira o catálogo e o binário com a política de assinatura do kernel e execute o instalador em um terminal elevado. O instalador usa o PnPUtil e preserva o resultado da instalação. Se já houver um driver com classificação superior, confirme no Gerenciador de Dispositivos qual versão ficou selecionada.
+
+```powershell
+signtool.exe verify /kp /c .\pacote\ncm865-diag.cat .\pacote\ncm865-diag.sys
+.\src\tools\install-ncm865.cmd .\pacote
+```
+
+Com o pacote oficial instalado e uma conexão de reserva disponível, desative o modo de teste com `bcdedit.exe /set TESTSIGNING OFF` em terminal elevado e reinicie. Confirme a versão carregada, PnP, varredura, WPA2 e HTTPS pela placa. [Política de assinatura do kernel](https://learn.microsoft.com/windows-hardware/drivers/install/kernel-mode-code-signing-policy--windows-vista-and-later-) · [Configuração TESTSIGNING](https://learn.microsoft.com/windows-hardware/drivers/install/the-testsigning-boot-configuration-option)
 
 ## Automação e continuidade
 
